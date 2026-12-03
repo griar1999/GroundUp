@@ -1,0 +1,171 @@
+// src/app.js
+// The GroundUp HTTP API. Builds a Hono app from two injected pieces:
+//   db              database handle (see src/db/tenant.js for its shape)
+//   resolveSession  async (Request) => { subject, email, name, mfa } | null
+//                   Verifies the login provider's session. Tests pass a fake;
+//                   production wires the real provider in the worker entry.
+//
+// Request flow for company routes:
+//   1. resolveSession    -> 401 if not signed in
+//   2. two-factor check  -> 403 unless the session was verified with 2FA
+//   3. membership lookup -> picks the company and role from OUR database
+//   4. permission check  -> 403 if the role lacks the permission
+//   5. withTenant        -> runs the handler locked to that company
+//
+// Security decisions:
+//   * Identity, company and role never come from request headers or bodies.
+//     X-Company-Id only chooses among companies the person already belongs to.
+//   * Two-factor is mandatory for every user, crew included. There is no
+//     opt-out path in this file on purpose.
+//   * State-changing requests from another website are rejected (Origin check)
+//     because the session is expected to travel in a cookie.
+
+import { Hono } from 'hono';
+import { withTenant } from './db/tenant.js';
+import { HttpError } from './errors.js';
+import { can, permissionsFor } from './permissions.js';
+import { loadIdentity, signUpCompany } from './services/companies.js';
+import * as members from './services/members.js';
+import * as settings from './services/settings.js';
+import { listAudit } from './services/audit.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A malformed id can never match a row, so answer 404 without asking the database. */
+function idParam(c, notFoundCode) {
+  const id = c.req.param('id');
+  if (!UUID.test(id)) throw new HttpError(404, notFoundCode);
+  return id;
+}
+
+async function jsonBody(c) {
+  try {
+    const body = await c.req.json();
+    if (body && typeof body === 'object' && !Array.isArray(body)) return body;
+  } catch {
+    // fall through to the error below
+  }
+  throw new HttpError(400, 'invalid_json', 'Request body must be a JSON object.');
+}
+
+export function createApp({ db, resolveSession }) {
+  const app = new Hono();
+
+  app.onError((err, c) => {
+    if (err instanceof HttpError) return c.json({ error: err.code, message: err.message }, err.status);
+    console.error(err);
+    return c.json({ error: 'internal_error', message: 'Something went wrong.' }, 500);
+  });
+
+  app.use('/api/*', async (c, next) => {
+    // Cross-site request forgery guard. Browsers send Origin on cross-site
+    // POST/PATCH/DELETE; if it names a different host, refuse.
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
+      const origin = c.req.header('origin');
+      if (origin && new URL(origin).host !== new URL(c.req.url).host) {
+        throw new HttpError(403, 'cross_site_request');
+      }
+    }
+    const session = await resolveSession(c.req.raw);
+    if (!session) throw new HttpError(401, 'not_signed_in');
+    if (session.mfa !== true) {
+      throw new HttpError(403, 'two_factor_required', 'Two-factor sign-in is required.');
+    }
+    c.set('session', session);
+    await next();
+    // API responses carry company data; never let a shared cache keep them.
+    c.header('Cache-Control', 'no-store');
+  });
+
+  // Resolves the company context for a request, or throws.
+  async function tenantContext(c) {
+    const { user, memberships } = await loadIdentity(db, c.get('session'));
+    if (!user || memberships.length === 0) throw new HttpError(403, 'no_company', 'You are not a member of any company yet.');
+    const requested = c.req.header('x-company-id');
+    const membership = requested
+      ? memberships.find((m) => m.companyId === requested)
+      : memberships.length === 1
+        ? memberships[0]
+        : null;
+    if (!membership) {
+      throw new HttpError(requested ? 403 : 409, requested ? 'not_a_member' : 'company_required');
+    }
+    return { companyId: membership.companyId, userId: user.id, role: membership.role, companyName: membership.companyName };
+  }
+
+  /** Wraps a handler with steps 3 to 5 of the request flow in the file header. */
+  const tenant = (permission, handler) => async (c) => {
+    const ctx = await tenantContext(c);
+    if (!can(ctx.role, permission)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const result = await withTenant(db, ctx, (tx) => handler(c, tx, ctx));
+    return result === undefined ? c.body(null, 204) : c.json(result);
+  };
+
+  // --- Before a company context exists -------------------------------------
+
+  app.post('/api/signup', async (c) => {
+    const body = await jsonBody(c);
+    const { company, role } = await signUpCompany(db, c.get('session'), { companyName: body.companyName });
+    return c.json({ company, role }, 201);
+  });
+
+  app.post('/api/invitations/accept', async (c) => {
+    const body = await jsonBody(c);
+    return c.json(await members.acceptInvitation(db, c.get('session'), body.token));
+  });
+
+  // Who am I, which companies am I in, and what may I do in the current one.
+  // Works for a signed-in person with no company so the screens can route them
+  // to signup or to an invitation.
+  app.get('/api/me', async (c) => {
+    const session = c.get('session');
+    const { user, memberships } = await loadIdentity(db, session);
+    const requested = c.req.header('x-company-id');
+    const current = (requested && memberships.find((m) => m.companyId === requested)) || (memberships.length === 1 ? memberships[0] : null);
+    return c.json({
+      user: user ? { id: user.id, email: user.email, fullName: user.full_name } : null,
+      memberships,
+      current: current ? { ...current, permissions: permissionsFor(current.role) } : null,
+    });
+  });
+
+  // --- Members and invitations ---------------------------------------------
+
+  app.get('/api/members', tenant('members.view', (c, tx) => members.listMembers(tx)));
+
+  app.patch('/api/members/:id', tenant('members.manage', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return members.updateMember(tx, ctx, idParam(c, 'member_not_found'), { role: body.role, status: body.status });
+  }));
+
+  app.get('/api/invitations', tenant('members.manage', (c, tx) => members.listInvitations(tx)));
+
+  app.post('/api/invitations', tenant('members.manage', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return members.createInvitation(tx, ctx, { email: body.email, role: body.role });
+  }));
+
+  app.delete('/api/invitations/:id', tenant('members.manage', async (c, tx, ctx) => {
+    await members.revokeInvitation(tx, ctx, idParam(c, 'invitation_not_found'));
+  }));
+
+  // --- Board labels ----------------------------------------------------------
+
+  app.get('/api/settings/statuses', tenant('projects.view', (c, tx) => settings.listStatusOptions(tx)));
+
+  app.post('/api/settings/statuses', tenant('settings.manage', async (c, tx, ctx) =>
+    settings.createStatusOption(tx, ctx, await jsonBody(c))));
+
+  app.patch('/api/settings/statuses/:id', tenant('settings.manage', async (c, tx, ctx) =>
+    settings.updateStatusOption(tx, ctx, idParam(c, 'status_not_found'), await jsonBody(c))));
+
+  app.delete('/api/settings/statuses/:id', tenant('settings.manage', async (c, tx, ctx) => {
+    await settings.deleteStatusOption(tx, ctx, idParam(c, 'status_not_found'));
+  }));
+
+  // --- Audit log -------------------------------------------------------------
+
+  app.get('/api/audit', tenant('audit.view', (c, tx) => listAudit(tx, { limit: c.req.query('limit') })));
+
+  return app;
+}

@@ -1,0 +1,28 @@
+# Working on GroundUp
+
+GroundUp is a multi-company construction management app (working name; working domain heygroundup.com). Each customer company is a tenant. The first customer is a tenant-improvement contractor.
+
+## Rules that do not bend
+- Keep this repository private. Never commit credentials, database dumps, uploads, customer documents or backup archives.
+- Company separation is enforced in the database. Every table holding company data has a `company_id` column and row-level security policies, and every new such table gets a test proving another company cannot read or write it.
+- All request handling goes through `withTenant` (src/db/tenant.js). `withSystem` bypasses company separation and is only for signup, session lookup and accepting invitations. Adding a new `withSystem` call needs a comment saying why.
+- Identity, company and role come from the verified login session and our own database, never from request headers or bodies.
+- Two-factor sign-in is required for every user, crew included. Do not add an opt-out.
+- Login is handled by an external login provider. Do not store passwords or second factors here.
+- Never store card numbers or bank logins. Connection tokens (Plaid, QuickBooks, Gmail, Dropbox) are encrypted at rest and never sent to the browser.
+- Record changes to money, access and settings in the audit log. The log is append-only.
+- Do not deploy, change DNS, or run destructive data operations without the owner's authorization for that action.
+- Nothing about one customer's workflow is hardcoded. Labels, phases and milestones are per-company settings.
+
+## Build and test
+- Install: `npm ci`. Tests: `npm test` (runs against PGlite, an in-process Postgres; no database server needed).
+- Migrations are forward-only SQL files in db/migrations. Never edit one that has run against a real database.
+
+## Roles
+owner: everything. office: money and settings. pm: projects, no company financials. crew: plans and schedules only. The list of permissions is src/permissions.js.
+
+## UI standard
+Minimize clicks and steps. Do not add unnecessary expand steps or intermediate dropdowns. Date and period labels open their picker directly; keep frequently used filters visible. Use compact cards: white surface, subtle border, 12px radius, 14px 16px padding, 10px gaps. Controls are at least 40px tall, with readable text and visible keyboard focus, and no horizontal overflow at 320px. On phones, wide tables become cards that keep every action, filter and essential field. Crew use this on phones at job sites, so every crew screen must work one-handed on a small screen.
+
+## Code comments standard
+Write code a new developer can follow without asking. Every new file, and every file you substantially change, starts with a short header comment: what it does, which screen or feature it serves, the data it reads or writes (tables, API routes), and how it connects to other files. Comment the why, not the what: business rules and their reasons (units such as cents vs dollars, day boundaries and time zones, who may see or change what), non-obvious workarounds, and security decisions. Keep comments accurate when you change the code next to them; delete comments that no longer apply. Never place comments inside strings or template literals that are sent to the browser or parsed by the build.

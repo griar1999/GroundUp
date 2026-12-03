@@ -1,0 +1,51 @@
+// src/db/tenant.js
+// The only two ways the application talks to the database.
+//
+//   withTenant(db, ctx, fn)  Runs fn inside a transaction that is locked to one
+//                            company. Postgres row-level security (see
+//                            db/migrations/0001_foundation.sql) then hides every
+//                            other company's rows, even from a query that
+//                            forgets its WHERE clause. Use this for all request
+//                            handling.
+//   withSystem(db, fn)       Runs fn as the table-owning login role, which
+//                            bypasses row-level security. Only for work that has
+//                            no company yet: signup, session lookup, accepting
+//                            an invitation. Keep these call sites few and small.
+//
+// `db` is any object with query(sql, params) -> { rows } and
+// transaction(fn(tx)). PGlite (tests) has that shape natively; production wraps
+// a pg client in src/db/pg.js.
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ROLES = new Set(['owner', 'office', 'pm', 'crew']);
+
+/**
+ * @param {object} db
+ * @param {{ companyId: string, userId: string, role: string }} ctx
+ *   Must come from the server's own membership lookup, never from the request.
+ * @param {(tx: object) => Promise<any>} fn
+ */
+export async function withTenant(db, ctx, fn) {
+  // Validate before touching the database: these values decide what the
+  // request may see, so a malformed context must fail closed.
+  if (!UUID.test(ctx?.companyId ?? '') || !UUID.test(ctx?.userId ?? '') || !ROLES.has(ctx?.role)) {
+    throw new Error('withTenant: invalid tenant context');
+  }
+  return db.transaction(async (tx) => {
+    // set_config(..., true) scopes the values to this transaction, so a pooled
+    // connection can never carry one company's context into the next request.
+    await tx.query(
+      "SELECT set_config('app.company_id', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true)",
+      [ctx.companyId, ctx.userId, ctx.role],
+    );
+    // Drop to the restricted role for the rest of the transaction. From here
+    // on row-level security applies.
+    await tx.query('SET LOCAL ROLE groundup_app');
+    return fn(tx);
+  });
+}
+
+/** Runs fn in a transaction with no company restriction. See file header. */
+export async function withSystem(db, fn) {
+  return db.transaction(fn);
+}

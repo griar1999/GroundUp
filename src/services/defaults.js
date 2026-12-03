@@ -1,0 +1,27 @@
+// src/services/defaults.js
+// Starter board labels copied into every new company at signup
+// (src/services/companies.js -> status_options table). They are a starting
+// point for a tenant-improvement contractor; each company edits its own copy
+// under Settings, and nothing in the code depends on these exact labels.
+
+export const DEFAULT_STATUS_OPTIONS = [
+  { kind: 'phase', label: 'Permits w/ City', color: '#c4a484' },
+  { kind: 'phase', label: 'Permits Approved', color: '#9acd32' },
+  { kind: 'phase', label: 'In Construction', color: '#fdab3d' },
+  { kind: 'phase', label: 'Punch List', color: '#ff642e' },
+  { kind: 'phase', label: 'Completed', color: '#00c875', isClosed: true },
+
+  { kind: 'payment', label: 'Not Billed', color: '#c4c4c4' },
+  { kind: 'payment', label: 'Not Received', color: '#e2445c' },
+  { kind: 'payment', label: '15% Received', color: '#cab641' },
+  { kind: 'payment', label: '50% Received', color: '#66ccff' },
+  { kind: 'payment', label: '90% Received', color: '#333333' },
+  { kind: 'payment', label: '100% Received', color: '#037f4c', isClosed: true },
+
+  { kind: 'signature', label: 'CA Sent', color: '#ff642e' },
+  { kind: 'signature', label: 'CA - Pending', color: '#cab641' },
+  { kind: 'signature', label: 'Signed', color: '#00c875', isClosed: true },
+
+  { kind: 'delivery', label: 'Scheduled', color: '#0086c0' },
+  { kind: 'delivery', label: 'Delivered', color: '#00c875', isClosed: true },
+];

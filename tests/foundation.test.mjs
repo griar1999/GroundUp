@@ -1,0 +1,230 @@
+// tests/foundation.test.mjs
+// Phase 1 checks: company separation, mandatory two-factor, roles, invitations,
+// board labels and the audit log. Run with `npm test`.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb, testApp, person } from './helpers.mjs';
+import { withTenant } from '../src/db/tenant.js';
+import { can } from '../src/permissions.js';
+
+async function twoCompanies() {
+  const db = await freshDb();
+  const sessions = {
+    alice: person('alice'),
+    bob: person('bob'),
+    carl: person('carl'),
+    nomfa: person('nomfa', { mfa: false }),
+  };
+  const { call } = testApp(db, sessions);
+  const a = await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const b = await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  assert.equal(a.status, 201);
+  assert.equal(b.status, 201);
+  return { db, call, sessions, alphaId: a.body.company.id, betaId: b.body.company.id };
+}
+
+const ctxFor = async (call, user) => {
+  const me = (await call(user, 'GET', '/api/me')).body;
+  return { companyId: me.current.companyId, userId: me.user.id, role: me.current.role };
+};
+
+test('sign-in and two-factor are required on every route', async () => {
+  const { call } = await twoCompanies();
+  assert.equal((await call('stranger', 'GET', '/api/me')).status, 401);
+  for (const [method, path] of [['GET', '/api/me'], ['GET', '/api/members'], ['POST', '/api/signup']]) {
+    const res = await call('nomfa', method, path, method === 'POST' ? { companyName: 'X' } : undefined);
+    assert.equal(res.status, 403, `${method} ${path}`);
+    assert.equal(res.body.error, 'two_factor_required');
+  }
+});
+
+test('signup creates an owner and editable starter labels', async () => {
+  const { call } = await twoCompanies();
+  const me = (await call('alice', 'GET', '/api/me')).body;
+  assert.equal(me.current.role, 'owner');
+  assert.equal(me.current.companyName, 'Alpha Builders');
+  assert.ok(me.current.permissions.includes('billing.manage'));
+  const statuses = (await call('alice', 'GET', '/api/settings/statuses')).body;
+  assert.ok(statuses.some((s) => s.kind === 'phase' && s.label === 'Punch List'));
+  assert.ok(statuses.some((s) => s.kind === 'payment' && s.label === '50% Received'));
+});
+
+test('one company never sees another company through the API', async () => {
+  const { call, betaId } = await twoCompanies();
+  const members = (await call('alice', 'GET', '/api/members')).body;
+  assert.deepEqual(members.map((m) => m.email), ['alice@example.com']);
+
+  // Asking for a company you do not belong to is refused, not honoured.
+  const spoof = await call('alice', 'GET', '/api/members', undefined, { 'x-company-id': betaId });
+  assert.equal(spoof.status, 403);
+  assert.equal(spoof.body.error, 'not_a_member');
+
+  // Bob's label id does not exist as far as Alice's company is concerned.
+  const bobStatus = (await call('bob', 'GET', '/api/settings/statuses')).body[0];
+  assert.equal((await call('alice', 'PATCH', `/api/settings/statuses/${bobStatus.id}`, { label: 'Hacked' })).status, 404);
+  assert.equal((await call('alice', 'DELETE', `/api/settings/statuses/${bobStatus.id}`)).status, 404);
+  assert.ok((await call('bob', 'GET', '/api/settings/statuses')).body.some((s) => s.id === bobStatus.id && s.label === bobStatus.label));
+});
+
+test('the database itself blocks cross-company access, even for unfiltered queries', async () => {
+  const { db, call, betaId } = await twoCompanies();
+  const ctx = await ctxFor(call, 'alice');
+  await withTenant(db, ctx, async (tx) => {
+    // No WHERE clauses: row-level security alone must do the filtering.
+    assert.equal((await tx.query('SELECT name FROM companies')).rows.length, 1);
+    assert.equal((await tx.query('SELECT * FROM memberships')).rows.length, 1);
+    assert.deepEqual((await tx.query('SELECT email FROM users')).rows, [{ email: 'alice@example.com' }]);
+    assert.ok((await tx.query('SELECT * FROM status_options')).rows.every((r) => r.company_id === ctx.companyId));
+    assert.equal((await tx.query('UPDATE status_options SET label = label WHERE company_id = $1', [betaId])).affectedRows ?? 0, 0);
+    assert.equal((await tx.query('UPDATE companies SET name = $1', ['Renamed'])).affectedRows, 1);
+  });
+  // Writing a row into another company is rejected outright.
+  await assert.rejects(
+    withTenant(db, ctx, (tx) => tx.query("INSERT INTO status_options (company_id, kind, label) VALUES ($1, 'phase', 'Planted')", [betaId])),
+    /row-level security/,
+  );
+  await assert.rejects(
+    withTenant(db, ctx, (tx) => tx.query("INSERT INTO memberships (company_id, user_id, role) VALUES ($1, $2, 'owner')", [betaId, ctx.userId])),
+    /row-level security/,
+  );
+  const beta = (await call('bob', 'GET', '/api/me')).body.current;
+  assert.equal(beta.companyName, 'Beta Construction');
+});
+
+test('the audit log cannot be edited or erased by the application', async () => {
+  const { db, call } = await twoCompanies();
+  const ctx = await ctxFor(call, 'alice');
+  await assert.rejects(withTenant(db, ctx, (tx) => tx.query('DELETE FROM audit_log')), /permission denied/);
+  await assert.rejects(withTenant(db, ctx, (tx) => tx.query("UPDATE audit_log SET action = 'x'")), /permission denied/);
+});
+
+test('withTenant refuses a malformed context', async () => {
+  const { db } = await twoCompanies();
+  await assert.rejects(withTenant(db, { companyId: "x' OR 1=1", userId: 'y', role: 'owner' }, async () => {}), /invalid tenant context/);
+  await assert.rejects(withTenant(db, { companyId: crypto.randomUUID(), userId: crypto.randomUUID(), role: 'admin' }, async () => {}), /invalid tenant context/);
+});
+
+test('invitations: only the invited email can accept, once, into the right role', async () => {
+  const { call, sessions } = await twoCompanies();
+  sessions.dana = person('dana');
+  const inv = await call('alice', 'POST', '/api/invitations', { email: 'Dana@Example.com', role: 'crew' });
+  assert.equal(inv.status, 200);
+  assert.match(inv.body.token, /^[0-9a-f]{64}$/);
+
+  // Someone else holding the link cannot use it.
+  assert.equal((await call('carl', 'POST', '/api/invitations/accept', { token: inv.body.token })).status, 400);
+  assert.equal((await call('dana', 'POST', '/api/invitations/accept', { token: 'f'.repeat(64) })).status, 400);
+
+  const ok = await call('dana', 'POST', '/api/invitations/accept', { token: inv.body.token });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.role, 'crew');
+  assert.equal((await call('dana', 'POST', '/api/invitations/accept', { token: inv.body.token })).status, 400);
+  assert.equal((await call('alice', 'GET', '/api/members')).body.length, 2);
+  assert.equal((await call('alice', 'GET', '/api/invitations')).body.length, 0);
+});
+
+test('roles: crew see the team and labels but cannot manage anything', async () => {
+  const { call, sessions } = await twoCompanies();
+  sessions.dana = person('dana');
+  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' })).body;
+  await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
+
+  const me = (await call('dana', 'GET', '/api/me')).body;
+  assert.equal(me.current.role, 'crew');
+  assert.ok(!me.current.permissions.includes('financials.view'));
+  assert.equal((await call('dana', 'GET', '/api/members')).status, 200);
+  assert.equal((await call('dana', 'GET', '/api/settings/statuses')).status, 200);
+
+  assert.equal((await call('dana', 'POST', '/api/invitations', { email: 'x@example.com', role: 'owner' })).status, 403);
+  assert.equal((await call('dana', 'POST', '/api/settings/statuses', { kind: 'phase', label: 'Mine' })).status, 403);
+  assert.equal((await call('dana', 'GET', '/api/audit')).status, 403);
+  const danaMembership = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'dana@example.com');
+  assert.equal((await call('dana', 'PATCH', `/api/members/${danaMembership.id}`, { role: 'owner' })).status, 403);
+});
+
+test('roles are enforced in the database too, not only in the API', async () => {
+  const { db, call, sessions } = await twoCompanies();
+  sessions.dana = person('dana');
+  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' })).body;
+  await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
+  const ctx = await ctxFor(call, 'dana');
+  await withTenant(db, ctx, async (tx) => {
+    assert.equal((await tx.query("UPDATE memberships SET role = 'owner'")).affectedRows, 0);
+    assert.equal((await tx.query('DELETE FROM status_options')).affectedRows, 0);
+    assert.equal((await tx.query('SELECT * FROM audit_log')).rows.length, 0);
+    assert.equal((await tx.query('SELECT * FROM invitations')).rows.length, 0);
+  });
+  assert.equal(can('crew', 'financials.view'), false);
+  assert.equal(can('pm', 'financials.view'), false);
+  assert.equal(can('office', 'financials.view'), true);
+  assert.equal(can('nobody', 'projects.view'), false);
+});
+
+test('members: owner can change roles and disable, but the last owner is protected', async () => {
+  const { call, sessions } = await twoCompanies();
+  sessions.dana = person('dana');
+  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'pm' })).body;
+  await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
+  const list = (await call('alice', 'GET', '/api/members')).body;
+  const alice = list.find((m) => m.email === 'alice@example.com');
+  const dana = list.find((m) => m.email === 'dana@example.com');
+
+  const demote = await call('alice', 'PATCH', `/api/members/${alice.id}`, { role: 'office' });
+  assert.equal(demote.status, 409);
+  assert.equal(demote.body.error, 'last_owner');
+  assert.equal((await call('alice', 'PATCH', `/api/members/${alice.id}`, { status: 'disabled' })).status, 409);
+  assert.equal((await call('alice', 'GET', '/api/me')).body.current.role, 'owner');
+
+  assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { role: 'office' })).body.role, 'office');
+  assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { status: 'disabled' })).status, 200);
+  // A disabled member is locked out of the company immediately.
+  assert.equal((await call('dana', 'GET', '/api/members')).status, 403);
+  assert.equal((await call('alice', 'PATCH', '/api/members/not-a-uuid', { role: 'pm' })).status, 404);
+});
+
+test('board labels: add, rename, reject duplicates and bad input', async () => {
+  const { call } = await twoCompanies();
+  const made = await call('alice', 'POST', '/api/settings/statuses', { kind: 'phase', label: 'Framing', color: '#112233' });
+  assert.equal(made.status, 200);
+  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'phase', label: 'Framing' })).status, 409);
+  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'nope', label: 'A' })).status, 400);
+  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'phase', label: '  ' })).status, 400);
+  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'phase', label: 'B', color: 'red' })).status, 400);
+  const renamed = await call('alice', 'PATCH', `/api/settings/statuses/${made.body.id}`, { label: 'Rough Framing', isClosed: true });
+  assert.equal(renamed.body.label, 'Rough Framing');
+  assert.equal(renamed.body.isClosed, true);
+  assert.equal((await call('alice', 'DELETE', `/api/settings/statuses/${made.body.id}`)).status, 204);
+  // The same label can exist in both companies without colliding.
+  assert.equal((await call('bob', 'POST', '/api/settings/statuses', { kind: 'phase', label: 'Framing' })).status, 200);
+});
+
+test('audit log records changes and only owners of that company can read them', async () => {
+  const { call } = await twoCompanies();
+  await call('alice', 'POST', '/api/settings/statuses', { kind: 'phase', label: 'Framing' });
+  const log = (await call('alice', 'GET', '/api/audit')).body;
+  assert.deepEqual(log.map((e) => e.action), ['status.created', 'company.created']);
+  assert.equal(log[0].actor_email, 'alice@example.com');
+  const bobLog = (await call('bob', 'GET', '/api/audit')).body;
+  assert.deepEqual(bobLog.map((e) => e.action), ['company.created']);
+});
+
+test('a person in two companies must say which one, and gets the right role in each', async () => {
+  const { call, alphaId, betaId } = await twoCompanies();
+  const inv = (await call('bob', 'POST', '/api/invitations', { email: 'alice@example.com', role: 'crew' })).body;
+  assert.equal((await call('alice', 'POST', '/api/invitations/accept', { token: inv.token })).status, 200);
+  assert.equal((await call('alice', 'GET', '/api/members')).status, 409);
+  const inBeta = (await call('alice', 'GET', '/api/me', undefined, { 'x-company-id': betaId })).body;
+  assert.equal(inBeta.current.role, 'crew');
+  assert.equal((await call('alice', 'GET', '/api/audit', undefined, { 'x-company-id': betaId })).status, 403);
+  assert.equal((await call('alice', 'GET', '/api/audit', undefined, { 'x-company-id': alphaId })).status, 200);
+});
+
+test('requests from another website are refused; API responses are not cached', async () => {
+  const { call } = await twoCompanies();
+  const res = await call('alice', 'POST', '/api/settings/statuses', { kind: 'phase', label: 'Evil' }, { origin: 'https://evil.example' });
+  assert.equal(res.status, 403);
+  assert.equal(res.body.error, 'cross_site_request');
+  assert.equal((await call('alice', 'GET', '/api/me')).headers.get('cache-control'), 'no-store');
+  assert.equal((await call('alice', 'POST', '/api/signup', undefined)).status, 400);
+});

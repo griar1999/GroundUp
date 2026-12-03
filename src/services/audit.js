@@ -1,0 +1,25 @@
+// src/services/audit.js
+// Writes to and reads from the audit_log table: who did what, in which company.
+// The table is append-only for the application (no UPDATE/DELETE grant), and
+// only owners can read it. Record every change to money, access or settings.
+// Never put secrets, tokens or full financial account numbers in `detail`.
+
+/** Records one action. `tx` must be a withTenant or withSystem transaction. */
+export async function recordAudit(tx, { companyId, actorUserId, action, target = '', detail = {} }) {
+  await tx.query(
+    'INSERT INTO audit_log (company_id, actor_user_id, action, target, detail) VALUES ($1, $2, $3, $4, $5::jsonb)',
+    [companyId, actorUserId, action, target, JSON.stringify(detail)],
+  );
+}
+
+/** Newest first. Row-level security returns nothing unless the caller is an owner. */
+export async function listAudit(tx, { limit = 100 } = {}) {
+  const capped = Math.min(Math.max(Number(limit) || 100, 1), 500);
+  const { rows } = await tx.query(
+    `SELECT a.id, a.action, a.target, a.detail, a.created_at, u.full_name AS actor_name, u.email AS actor_email
+       FROM audit_log a LEFT JOIN users u ON u.id = a.actor_user_id
+      ORDER BY a.id DESC LIMIT $1`,
+    [capped],
+  );
+  return rows;
+}

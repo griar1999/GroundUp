@@ -26,7 +26,7 @@ async function twoCompanies() {
 
 const ctxFor = async (call, user) => {
   const me = (await call(user, 'GET', '/api/me')).body;
-  return { companyId: me.current.companyId, userId: me.user.id, role: me.current.role };
+  return { companyId: me.current.companyId, userId: me.user.id, role: me.current.role, permissions: me.current.permissions };
 };
 
 test('sign-in and two-factor are required on every route', async () => {
@@ -157,7 +157,8 @@ test('roles are enforced in the database too, not only in the API', async () => 
   });
   assert.equal(can('crew', 'financials.view'), false);
   assert.equal(can('pm', 'financials.view'), false);
-  assert.equal(can('office', 'financials.view'), true);
+  assert.equal(can('office', 'financials.view'), false);
+  assert.equal(can('owner', 'financials.view'), true);
   assert.equal(can('nobody', 'projects.view'), false);
 });
 
@@ -227,4 +228,41 @@ test('requests from another website are refused; API responses are not cached', 
   assert.equal(res.body.error, 'cross_site_request');
   assert.equal((await call('alice', 'GET', '/api/me')).headers.get('cache-control'), 'no-store');
   assert.equal((await call('alice', 'POST', '/api/signup', undefined)).status, 400);
+});
+
+test('money is owner-only until an owner grants it to a specific person', async () => {
+  const { db, call, sessions } = await twoCompanies();
+  sessions.dana = person('dana');
+  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'office' })).body;
+  await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
+  const dana = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'dana@example.com');
+
+  let me = (await call('dana', 'GET', '/api/me')).body.current;
+  assert.ok(!me.permissions.includes('financials.view'));
+  assert.equal((await call('dana', 'GET', '/api/audit')).status, 403);
+
+  // Granting "edit" brings "view" with it; the title is free text.
+  const granted = await call('alice', 'PATCH', `/api/members/${dana.id}`, { title: 'Bookkeeper', grants: ['financials.edit', 'audit.view'] });
+  assert.equal(granted.status, 200);
+  assert.deepEqual(granted.body.grants, ['financials.view', 'financials.edit', 'audit.view']);
+  assert.equal(granted.body.title, 'Bookkeeper');
+
+  me = (await call('dana', 'GET', '/api/me')).body.current;
+  assert.ok(me.permissions.includes('financials.view') && me.permissions.includes('financials.edit'));
+  assert.equal((await call('dana', 'GET', '/api/audit')).status, 200);
+  // The database agrees: the audit log is now readable inside Dana's transaction.
+  const ctx = await ctxFor(call, 'dana');
+  await withTenant(db, ctx, async (tx) => assert.ok((await tx.query('SELECT * FROM audit_log')).rows.length > 0));
+
+  // Grants never let someone manage access, and cannot include owner-only powers.
+  assert.equal((await call('dana', 'PATCH', `/api/members/${dana.id}`, { grants: ['financials.view', 'settings.manage'] })).status, 403);
+  assert.equal((await call('dana', 'POST', '/api/invitations', { email: 'x@example.com', role: 'crew' })).status, 403);
+  assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: ['members.manage'] })).status, 400);
+  assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: ['billing.manage'] })).status, 400);
+  assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: 'financials.view' })).status, 400);
+
+  // Removing the grants takes the access away again.
+  assert.deepEqual((await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: [] })).body.grants, []);
+  assert.equal((await call('dana', 'GET', '/api/audit')).status, 403);
+  await assert.rejects(withTenant(db, { ...ctx, permissions: ['not.real'] }, async () => {}), /invalid tenant context/);
 });

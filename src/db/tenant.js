@@ -13,16 +13,20 @@
 //                            an invitation. Keep these call sites few and small.
 //
 // `db` is any object with query(sql, params) -> { rows } and
-// transaction(fn(tx)). PGlite (tests) has that shape natively; production wraps
-// a pg client in src/db/pg.js.
+// transaction(fn(tx)). PGlite (tests) has that shape natively; production will
+// wrap a Postgres client the same way once hosting is set up.
+
+import { PERMISSIONS, permissionsFor } from '../permissions.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLES = new Set(['owner', 'office', 'pm', 'crew']);
 
 /**
  * @param {object} db
- * @param {{ companyId: string, userId: string, role: string }} ctx
+ * @param {{ companyId: string, userId: string, role: string, permissions?: string[] }} ctx
  *   Must come from the server's own membership lookup, never from the request.
+ *   permissions is the person's effective list (role defaults plus grants);
+ *   when omitted, the role defaults are used.
  * @param {(tx: object) => Promise<any>} fn
  */
 export async function withTenant(db, ctx, fn) {
@@ -31,12 +35,16 @@ export async function withTenant(db, ctx, fn) {
   if (!UUID.test(ctx?.companyId ?? '') || !UUID.test(ctx?.userId ?? '') || !ROLES.has(ctx?.role)) {
     throw new Error('withTenant: invalid tenant context');
   }
+  const permissions = ctx.permissions ?? permissionsFor(ctx.role);
+  if (!Array.isArray(permissions) || permissions.some((p) => !PERMISSIONS.includes(p))) {
+    throw new Error('withTenant: invalid tenant context');
+  }
   return db.transaction(async (tx) => {
     // set_config(..., true) scopes the values to this transaction, so a pooled
     // connection can never carry one company's context into the next request.
     await tx.query(
-      "SELECT set_config('app.company_id', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true)",
-      [ctx.companyId, ctx.userId, ctx.role],
+      "SELECT set_config('app.company_id', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true), set_config('app.permissions', $4, true)",
+      [ctx.companyId, ctx.userId, ctx.role, permissions.join(',')],
     );
     // Drop to the restricted role for the rest of the transaction. From here
     // on row-level security applies.

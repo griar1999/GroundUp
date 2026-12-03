@@ -9,7 +9,7 @@
 //   1. resolveSession    -> 401 if not signed in
 //   2. two-factor check  -> 403 unless the session was verified with 2FA
 //   3. membership lookup -> picks the company and role from OUR database
-//   4. permission check  -> 403 if the role lacks the permission
+//   4. permission check  -> 403 unless the role or an owner's grant allows it
 //   5. withTenant        -> runs the handler locked to that company
 //
 // Security decisions:
@@ -23,7 +23,7 @@
 import { Hono } from 'hono';
 import { withTenant } from './db/tenant.js';
 import { HttpError } from './errors.js';
-import { can, permissionsFor } from './permissions.js';
+import { effectivePermissions } from './permissions.js';
 import { loadIdentity, signUpCompany } from './services/companies.js';
 import * as members from './services/members.js';
 import * as settings from './services/settings.js';
@@ -90,13 +90,19 @@ export function createApp({ db, resolveSession }) {
     if (!membership) {
       throw new HttpError(requested ? 403 : 409, requested ? 'not_a_member' : 'company_required');
     }
-    return { companyId: membership.companyId, userId: user.id, role: membership.role, companyName: membership.companyName };
+    return {
+      companyId: membership.companyId,
+      userId: user.id,
+      role: membership.role,
+      companyName: membership.companyName,
+      permissions: effectivePermissions(membership.role, membership.grants),
+    };
   }
 
   /** Wraps a handler with steps 3 to 5 of the request flow in the file header. */
   const tenant = (permission, handler) => async (c) => {
     const ctx = await tenantContext(c);
-    if (!can(ctx.role, permission)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    if (!ctx.permissions.includes(permission)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const result = await withTenant(db, ctx, (tx) => handler(c, tx, ctx));
     return result === undefined ? c.body(null, 204) : c.json(result);
   };
@@ -125,7 +131,7 @@ export function createApp({ db, resolveSession }) {
     return c.json({
       user: user ? { id: user.id, email: user.email, fullName: user.full_name } : null,
       memberships,
-      current: current ? { ...current, permissions: permissionsFor(current.role) } : null,
+      current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants) } : null,
     });
   });
 
@@ -135,7 +141,12 @@ export function createApp({ db, resolveSession }) {
 
   app.patch('/api/members/:id', tenant('members.manage', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return members.updateMember(tx, ctx, idParam(c, 'member_not_found'), { role: body.role, status: body.status });
+    return members.updateMember(tx, ctx, idParam(c, 'member_not_found'), {
+      role: body.role,
+      status: body.status,
+      title: body.title,
+      grants: body.grants,
+    });
   }));
 
   app.get('/api/invitations', tenant('members.manage', (c, tx) => members.listInvitations(tx)));

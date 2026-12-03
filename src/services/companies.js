@@ -50,7 +50,7 @@ export async function signUpCompany(db, session, { companyName }) {
 
 /**
  * Looks up the signed-in person and their active memberships.
- * @returns {Promise<{ user: object|null, memberships: Array<{companyId, companyName, role}> }>}
+ * @returns {Promise<{ user: object|null, memberships: Array<{companyId, companyName, role, title, grants}> }>}
  *   user is null for someone who has logged in but not yet signed up a company
  *   or accepted an invitation.
  */
@@ -59,7 +59,7 @@ export async function loadIdentity(db, session) {
     const user = (await tx.query('SELECT id, email, full_name FROM users WHERE auth_subject = $1', [session.subject])).rows[0];
     if (!user) return { user: null, memberships: [] };
     const { rows } = await tx.query(
-      `SELECT m.company_id AS "companyId", c.name AS "companyName", m.role
+      `SELECT m.company_id AS "companyId", c.name AS "companyName", m.role, m.title, m.granted_permissions AS grants
          FROM memberships m JOIN companies c ON c.id = m.company_id
         WHERE m.user_id = $1 AND m.status = 'active'
         ORDER BY c.name`,

@@ -19,7 +19,7 @@ GroundUp is a multi-company construction management app (working name; working d
 - Migrations are forward-only SQL files in db/migrations. Never edit one that has run against a real database.
 
 ## Roles
-owner: everything. office: money and settings. pm: projects, no company financials. crew: plans and schedules only. The list of permissions is src/permissions.js.
+owner: everything, and the only role that sees company money by default. office: settings. pm: projects. crew: plans and schedules only. An owner can grant individual permissions (such as seeing financials) and a job title to a specific member; managing members and billing can never be granted. The list is src/permissions.js.
 
 ## UI standard
 Minimize clicks and steps. Do not add unnecessary expand steps or intermediate dropdowns. Date and period labels open their picker directly; keep frequently used filters visible. Use compact cards: white surface, subtle border, 12px radius, 14px 16px padding, 10px gaps. Controls are at least 40px tall, with readable text and visible keyboard focus, and no horizontal overflow at 320px. On phones, wide tables become cards that keep every action, filter and essential field. Crew use this on phones at job sites, so every crew screen must work one-handed on a small screen.

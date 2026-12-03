@@ -4,12 +4,12 @@
 // Reads/writes: memberships, users, invitations, audit_log.
 //
 // Who may do what: every member can see the member list; only owners change
-// roles, disable people or invite. The API checks this first (permissions.js)
+// roles, titles and permission grants, disable people or invite. The API checks this first (permissions.js)
 // and row-level security enforces it again in the database.
 
 import { withSystem } from '../db/tenant.js';
 import { HttpError, isUniqueViolation } from '../errors.js';
-import { ROLES } from '../permissions.js';
+import { ROLES, normalizeGrants } from '../permissions.js';
 import { recordAudit } from './audit.js';
 import { upsertUser } from './companies.js';
 
@@ -30,7 +30,7 @@ function newToken() {
 
 export async function listMembers(tx) {
   const { rows } = await tx.query(
-    `SELECT m.id, m.role, m.status, u.id AS "userId", u.full_name AS "fullName", u.email
+    `SELECT m.id, m.role, m.status, m.title, m.granted_permissions AS grants, u.id AS "userId", u.full_name AS "fullName", u.email
        FROM memberships m JOIN users u ON u.id = m.user_id
       ORDER BY u.full_name, u.email`,
   );
@@ -38,23 +38,30 @@ export async function listMembers(tx) {
 }
 
 /**
- * Changes a member's role and/or status.
+ * Changes a member's role, status, job title and/or permission grants.
+ * `grants` replaces the whole list (see GRANTABLE in src/permissions.js).
  * Business rule: a company must always keep at least one active owner, or
  * nobody could manage members, billing or connections again.
  */
-export async function updateMember(tx, ctx, membershipId, { role, status }) {
+export async function updateMember(tx, ctx, membershipId, { role, status, title, grants }) {
   if (role !== undefined && !ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
   if (status !== undefined && !['active', 'disabled'].includes(status)) throw new HttpError(400, 'invalid_status');
-  if (role === undefined && status === undefined) throw new HttpError(400, 'nothing_to_change');
+  if (title !== undefined && (typeof title !== 'string' || title.trim().length > 60)) throw new HttpError(400, 'invalid_title');
+  const cleanGrants = grants === undefined ? null : normalizeGrants(grants);
+  if (grants !== undefined && cleanGrants === null) throw new HttpError(400, 'invalid_grants');
+  if (role === undefined && status === undefined && title === undefined && grants === undefined) {
+    throw new HttpError(400, 'nothing_to_change');
+  }
 
   // Lock the owner rows so two owners demoting each other at the same moment
   // cannot both pass the "one owner left" check below.
   await tx.query("SELECT id FROM memberships WHERE role = 'owner' AND status = 'active' FOR UPDATE");
 
   const { rows } = await tx.query(
-    `UPDATE memberships SET role = COALESCE($2::member_role, role), status = COALESCE($3, status)
-      WHERE id = $1 RETURNING id, user_id AS "userId", role, status`,
-    [membershipId, role ?? null, status ?? null],
+    `UPDATE memberships SET role = COALESCE($2::member_role, role), status = COALESCE($3, status),
+            title = COALESCE($4, title), granted_permissions = COALESCE($5::text[], granted_permissions)
+      WHERE id = $1 RETURNING id, user_id AS "userId", role, status, title, granted_permissions AS grants`,
+    [membershipId, role ?? null, status ?? null, title === undefined ? null : title.trim(), cleanGrants],
   );
   if (rows.length === 0) throw new HttpError(404, 'member_not_found');
 
@@ -66,7 +73,7 @@ export async function updateMember(tx, ctx, membershipId, { role, status }) {
     actorUserId: ctx.userId,
     action: 'member.updated',
     target: rows[0].userId,
-    detail: { role: rows[0].role, status: rows[0].status },
+    detail: { role: rows[0].role, status: rows[0].status, title: rows[0].title, grants: rows[0].grants },
   });
   return rows[0];
 }

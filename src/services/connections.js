@@ -1,0 +1,207 @@
+// src/services/connections.js
+// Connections to outside services, kept together under Settings > Connections:
+// Dropbox, Box, Google Drive, Gmail, QuickBooks and Plaid. Serves
+// /api/connections in src/app.js; shown by connectionsPanel and
+// connectionScreen in public/app.js.
+// Reads/writes: connections, connection_states, audit_log (0027).
+//
+// Business and security rules:
+//   * Each company connects its own accounts; nothing is shared between
+//     companies. Company connections are for owner and office
+//     (settings.manage). Gmail is personal: each person who runs jobs
+//     (projects.edit) connects their own mailbox and sees only their own.
+//   * Connecting uses the service's own sign-in page (OAuth). Metivo never
+//     sees a password. What comes back (the tokens) is encrypted with a key
+//     held only by the server (AES-GCM, CONNECTIONS_KEY) before it is stored,
+//     and the database does not let a signed-in person's queries read it.
+//   * A service can be connected only once Metivo is registered with it (its
+//     client id and secret are set on the server). Until then it is listed as
+//     not connected and "Connect" answers that it is not available yet.
+//     Dropbox is the first one wired up; the others get their sign-in added
+//     as each registration is done.
+//   * The choices on a connection's screen (settings) are saved now; the
+//     work they switch on (reading the bid folder, sending invoices to
+//     QuickBooks, ...) is built per service after it can be connected.
+
+import { HttpError } from '../errors.js';
+import { recordAudit } from './audit.js';
+
+const STATE_MINUTES = 10;
+
+/** What can be chosen on each connection's screen: key -> kind and label. */
+export const PROVIDERS = {
+  dropbox: { label: 'Dropbox', group: 'Files', options: { bidFolder: ['path', 'Folder for new bid plans'], copyJobFiles: ['switch', 'Copy job files to Dropbox'] } },
+  box: { label: 'Box', group: 'Files', options: { copyJobFiles: ['switch', 'Copy job files to Box'] } },
+  gdrive: { label: 'Google Drive', group: 'Files', options: { copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
+  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { showOnJobs: ['switch', 'Show e-mail on jobs'] } },
+  quickbooks: { label: 'QuickBooks', group: 'Accounting and bank', options: { invoices: ['switch', 'Invoices'], payments: ['switch', 'Payments received'], costs: ['switch', 'Costs and checks'] } },
+  plaid: { label: 'Plaid', group: 'Accounting and bank', options: { matchPayments: ['switch', 'Match deposits to invoices'] } },
+};
+
+const unknown = () => new HttpError(404, 'connection_not_found', 'There is no such connection.');
+const mayUse = (ctx, provider) => ctx.permissions.includes(PROVIDERS[provider].personal ? 'projects.edit' : 'settings.manage');
+
+const sha256 = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), (b) => b.toString(16).padStart(2, '0')).join('');
+const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+const unb64 = (text) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
+
+/**
+ * The server's side of the sign-in with each service, built once from the
+ * environment. `env` holds CONNECTIONS_KEY (base64, 32 bytes) and, per
+ * service, its client id and secret; `fetchFn` is replaceable for tests.
+ */
+export function createConnectors(env = {}, fetchFn = fetch) {
+  const apps = {
+    dropbox: env.DROPBOX_CLIENT_ID && env.DROPBOX_CLIENT_SECRET && {
+      authorize: (state, redirect) =>
+        `https://www.dropbox.com/oauth2/authorize?${new URLSearchParams({ client_id: env.DROPBOX_CLIENT_ID, response_type: 'code', token_access_type: 'offline', redirect_uri: redirect, state })}`,
+      // Trades the one-time code for tokens, then asks whose account it is.
+      async exchange(code, redirect) {
+        const res = await fetchFn('https://api.dropboxapi.com/oauth2/token', {
+          method: 'POST',
+          headers: { authorization: `Basic ${btoa(`${env.DROPBOX_CLIENT_ID}:${env.DROPBOX_CLIENT_SECRET}`)}`, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ code, grant_type: 'authorization_code', redirect_uri: redirect }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Dropbox did not accept the sign-in. Try again.');
+        const tokens = await res.json();
+        const who = await fetchFn('https://api.dropboxapi.com/2/users/get_current_account', { method: 'POST', headers: { authorization: `Bearer ${tokens.access_token}`, 'content-type': 'application/json' }, body: 'null' });
+        const account = who.ok ? await who.json() : {};
+        return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token }, accountLabel: account.name?.display_name || account.email || 'Dropbox account' };
+      },
+      // Best effort: the stored tokens are deleted whether or not this answers.
+      revoke: (tokens) => fetchFn('https://api.dropboxapi.com/2/auth/token/revoke', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}` } }),
+    },
+  };
+  const key = env.CONNECTIONS_KEY ? crypto.subtle.importKey('raw', unb64(env.CONNECTIONS_KEY), 'AES-GCM', false, ['encrypt', 'decrypt']) : null;
+  return {
+    // Without the encryption key nothing may be connected: tokens are never stored readable.
+    app: (provider) => (key && apps[provider]) || null,
+    async seal(value) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await key, new TextEncoder().encode(JSON.stringify(value))));
+      return `${b64(iv)}.${b64(sealed)}`;
+    },
+    async open(text) {
+      const [iv, sealed] = text.split('.').map(unb64);
+      return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, await key, sealed)));
+    },
+  };
+}
+
+/** Every service this person may use, with what the company (or they) have set and connected. */
+export async function listConnections(tx, ctx, connectors) {
+  const { rows } = await tx.query(
+    `SELECT c.provider, c.settings, c.account_label AS "accountLabel",
+            to_char(c.connected_at AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS "connectedOn",
+            (SELECT COALESCE(NULLIF(u.full_name, ''), u.email) FROM users u WHERE u.id = c.connected_by) AS "connectedBy"
+       FROM connections c`,
+  );
+  return Object.entries(PROVIDERS)
+    .filter(([provider]) => mayUse(ctx, provider))
+    .map(([provider, p]) => {
+      const row = rows.find((r) => r.provider === provider);
+      return {
+        provider,
+        label: p.label,
+        group: p.group,
+        personal: p.personal === true,
+        available: connectors.app(provider) !== null,
+        connected: Boolean(row?.connectedOn),
+        accountLabel: row?.accountLabel ?? null,
+        connectedOn: row?.connectedOn ?? null,
+        connectedBy: row?.connectedBy ?? null,
+        options: Object.entries(p.options).map(([key, [kind, label]]) => ({ key, kind, label, value: row?.settings?.[key] ?? (kind === 'switch' ? false : '') })),
+      };
+    });
+}
+
+/** Saves the choices on one connection's screen; unknown keys are ignored. */
+export async function saveSettings(tx, ctx, provider, input) {
+  const p = PROVIDERS[provider];
+  if (!p) throw unknown();
+  if (!mayUse(ctx, provider)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+  const settings = {};
+  for (const [key, [kind]] of Object.entries(p.options)) {
+    const value = input?.[key];
+    if (kind === 'switch') settings[key] = value === true;
+    else {
+      const path = typeof value === 'string' ? value.trim() : '';
+      if (path.length > 300 || (path && !path.startsWith('/'))) throw new HttpError(400, 'invalid_connection', 'A folder starts with / and is at most 300 characters.');
+      settings[key] = path;
+    }
+  }
+  const person = p.personal ? ctx.userId : null;
+  // Update first, insert when there is no row yet; row-level security scopes both to this company (and person).
+  const updated = await tx.query('UPDATE connections SET settings = $1::jsonb, updated_at = now() WHERE provider = $2 AND user_id IS NOT DISTINCT FROM $3 RETURNING id', [JSON.stringify(settings), provider, person]);
+  if (updated.rows.length === 0) await tx.query('INSERT INTO connections (company_id, provider, user_id, settings) VALUES ($1, $2, $3, $4::jsonb)', [ctx.companyId, provider, person, JSON.stringify(settings)]);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'connection.settings', target: p.label });
+}
+
+/** Starts the sign-in with a service. @returns the address to send the browser to */
+export async function startConnect(sys, ctx, provider, connectors, origin) {
+  const p = PROVIDERS[provider];
+  if (!p) throw unknown();
+  if (!mayUse(ctx, provider)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+  const app = connectors.app(provider);
+  if (!app) throw new HttpError(409, 'connection_unavailable', `${p.label} cannot be connected yet.`);
+  const state = b64(crypto.getRandomValues(new Uint8Array(24))).replace(/[^A-Za-z0-9]/g, '');
+  await sys.query('DELETE FROM connection_states WHERE expires_at < now()');
+  await sys.query(`INSERT INTO connection_states (state_hash, company_id, user_id, provider, expires_at) VALUES ($1, $2, $3, $4, now() + interval '${STATE_MINUTES} minutes')`, [await sha256(state), ctx.companyId, ctx.userId, provider]);
+  return app.authorize(state, `${origin}/api/connections/callback`);
+}
+
+/**
+ * The service sent the person back. The state must be one this same signed-in
+ * person started within the last ten minutes; it works once.
+ * @returns the provider, to show its screen again
+ */
+export async function finishConnect(withSys, userId, { state, code }, connectors, origin) {
+  // The state is used up in its own transaction, so a refused attempt cannot be retried with it.
+  const stateHash = await sha256(String(state ?? ''));
+  const found = (await withSys((sys) => sys.query('DELETE FROM connection_states WHERE state_hash = $1 AND expires_at > now() RETURNING company_id, user_id, provider', [stateHash]))).rows[0];
+  if (!found || found.user_id !== userId || !code) throw new HttpError(400, 'connection_failed', 'That sign-in could not be completed. Try again.');
+  // Still a member with the right to do this: roles can change in ten minutes.
+  const p = PROVIDERS[found.provider];
+  const allowed = (await withSys((sys) => sys.query(
+    `SELECT 1 FROM memberships WHERE company_id = $1 AND user_id = $2 AND status = 'active' AND role::text = ANY($3)`,
+    [found.company_id, userId, p.personal ? ['owner', 'office', 'pm'] : ['owner', 'office']],
+  ))).rows.length;
+  if (!allowed) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+  const app = connectors.app(found.provider);
+  if (!app) throw new HttpError(409, 'connection_unavailable', `${p.label} cannot be connected yet.`);
+  const { tokens, accountLabel } = await app.exchange(String(code), `${origin}/api/connections/callback`);
+  const person = p.personal ? userId : null;
+  const cipher = await connectors.seal(tokens);
+  const label = String(accountLabel).slice(0, 200);
+  await withSys(async (sys) => {
+  const updated = await sys.query(
+    'UPDATE connections SET token_cipher = $1, account_label = $2, connected_by = $3, connected_at = now(), updated_at = now() WHERE company_id = $4 AND provider = $5 AND user_id IS NOT DISTINCT FROM $6 RETURNING id',
+    [cipher, label, userId, found.company_id, found.provider, person],
+  );
+  if (updated.rows.length === 0) {
+    await sys.query('INSERT INTO connections (company_id, provider, user_id, token_cipher, account_label, connected_by, connected_at) VALUES ($1, $2, $3, $4, $5, $6, now())', [found.company_id, found.provider, person, cipher, label, userId]);
+  }
+  await recordAudit(sys, { companyId: found.company_id, actorUserId: userId, action: 'connection.connected', target: `${p.label}: ${label}`.slice(0, 200) });
+  });
+  return found.provider;
+}
+
+/** Forgets the tokens (the choices on the screen are kept) and tells the service, best effort. */
+export async function disconnect(sys, ctx, provider, connectors) {
+  const p = PROVIDERS[provider];
+  if (!p) throw unknown();
+  if (!mayUse(ctx, provider)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+  // The system path has no row-level security, so the company and person are named here.
+  const { rows } = await sys.query(
+    `UPDATE connections c SET token_cipher = NULL, account_label = NULL, connected_by = NULL, connected_at = NULL, updated_at = now()
+       FROM (SELECT id, token_cipher FROM connections WHERE company_id = $1 AND provider = $2 AND user_id IS NOT DISTINCT FROM $3 AND connected_at IS NOT NULL FOR UPDATE) old
+      WHERE c.id = old.id RETURNING old.token_cipher`,
+    [ctx.companyId, provider, p.personal ? ctx.userId : null],
+  );
+  if (rows.length === 0) throw new HttpError(409, 'not_connected', `${p.label} is not connected.`);
+  await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'connection.disconnected', target: p.label });
+  return async () => {
+    const app = connectors.app(provider);
+    if (app?.revoke) await app.revoke(await connectors.open(rows[0].token_cipher)).catch(() => {});
+  };
+}

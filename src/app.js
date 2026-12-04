@@ -42,6 +42,7 @@ import * as templates from './services/templates.js';
 import * as invoices from './services/invoices.js';
 import * as clients from './services/clients.js';
 import * as folders from './services/files.js';
+import * as connections from './services/connections.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -67,7 +68,7 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, mailer = createMailer(), files = memoryStorage() }) {
+export function createApp({ db, resolveSession, auth, mailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors() }) {
   const app = new Hono();
   // Links in emails point back at the address this request came in on.
   const originOf = (c) => new URL(c.req.url).origin;
@@ -682,6 +683,38 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const key = await withTenant(db, ctx, (tx) => folders.deleteFile(tx, ctx, idParam(c, 'file_not_found')));
     await files.delete(key).catch(() => console.error('Stored file not removed'));
+    return c.body(null, 204);
+  });
+
+  // --- Connections to outside services (src/services/connections.js) -------------
+  // The list is open to everyone who runs jobs because Gmail is personal; the
+  // service and row-level security cut it to what each person may use. Tokens
+  // are written and cleared on the system path only: the app role cannot read them.
+  const connectionPeople = ['settings.manage', 'projects.edit'];
+  app.get('/api/connections', tenant(connectionPeople, (c, tx, ctx) => connections.listConnections(tx, ctx, connectors)));
+  app.put('/api/connections/:provider', tenant(connectionPeople, async (c, tx, ctx) => connections.saveSettings(tx, ctx, c.req.param('provider'), await jsonBody(c))));
+  app.post('/api/connections/:provider/connect', async (c) => {
+    const ctx = await tenantContext(c);
+    return c.json({ url: await withSystem(db, (sys) => connections.startConnect(sys, ctx, c.req.param('provider'), connectors, originOf(c))) });
+  });
+  // The outside service sends the browser back here. There is no company
+  // header on that request: the company comes from the stored state, which
+  // must have been started by this same signed-in person.
+  app.get('/api/connections/callback', async (c) => {
+    const { user } = await loadIdentity(db, c.get('session'));
+    if (!user) throw new HttpError(401, 'unauthenticated');
+    try {
+      const provider = await connections.finishConnect((fn) => withSystem(db, fn), user.id, { state: c.req.query('state'), code: c.req.query('code') }, connectors, originOf(c));
+      return c.redirect(`/#/settings/connections/${provider}`);
+    } catch (err) {
+      if (!(err instanceof HttpError)) console.error('Connection sign-in failed');
+      return c.redirect('/#/settings/connections/failed');
+    }
+  });
+  app.delete('/api/connections/:provider', async (c) => {
+    const ctx = await tenantContext(c);
+    const tellService = await withSystem(db, (sys) => connections.disconnect(sys, ctx, c.req.param('provider'), connectors));
+    await tellService();
     return c.body(null, 204);
   });
 

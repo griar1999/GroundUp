@@ -555,6 +555,8 @@ function moreSections() {
     can('members.view') && ['team', 'Team', 'people'],
     // Settings is shown only to people who can use it (owner and office).
     can('settings.manage') && ['settings', 'Settings', 'gear'],
+    // Gmail is personal: a project manager has no Settings, so their own connection is listed here.
+    !can('settings.manage') && can('projects.edit') && ['settings/connections/gmail', 'Gmail', 'share'],
   ].filter(Boolean);
 }
 
@@ -649,6 +651,7 @@ async function route() {
     if (!section && ['crew', 'guest'].includes(me.current.role)) return await myWorkScreen(me, message);
     if (section === 'schedule') return await scheduleScreen(me);
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
+    if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'clients' && id) return await clientScreen(me, id, action === 'edit');
@@ -3323,7 +3326,7 @@ function invoicingCard(settings, isOwner, reload) {
 async function settingsScreen(me, message, jumpTo) {
   if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
   const isOwner = me.current.role === 'owner';
-  const [labels, company, milestones, modules, invoicing] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company'), has('payments') ? api('GET', '/api/settings/milestones') : null, api('GET', '/api/modules'), has('invoicing') ? api('GET', '/api/settings/invoicing') : null]);
+  const [labels, company, milestones, modules, invoicing, linked] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company'), has('payments') ? api('GET', '/api/settings/milestones') : null, api('GET', '/api/modules'), has('invoicing') ? api('GET', '/api/settings/invoicing') : null, api('GET', '/api/connections')]);
   // Redrawing after a change keeps the reader where they were on this long page.
   const reload = async () => {
     const y = window.scrollY;
@@ -3352,18 +3355,14 @@ async function settingsScreen(me, message, jumpTo) {
   // Office staff can see the details but only an owner can change them.
   if (!isOwner) for (const control of companyForm.querySelectorAll('input, button')) control.disabled = true;
 
-  show(
-    header('Settings', me),
-    nav('settings'),
-    el(
-      'main',
-      { class: 'main' },
-      message,
-      el('p', { class: 'meta' }, 'These lists are your company’s own. Changes save as you make them.'),
-      LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
+  // Arriving from a job's "Setup Milestone Payments" link, or from a connection's screen.
+  if (jumpTo === 'milestones') pageTab.settings = 'money';
+  if (jumpTo === 'connections') pageTab.settings = 'connections';
+  const cardsOf = {
+    jobs: LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
+    money: [
       invoicing && invoicingCard(invoicing, isOwner, reload),
       milestones && milestonesCard(milestones, reload, invoicing && labels.filter((l) => l.kind === 'step')),
-      modulesCard(modules, isOwner),
       has('documents') && el('section', { class: 'card', 'aria-label': 'Templates' }, el('a', { class: 'line', href: '#/settings/templates' }, el('div', { class: 'what' }, el('b', {}, 'Templates'), el('span', {}, 'Documents and messages')), icon('right'))),
       // Where the check register is kept. The Google Sheet choice is shown so
       // owners know it is coming; it cannot be picked until the Google
@@ -3375,6 +3374,8 @@ async function settingsScreen(me, message, jumpTo) {
         el('div', { class: 'opt on', role: 'img', 'aria-label': 'Kept in Metivo: selected' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Kept in Metivo'))),
         el('div', { class: 'opt', role: 'img', 'aria-label': 'Synced from a Google Sheet: not connected yet' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Synced from a Google Sheet'), el('span', { class: 'meta' }, 'Not connected'))),
       ),
+    ],
+    company: [
       el(
         'section',
         { class: 'card' },
@@ -3382,10 +3383,115 @@ async function settingsScreen(me, message, jumpTo) {
         !isOwner && el('p', { class: 'meta' }, 'Only an owner can change these.'),
         companyForm,
       ),
+      modulesCard(modules, isOwner),
+    ],
+  };
+  const { row: tabRow, panels } = tabbed('settings', [
+    ['company', 'Company', cardsOf.company],
+    ['jobs', 'Jobs', cardsOf.jobs],
+    ['money', 'Money', cardsOf.money],
+    ['connections', 'Connections', connectionsPanel(linked)],
+  ]);
+  show(header('Settings', me), nav('settings'), tabRow, el('main', { class: 'main' }, message, panels));
+  if (jumpTo === 'milestones') document.querySelector('[data-card="milestones"]')?.scrollIntoView();
+}
+
+// --- Connections (Settings > Connections) --------------------------------------
+// Every outside service in one place: Dropbox, Box, Google Drive, Gmail,
+// QuickBooks, Plaid. Reads/writes /api/connections; the rules (who may connect
+// what, how tokens are kept) are in src/services/connections.js. Connect sends
+// the browser to the service's own sign-in page and it comes back to
+// #/settings/connections/<service>.
+
+/** The colored letter that stands for a service in the list. */
+const serviceMark = (c) => el('span', { class: `service-mark ${c.provider}`, 'aria-hidden': 'true' }, c.label[0]);
+const serviceState = (c) => el('span', { class: c.connected ? 'chip ok' : 'chip' }, c.connected ? 'Connected' : 'Not connected');
+
+function connectionsPanel(linked, base = '#/settings/connections') {
+  const groups = [...new Set(linked.map((c) => c.group))];
+  return groups.map((group) =>
+    el(
+      'section',
+      { class: 'card', 'aria-label': group },
+      el('h2', {}, group),
+      el('ul', { class: 'lines' }, linked.filter((c) => c.group === group).map((c) =>
+        el('li', {}, el('a', { class: 'line', href: `${base}/${c.provider}` }, serviceMark(c), el('div', { class: 'what' }, el('b', {}, c.label), c.accountLabel && el('span', { class: 'wrap' }, c.accountLabel)), serviceState(c), icon('right'))))),
+    ));
+}
+
+/** One connection: what it is used for, Connect, and Disconnect once connected. */
+async function connectionScreen(me, provider) {
+  const linked = await api('GET', '/api/connections');
+  const manages = me.current.permissions.includes('settings.manage');
+  const back = manages ? { href: '#/settings/connections', label: 'Connections' } : { href: '#/more', label: 'More' };
+  const c = linked.find((x) => x.provider === provider);
+  // "failed" is where a sign-in that did not complete comes back to.
+  if (!c) return show(header('Connections', me, back), nav('settings'), el('main', { class: 'main' }, provider === 'failed' && notice('That sign-in could not be completed. Try again.', 'error'), connectionsPanel(linked)));
+  const problem = el('div', {});
+  const read = () => Object.fromEntries(c.options.map((o) => [o.key, o.kind === 'switch' ? form.elements[o.key].checked : form.elements[o.key].value]));
+  const form = el(
+    'form',
+    {
+      class: 'form',
+      'aria-label': c.label,
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          await api('PUT', `/api/connections/${provider}`, read());
+          toast('Saved');
+        });
+      },
+    },
+    c.options.map((o) => (o.kind === 'switch'
+      ? el('label', { class: 'check' }, el('input', { type: 'checkbox', name: o.key, checked: o.value === true }), o.label)
+      : el('label', {}, o.label, el('input', { name: o.key, maxlength: 300, autocomplete: 'off', autocapitalize: 'none', value: o.value })))),
+    el(
+      'div',
+      { class: 'row' },
+      el('button', { type: 'submit', class: 'primary' }, 'Save'),
+      !c.connected && el('button', {
+        type: 'button',
+        onclick: async () => {
+          try {
+            // The choices are kept first, so they are there when the service sends the person back.
+            await api('PUT', `/api/connections/${provider}`, read());
+            location.assign((await api('POST', `/api/connections/${provider}/connect`)).url);
+          } catch (err) {
+            problem.replaceChildren(notice(err.message, 'error'));
+          }
+        },
+      }, 'Connect'),
+      c.connected && el('button', {
+        type: 'button',
+        class: 'danger',
+        onclick: async () => {
+          if (!confirm(`Disconnect ${c.label}?`)) return;
+          try {
+            await api('DELETE', `/api/connections/${provider}`);
+            await connectionScreen(me, provider);
+          } catch (err) {
+            problem.replaceChildren(notice(err.message, 'error'));
+          }
+        },
+      }, 'Disconnect'),
     ),
   );
-  // Arriving from a job's "Setup Milestone Payments" link: go straight to that card.
-  if (jumpTo === 'milestones') document.querySelector('[data-card="milestones"]')?.scrollIntoView();
+  show(
+    header(c.label, me, back),
+    nav('settings'),
+    el(
+      'main',
+      { class: 'main narrow' },
+      el(
+        'section',
+        { class: 'card', 'aria-label': c.label },
+        el('div', { class: 'head' }, el('div', { class: 'row' }, serviceMark(c), el('h2', {}, c.label)), serviceState(c)),
+        c.connected && el('span', { class: 'meta wrap' }, [c.accountLabel, `connected ${day(c.connectedOn)}`, c.connectedBy && `by ${c.connectedBy}`].filter(Boolean).join(' · ')),
+        problem,
+        form,
+      ),
+    ),
+  );
 }
 
 

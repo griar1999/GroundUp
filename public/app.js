@@ -1440,12 +1440,19 @@ const hiddenChip = () => el('span', { class: 'chip' }, 'Hidden from crew');
  * own milestones (Settings) or added by hand. Tapping a bill's tick moves it
  * one stage on: not billed -> billed -> received -> not billed.
  */
-function paymentsCard(job, money, payments, canEdit, reload, files, milestones) {
+// How a payment was made, as shown on the job; the keys are the server's.
+const PAID_BY = { check: 'Check', ach: 'ACH', card: 'Card', cash: 'Cash', other: 'Other' };
+// The job whose "Record payment" form is open -> the line it was opened for ('' = oldest open).
+const receiving = new Map();
+
+function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts) {
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
   const isEditing = canEdit && (editing.has(key) || contract === null);
-  const received = payments.filter((p) => p.receivedOn).reduce((sum, p) => sum + p.amountCents, 0);
+  // Part payments count, so this adds what has come in, not just finished lines.
+  const received = payments.reduce((sum, p) => sum + p.paidCents, 0);
+  const owed = payments.reduce((sum, p) => sum + (p.amountCents - p.paidCents), 0);
   const problem = el('div', {});
   const act = async (work) => {
     try {
@@ -1483,25 +1490,109 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones) 
 
   const row = (p) => {
     const filed = clipFor(clips, 'payment', p.id, p.title, canEdit);
+    const mine = receipts.filter((r) => r.paymentId === p.id);
+    const last = mine[mine.length - 1];
     const waited = p.billedOn && !p.receivedOn ? daysBetween(p.billedOn, today()) : 0;
-    const stage = p.receivedOn ? `Received ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : 'Not billed';
-    const state = p.isChangeOrder ? `Change order · ${stage}` : stage;
-    const next = p.receivedOn ? { billedOn: null } : p.billedOn ? { receivedOn: today() } : { billedOn: today() };
-    const nextWord = p.receivedOn ? 'not billed' : p.billedOn ? 'received' : 'billed';
+    const how = last ? ` · ${[PAID_BY[last.method], last.reference].filter(Boolean).join(' ')}` : '';
+    const stage = p.receivedOn ? `Paid ${day(p.receivedOn)}${how}` : p.billedOn ? `Billed ${day(p.billedOn)}` : 'Not billed';
+    const part = !p.receivedOn && p.paidCents > 0 ? ` · ${dollars(p.paidCents)} paid` : '';
+    const state = `${p.isChangeOrder ? 'Change order · ' : ''}${stage}${part}`;
+    // One tap moves a line on: not billed -> billed -> open the payment form
+    // for it. A paid line is only undone with the pencil, so a slip of the
+    // thumb cannot wipe a recorded payment.
+    let label = `${p.title}: ${state}`;
+    let onTap = null;
+    if (canEdit && !p.billedOn) {
+      label = `Mark ${p.title} billed`;
+      onTap = () => act(() => api('PATCH', `/api/payments/${p.id}`, { billedOn: today() }));
+    } else if (canEdit && !p.receivedOn) {
+      label = `Record a payment for ${p.title}`;
+      onTap = () => { receiving.set(job.id, p.id); reload(); };
+    } else if (isEditing) {
+      label = `Mark ${p.title} not billed`;
+      onTap = () => {
+        if (confirm(`Mark "${p.title}" not billed? Payments recorded on it are removed.`)) act(() => api('PATCH', `/api/payments/${p.id}`, { billedOn: null }));
+      };
+    }
     return el(
       'li',
       { class: 'line' },
-      tick(p.receivedOn ? 'done' : p.billedOn ? 'now' : '', canEdit ? `Mark ${p.title} ${nextWord}` : `${p.title}: ${state}`, canEdit && (() => act(() => api('PATCH', `/api/payments/${p.id}`, next)))),
+      tick(p.receivedOn ? 'done' : p.billedOn ? 'now' : '', label, onTap),
       el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
-      el('span', { class: p.receivedOn ? 'when amount' : 'when' }, dollars(p.amountCents)),
+      el('span', { class: p.receivedOn ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents)} due`)),
       isEditing &&
         iconButton('trash', `Remove ${p.title}`, {
           onclick: () => {
             if (confirm(`Remove the payment "${p.title}"?`)) act(() => api('DELETE', `/api/payments/${p.id}`));
           },
         }),
+      // With the pencil on, each recorded payment can be taken back.
+      isEditing && mine.length > 0 &&
+        el(
+          'ul',
+          { class: 'files', 'aria-label': `Payments received for ${p.title}` },
+          mine.map((r) => {
+            const words = `${dollars(r.amountCents)} · ${day(r.receivedOn)} · ${[PAID_BY[r.method], r.reference].filter(Boolean).join(' ')}`;
+            return el('li', {}, el('span', {}, words), iconButton('trash', `Remove the payment of ${words}`, { onclick: () => confirm(`Remove the payment of ${words}?`) && act(() => api('DELETE', `/api/receipts/${r.id}`)) }));
+          }),
+        ),
       filed.list,
     );
+  };
+
+  // "Record payment": what came in, when, how, and which line it is for.
+  const open = payments.filter((p) => p.paidCents < p.amountCents);
+  const receiveForm = () => {
+    const chosen = receiving.get(job.id);
+    const line = open.find((p) => p.id === chosen);
+    const form = el(
+      'form',
+      {
+        class: 'form add',
+        'aria-label': 'Record payment',
+        onsubmit: (e) => {
+          e.preventDefault();
+          submitting(form, async () => {
+            const photo = form.photo.files[0];
+            const saved = await api('POST', `/api/projects/${job.id}/receipts`, {
+              amountCents: needDollars(form.amount.value, 'the amount received'),
+              receivedOn: form.receivedOn.value,
+              method: form.method.value,
+              reference: form.reference.value,
+              paymentId: form.paymentId.value || undefined,
+            });
+            // The photo of the check is filed on the first line the money went to.
+            if (photo) {
+              const file = await shrinkPhoto(photo);
+              await api('POST', `/api/projects/${job.id}/attachments`, { ownerKind: 'payment', ownerId: saved.applied[0].paymentId, fileName: file.name, fileBase64: await fileBase64(file) });
+            }
+            receiving.delete(job.id);
+            await reload();
+          });
+        },
+      },
+      el(
+        'div',
+        { class: 'grid-2' },
+        el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: line ? ((line.amountCents - line.paidCents) / 100).toFixed(2) : '' })),
+        el('label', {}, 'Date', el('input', { name: 'receivedOn', type: 'date', required: true, value: today() })),
+      ),
+      el(
+        'div',
+        { class: 'grid-2' },
+        el('label', {}, 'Paid by', el('select', { name: 'method' }, Object.entries(PAID_BY).map(([value, words]) => el('option', { value }, words)))),
+        el('label', {}, 'Check #', el('input', { name: 'reference', maxlength: 40, autocomplete: 'off', inputmode: 'numeric' })),
+      ),
+      el(
+        'label',
+        {},
+        'Applies to',
+        el('select', { name: 'paymentId' }, el('option', { value: '' }, 'Oldest open payment'), open.map((p) => el('option', { value: p.id, selected: p.id === chosen }, `${p.title} · ${dollars(p.amountCents - p.paidCents)} due`))),
+      ),
+      el('label', {}, 'Photo of check', el('input', { name: 'photo', type: 'file', accept: CLIP_TYPES })),
+      el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => { receiving.delete(job.id); reload(); } }, 'Cancel')),
+    );
+    return form;
   };
 
   return el(
@@ -1513,6 +1604,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones) 
       el('span', { class: 'pay' }, el('span', {}, `Received ${contract ? Math.round((received / contract) * 100) : 0}%`), bar(received, contract), el('span', {}, `${dollars(received)} of ${dollars(contract)}`)),
     problem,
     payments.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, payments.map(row)),
+    canEdit && owed > 0 && !receiving.has(job.id) && el('button', { type: 'button', class: 'primary wide', onclick: () => { receiving.set(job.id, ''); reload(); } }, 'Record payment'),
+    canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
     // With milestones set up, one tap splits the contract by them. Without,
     // the same spot leads to where they are set up (Settings).
     canEdit && payments.length === 0 && contract !== null && milestones.length > 0 &&
@@ -1637,7 +1730,7 @@ async function jobScreen(me, id, message) {
   // Money is not even requested for people who may not see it.
   // The same goes for a module that is switched off: its cards are left out.
   const moneyCall = (path, module) => (canSeeMoney && has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks, templates] = await Promise.all([
+  const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks, templates, receipts] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
@@ -1650,6 +1743,7 @@ async function jobScreen(me, id, message) {
     moneyCall('checks', 'checks'),
     // Only people who can send documents need the templates.
     me.current.permissions.includes('financials.edit') && has('documents') ? api('GET', '/api/templates') : [],
+    moneyCall('receipts', 'payments'),
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1671,7 +1765,7 @@ async function jobScreen(me, id, message) {
       jobSummary(job, statuses, canEdit, reload),
       schedule(job, canEdit, reload, files),
       crewCard(job, crew, canEdit, reload),
-      money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones),
+      money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
       money && profitCard(money, costs, checks ?? []),

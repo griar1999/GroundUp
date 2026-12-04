@@ -152,3 +152,56 @@ test('a change order entered by hand raises the contract; removing it takes that
   await call('alice', 'DELETE', `/api/payments/${co.id}`);
   assert.equal(await contract(), 11000000);
 });
+
+test('payments received: part payments, one check over several lines, never more than is owed', async () => {
+  const { call, job } = await setup();
+  const at = (path) => `/api/projects/${job.id}/${path}`;
+  await call('alice', 'PUT', at('money'), { contractAmountCents: 10000000 });
+  const dep = (await call('alice', 'POST', at('payments'), { title: 'Deposit', amountCents: 1000000 })).body;
+  const start = (await call('alice', 'POST', at('payments'), { title: 'Start', amountCents: 4000000 })).body;
+  const fin = (await call('alice', 'POST', at('payments'), { title: 'Final', amountCents: 5000000 })).body;
+  const lines = async () => Object.fromEntries((await call('alice', 'GET', at('payments'))).body.map((p) => [p.title, [p.paidCents, p.billedOn, p.receivedOn]]));
+  const check = (extra) => ({ amountCents: 500000, receivedOn: '2026-12-04', method: 'check', reference: '5521', ...extra });
+
+  for (const bad of [check({ amountCents: 0 }), check({ amountCents: 1.5 }), check({ receivedOn: '' }), check({ method: 'gold' }), check({ reference: 'x'.repeat(41) })]) {
+    assert.equal((await call('alice', 'POST', at('receipts'), bad)).status, 400);
+  }
+  // Part of the first line.
+  assert.deepEqual((await call('alice', 'POST', at('receipts'), check())).body.applied, [{ paymentId: dep.id, amountCents: 500000 }]);
+  assert.deepEqual((await lines()).Deposit, [500000, '2026-12-04', null]);
+  // One check finishes the deposit and spills into the next line.
+  const spill = (await call('alice', 'POST', at('receipts'), check({ amountCents: 1500000, receivedOn: '2026-12-10', reference: '5530' }))).body;
+  assert.deepEqual(spill.applied, [{ paymentId: dep.id, amountCents: 500000 }, { paymentId: start.id, amountCents: 1000000 }]);
+  assert.deepEqual(await lines(), { Deposit: [1000000, '2026-12-04', '2026-12-10'], Start: [1000000, '2026-12-10', null], Final: [0, null, null] });
+  // A chosen line is paid first.
+  await call('alice', 'POST', at('receipts'), check({ amountCents: 100000, method: 'ach', reference: '', paymentId: fin.id }));
+  assert.equal((await lines()).Final[0], 100000);
+  assert.equal((await call('alice', 'POST', at('receipts'), check({ paymentId: dep.id }))).status, 400, 'a paid line cannot be chosen');
+  // 100,000 - 21,000 received = 79,000 still owed.
+  const over = await call('alice', 'POST', at('receipts'), check({ amountCents: 7900001 }));
+  assert.deepEqual([over.status, over.body.error], [400, 'over_owed']);
+  assert.match(over.body.message, /\$79,000\.00/);
+  // The board's totals count part payments.
+  const board = (await call('alice', 'GET', '/api/project-money')).body.find((m) => m.projectId === job.id);
+  assert.deepEqual([board.receivedCents, board.waitingCents], [2100000, 3000000 + 4900000]);
+
+  const receipts = (await call('alice', 'GET', at('receipts'))).body;
+  assert.equal(receipts.length, 4);
+  // Taking one back re-opens its line.
+  const onDeposit = receipts.filter((r) => r.paymentId === dep.id);
+  assert.equal((await call('alice', 'DELETE', `/api/receipts/${onDeposit[1].id}`)).status, 204);
+  assert.deepEqual((await lines()).Deposit, [500000, '2026-12-04', null]);
+  // Un-billing a line clears what was recorded on it.
+  await call('alice', 'PATCH', `/api/payments/${dep.id}`, { billedOn: null });
+  assert.deepEqual((await lines()).Deposit, [0, null, null]);
+  assert.equal((await call('alice', 'GET', at('receipts'))).body.filter((r) => r.paymentId === dep.id).length, 0);
+  // The old one-tap "received" still counts the line paid in full.
+  await call('alice', 'PATCH', `/api/payments/${dep.id}`, { receivedOn: '2026-12-20' });
+  assert.deepEqual((await lines()).Deposit, [1000000, '2026-12-20', '2026-12-20']);
+
+  // Office staff do not see money, and the module switch covers the routes.
+  assert.equal((await call('dana', 'GET', at('receipts'))).status, 403);
+  assert.equal((await call('dana', 'POST', at('receipts'), check())).status, 403);
+  await call('alice', 'PUT', '/api/modules/payments', { on: false });
+  assert.equal((await call('alice', 'GET', at('receipts'))).body.error, 'module_off');
+});

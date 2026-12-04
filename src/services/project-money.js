@@ -37,7 +37,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const COLUMNS = `project_id AS "projectId", contract_amount_cents::float8 AS "contractAmountCents", payment_status_id AS "paymentStatusId"`;
 const PAYMENT_COLUMNS = `id, title, amount_cents::float8 AS "amountCents", to_char(billed_on, 'YYYY-MM-DD') AS "billedOn",
-  to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder", is_change_order AS "isChangeOrder"`;
+  to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder", is_change_order AS "isChangeOrder", paid_cents::float8 AS "paidCents"`;
 const COST_COLUMNS = `id, description, amount_cents::float8 AS "amountCents", paid_by AS "paidBy", to_char(cost_date, 'YYYY-MM-DD') AS "costDate"`;
 const MILESTONE_COLUMNS = `id, label, percent::float8 AS percent, sort_order AS "sortOrder"`;
 const EMPTY = { contractAmountCents: null, paymentStatusId: null };
@@ -55,8 +55,9 @@ export async function listMoney(tx) {
        FROM projects p
        LEFT JOIN project_money m ON m.project_id = p.id
        LEFT JOIN LATERAL (
-         SELECT sum(amount_cents) FILTER (WHERE received_on IS NOT NULL) AS received,
-                sum(amount_cents) FILTER (WHERE received_on IS NULL AND billed_on IS NOT NULL) AS waiting,
+         -- paid_cents counts part payments too (0021).
+         SELECT NULLIF(sum(paid_cents), 0) AS received,
+                sum(amount_cents - paid_cents) FILTER (WHERE received_on IS NULL AND billed_on IS NOT NULL) AS waiting,
                 min(billed_on) FILTER (WHERE received_on IS NULL) AS waiting_since
            FROM project_payments y WHERE y.project_id = p.id) pay ON true
       WHERE m.project_id IS NOT NULL OR pay.received IS NOT NULL OR pay.waiting IS NOT NULL`,
@@ -257,7 +258,11 @@ export async function updatePayment(tx, ctx, id, { title, amountCents, billedOn,
         -- Received implies billed: marking a payment received fills in the
         -- billed day if it was never set, and un-billing clears received.
         billed_on = CASE WHEN $4 THEN $5::date WHEN $6 AND $7::date IS NOT NULL THEN COALESCE(billed_on, $7::date) ELSE billed_on END,
-        received_on = CASE WHEN $6 THEN $7::date WHEN $4 AND $5::date IS NULL THEN NULL ELSE received_on END
+        received_on = CASE WHEN $6 THEN $7::date WHEN $4 AND $5::date IS NULL THEN NULL ELSE received_on END,
+        -- Marking a line received by hand counts it paid in full; clearing
+        -- received (or un-billing) puts it back to nothing paid.
+        paid_cents = CASE WHEN $6 AND $7::date IS NOT NULL THEN COALESCE($3, amount_cents)
+                          WHEN ($6 AND $7::date IS NULL) OR ($4 AND $5::date IS NULL) THEN 0 ELSE paid_cents END
       WHERE id = $1 RETURNING ${PAYMENT_COLUMNS}, project_id`,
     [
       id,
@@ -267,6 +272,8 @@ export async function updatePayment(tx, ctx, id, { title, amountCents, billedOn,
     ],
   );
   if (rows.length === 0) throw new HttpError(404, 'payment_not_found');
+  // A line put back to "nothing paid" cannot keep its recorded payments.
+  if (rows[0].paidCents === 0) await tx.query('DELETE FROM payment_receipts WHERE payment_id = $1', [id]);
   const { project_id: projectId, ...payment } = rows[0];
   await audit(tx, ctx, 'project.payment_updated', await jobName(tx, projectId));
   return payment;
@@ -280,6 +287,86 @@ export async function deletePayment(tx, ctx, id) {
     await tx.query('UPDATE project_money SET contract_amount_cents = contract_amount_cents - $1 WHERE project_id = $2 AND contract_amount_cents IS NOT NULL', [rows[0].amount_cents, rows[0].project_id]);
   }
   await audit(tx, ctx, 'project.payment_removed', await jobName(tx, rows[0].project_id));
+}
+
+// --- Payments received (0021) ---------------------------------------------------------
+
+const METHODS = ['check', 'ach', 'card', 'cash', 'other'];
+const RECEIPT_COLUMNS = `r.id, r.payment_id AS "paymentId", r.amount_cents::float8 AS "amountCents",
+  to_char(r.received_on, 'YYYY-MM-DD') AS "receivedOn", r.method, r.reference`;
+const USD = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+export async function listReceipts(tx, projectId) {
+  await jobName(tx, projectId);
+  return (await tx.query(`SELECT ${RECEIPT_COLUMNS} FROM payment_receipts r WHERE r.project_id = $1 ORDER BY r.received_on, r.created_at`, [projectId])).rows;
+}
+
+/**
+ * Records money received from the client. It goes to the chosen line first
+ * (when one is named), then to the open lines in order: billed ones before
+ * unbilled, then top to bottom. One check can so cover several lines, and a
+ * line can be partly paid. More than is still owed on the job is refused
+ * rather than guessed at.
+ * @returns {Promise<{ applied: Array<{paymentId: string, amountCents: number}> }>}
+ */
+export async function recordReceipt(tx, ctx, projectId, { amountCents, receivedOn, method, reference, paymentId }) {
+  const name = await jobName(tx, projectId);
+  if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > MAX_CENTS) {
+    throw new HttpError(400, 'invalid_amount', 'Enter the amount received as a number, for example 5000 or 5000.50.');
+  }
+  const day = cleanDay(receivedOn);
+  if (!day) throw new HttpError(400, 'invalid_date', 'Enter the date the payment was received.');
+  if (!METHODS.includes(method)) throw new HttpError(400, 'invalid_receipt', 'Choose how it was paid.');
+  const ref = cleanText(reference, 40, 'invalid_receipt', 'The check number can be up to 40 characters.', { required: false });
+
+  // Locked so two people recording at once cannot both fill the same line.
+  const lines = (
+    await tx.query(
+      `SELECT id, amount_cents::float8 AS amount, paid_cents::float8 AS paid FROM project_payments
+        WHERE project_id = $1 AND paid_cents < amount_cents
+        ORDER BY (billed_on IS NULL), sort_order, created_at FOR UPDATE`,
+      [projectId],
+    )
+  ).rows;
+  if (paymentId != null) {
+    const chosen = lines.findIndex((l) => l.id === paymentId);
+    if (chosen < 0) throw new HttpError(400, 'invalid_receipt', 'That payment line is already paid.');
+    lines.unshift(...lines.splice(chosen, 1));
+  }
+  const owed = lines.reduce((sum, l) => sum + (l.amount - l.paid), 0);
+  if (amountCents > owed) {
+    throw new HttpError(400, 'over_owed', `That is more than is owed on this job (${USD.format(owed / 100)}). Add a change order or payment line first.`);
+  }
+
+  const applied = [];
+  let left = amountCents;
+  for (const line of lines) {
+    if (left === 0) break;
+    const part = Math.min(left, line.amount - line.paid);
+    left -= part;
+    await tx.query(
+      'INSERT INTO payment_receipts (company_id, project_id, payment_id, amount_cents, received_on, method, reference, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [ctx.companyId, projectId, line.id, part, day, method, ref, ctx.userId],
+    );
+    // Money in means it was billed; fully paid means received.
+    await tx.query(
+      `UPDATE project_payments SET paid_cents = paid_cents + $2, billed_on = COALESCE(billed_on, $3::date),
+              received_on = CASE WHEN paid_cents + $2 >= amount_cents THEN $3::date ELSE NULL END
+        WHERE id = $1`,
+      [line.id, part, day],
+    );
+    applied.push({ paymentId: line.id, amountCents: part });
+  }
+  await audit(tx, ctx, 'project.payment_received', name);
+  return { applied };
+}
+
+/** Takes back one recorded payment (a mistake); the line is owed that much again. */
+export async function deleteReceipt(tx, ctx, id) {
+  const { rows } = await tx.query('DELETE FROM payment_receipts WHERE id = $1 RETURNING project_id, payment_id, amount_cents', [id]);
+  if (rows.length === 0) throw new HttpError(404, 'receipt_not_found');
+  await tx.query('UPDATE project_payments SET paid_cents = GREATEST(paid_cents - $2, 0), received_on = NULL WHERE id = $1', [rows[0].payment_id, rows[0].amount_cents]);
+  await audit(tx, ctx, 'project.payment_receipt_removed', await jobName(tx, rows[0].project_id));
 }
 
 // --- Costs on a job ------------------------------------------------------------------

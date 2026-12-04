@@ -393,6 +393,24 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
     return money.addPayment(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, amountCents: body.amountCents, changeOrder: body.changeOrder ?? false });
   }));
 
+  // Money received from the client, recorded against the job's payment lines.
+  app.get('/api/projects/:id/receipts', tenant('financials.view', (c, tx) => money.listReceipts(tx, idParam(c, 'project_not_found'))));
+
+  app.post('/api/projects/:id/receipts', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return money.recordReceipt(tx, ctx, idParam(c, 'project_not_found'), {
+      amountCents: body.amountCents,
+      receivedOn: body.receivedOn,
+      method: body.method,
+      reference: body.reference,
+      paymentId: body.paymentId,
+    });
+  }));
+
+  app.delete('/api/receipts/:id', tenant('financials.edit', async (c, tx, ctx) => {
+    await money.deleteReceipt(tx, ctx, idParam(c, 'receipt_not_found'));
+  }));
+
   // Fills in the job's payments from its contract and the company's milestones.
   app.post('/api/projects/:id/payments/from-milestones', tenant('financials.edit', (c, tx, ctx) =>
     money.addMilestonePayments(tx, ctx, idParam(c, 'project_not_found'))));

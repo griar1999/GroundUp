@@ -33,6 +33,7 @@ import { createAuth } from './auth/routes.js';
 import { createWorkos } from './auth/workos.js';
 import { poolDb } from './db/postgres.js';
 import { createConnectors } from './services/connections.js';
+import { copyAll } from './services/dropbox.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
 import { syncAll } from './services/quickbooks.js';
@@ -60,6 +61,8 @@ export default {
       // A count only: never names, amounts or addresses in the logs.
       console.log(`Milestone reminders sent: ${reminded}`);
       // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.
+      // Job files still waiting for their Dropbox copy (turned on later, or Dropbox was unreachable).
+      console.log(`Files copied to Dropbox: ${await copyAll({ db, connectors: createConnectors(env), files: r2Storage(env.FILES) })}`);
       console.log(`QuickBooks companies synced: ${await syncAll({ db, connectors: createConnectors(env) })}`);
     } finally {
       ctx.waitUntil(db.end());

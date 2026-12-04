@@ -3962,6 +3962,17 @@ function connectionsPanel(linked, base = '#/settings/connections') {
  * last synced, sync now, and which QuickBooks customer or project each job is.
  * Metivo matches jobs by project number; a person can change any of them.
  */
+/** The Dropbox connection's status: job files copied, still waiting, and the last problem (GET /api/dropbox). */
+async function dropboxCopies() {
+  const s = await api('GET', '/api/dropbox');
+  return [el(
+    'section',
+    { class: 'card', 'aria-label': 'Job files' },
+    el('div', { class: 'row' }, el('h2', {}, 'Job files'), el('span', { class: 'spacer' }), el('span', { class: 'chip ok' }, `${s.copied} copied`), s.waiting > 0 && el('span', { class: 'chip' }, `${s.waiting} waiting`)),
+    s.error && notice(s.error, 'error'),
+  )];
+}
+
 async function quickbooksLinks(redraw) {
   const data = await api('GET', '/api/quickbooks');
   const problem = el('div', {}, data.syncError && notice(data.syncError, 'error'));
@@ -4083,6 +4094,7 @@ async function connectionScreen(me, provider) {
         form,
       ),
       ...(provider === 'quickbooks' && c.connected && manages ? await quickbooksLinks(() => connectionScreen(me, provider)) : []),
+      ...(provider === 'dropbox' && c.connected && manages ? await dropboxCopies() : []),
     ),
   );
 }

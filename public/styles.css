@@ -456,3 +456,18 @@ a.chip { text-decoration: none; color: var(--text); }
 .opt:not(.on) { opacity: 0.6; }
 .radio { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #b9c0c4; flex: 0 0 auto; margin-top: 2px; }
 .opt.on .radio { border-color: var(--action); background: radial-gradient(var(--action) 45%, #fff 50%); }
+
+/* Modules card (Settings) and the GroundUp admin. */
+.switch { width: 52px; min-width: 52px; height: 40px; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 auto; }
+.switch span { width: 44px; height: 26px; border-radius: 999px; background: #c9cfd3; position: relative; transition: background 0.15s; }
+.switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left 0.15s; }
+.switch[aria-checked="true"] span { background: var(--action); }
+.switch[aria-checked="true"] span::after { left: 21px; }
+.switch:disabled { opacity: 0.5; cursor: default; }
+.chip.plan { background: var(--header, #22272b); border-color: transparent; color: #fff; }
+.lines .line.locked .what { opacity: 0.5; }
+fieldset.boxes { border: 0; padding: 0; margin: 0; display: grid; }
+fieldset.boxes legend { font-size: 14px; font-weight: 600; color: var(--muted); padding: 0; margin-bottom: 2px; }
+fieldset.boxes label.check + label.check { border-top: 1px solid #eceff0; }
+.row select.plan-pick { width: auto; flex: 0 0 auto; max-width: 50%; }
+.row .name { min-width: 0; overflow-wrap: anywhere; }

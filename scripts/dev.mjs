@@ -39,6 +39,9 @@ const devWorkos = {
 
 const db = new PGlite();
 await migrate(db);
+// Olivia doubles as the GroundUp admin here so the admin screens can be
+// tried. In production the flag is set by hand in the database.
+await db.query("INSERT INTO users (auth_subject, email, full_name, is_platform_admin) VALUES ('dev_olivia', 'olivia.owner@example.com', 'Olivia Owner', true)");
 const auth = createAuth({ db, workos: devWorkos });
 const app = createApp({ db, resolveSession: auth.resolveSession, auth });
 

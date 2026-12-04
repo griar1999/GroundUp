@@ -34,6 +34,8 @@
 //                            POST/DELETE /api/invitations)
 //   job page, paper clips -> files on a step, payment or cost
 //                            (/api/projects/:id/attachments, /api/attachments/:id)
+//   #/admin, #/admin/plans -> GroundUp admin (platform admin only): companies
+//                            and plans (/api/admin/*)
 //   #/checks              -> Checks: the check register, owners only
 //                            (/api/checks, /api/checks/attachments)
 //   #/settings            -> Settings: the company's lists (owner, office) and company
@@ -182,6 +184,11 @@ function brand() {
   return el('span', { class: 'brand' }, el('img', { src: '/logo-dark.svg', alt: 'GroundUp', width: 28, height: 28 }), el('span', { class: 'brand-name', 'aria-hidden': 'true' }, 'GroundUp'));
 }
 
+/** True when the company can use a module right now (its plan includes it
+    and the owner has it switched on). The server refuses the module's routes
+    otherwise, so screens must not ask for them. */
+const has = (key) => session?.current?.modules?.includes(key) === true;
+
 function header(pageName, me) {
   const many = me && me.memberships.length > 1;
   return el(
@@ -204,6 +211,8 @@ function header(pageName, me) {
         me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current?.companyId }, m.companyName)),
       ),
     me && !many && me.current && el('span', { class: 'who', title: me.current.companyName }, me.current.companyName),
+    // Only the GroundUp admin has this; the server checks again on every admin route.
+    me?.admin && el('a', { class: 'icon-btn', href: '#/admin', 'aria-label': 'GroundUp admin', title: 'GroundUp admin' }, icon('shield')),
     me && iconButton('signout', 'Sign out', { onclick: signOut }),
   );
 }
@@ -501,7 +510,7 @@ function nav(active) {
   // Settings is shown only to people who can use it (owner and office).
   const settings = session?.current?.permissions.includes('settings.manage');
   // The check register is money: only people who may see money get the tab.
-  const money = session?.current?.permissions.includes('financials.view');
+  const money = session?.current?.permissions.includes('financials.view') && has('checks');
   const strip = el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), tab('schedule', 'Schedule'), money && tab('checks', 'Checks'), tab('team', 'Team'), settings && tab('settings', 'Settings'));
   // On a narrow phone the strip slides; keep the current tab in view.
   // Only the strip moves (scrollIntoView would also scroll the page).
@@ -526,6 +535,7 @@ async function route() {
   flash = null;
   const [, section, id, action, sub] = location.hash.split('/');
   try {
+    if (section === 'admin' && me.admin) return await adminScreen(me, id);
     if (section === 'team') return await teamScreen(me, message);
     if (section === 'mywork') return await myWorkScreen(me, message);
     // Crew open the app to find out where to be, so that is their first screen.
@@ -693,6 +703,7 @@ function labelChip(label) {
 const SVG = 'http://www.w3.org/2000/svg';
 const ICONS = {
   pencil: 'M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4',
+  shield: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4',
   plus: 'M12 5v14M5 12h14',
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
   up: 'M12 19V5M6 11l6-6 6 6',
@@ -799,7 +810,7 @@ async function jobsScreen(me, message) {
   const [jobs, labels, moneyRows] = await Promise.all([
     api('GET', `/api/projects${jobsView.archived ? '?archived=1' : ''}`),
     api('GET', '/api/settings/statuses'),
-    me.current.permissions.includes('financials.view') ? api('GET', '/api/project-money') : [],
+    me.current.permissions.includes('financials.view') && has('payments') ? api('GET', '/api/project-money') : [],
   ]);
   const boardGroups = ofKind(labels, 'group');
   const moneyByJob = new Map(moneyRows.map((m) => [m.projectId, m]));
@@ -1567,18 +1578,19 @@ async function jobScreen(me, id, message) {
   const canEdit = me.current.permissions.includes('projects.edit');
   const canSeeMoney = me.current.permissions.includes('financials.view');
   // Money is not even requested for people who may not see it.
-  const moneyCall = (path) => (canSeeMoney ? api('GET', `/api/projects/${id}/${path}`) : null);
+  // The same goes for a module that is switched off: its cards are left out.
+  const moneyCall = (path, module) => (canSeeMoney && has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
   const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
     api('GET', `/api/projects/${id}/attachments`),
-    moneyCall('money'),
-    moneyCall('payments'),
-    moneyCall('costs'),
-    moneyCall('documents'),
-    canSeeMoney ? api('GET', '/api/settings/milestones') : null,
-    moneyCall('checks'),
+    moneyCall('money', 'payments'),
+    moneyCall('payments', 'payments'),
+    moneyCall('costs', 'payments'),
+    moneyCall('documents', 'documents'),
+    canSeeMoney && has('payments') ? api('GET', '/api/settings/milestones') : null,
+    moneyCall('checks', 'checks'),
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1601,9 +1613,9 @@ async function jobScreen(me, id, message) {
       schedule(job, canEdit, reload, files),
       crewCard(job, crew, canEdit, reload),
       money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones),
-      money && documentsCard(job, documents, canEditMoney),
-      money && costsCard(job, costs, canEditMoney, reload, files, checks),
-      money && profitCard(money, costs, checks),
+      documents && documentsCard(job, documents, canEditMoney),
+      money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
+      money && profitCard(money, costs, checks ?? []),
     ),
   );
 }
@@ -1755,7 +1767,7 @@ function linkBox(doc, link, companyName) {
 }
 
 async function documentScreen(me, jobId, id) {
-  if (!me.current.permissions.includes('financials.view')) return go(`#/jobs/${jobId}`);
+  if (!me.current.permissions.includes('financials.view') || !has('documents')) return go(`#/jobs/${jobId}`);
   const canEdit = me.current.permissions.includes('financials.edit');
   const doc = await api('GET', `/api/documents/${id}`);
   const problem = el('div', {});
@@ -2120,7 +2132,7 @@ function checkForm(check, jobs, onDone) {
 }
 
 async function checksScreen(me, message) {
-  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  if (!me.current.permissions.includes('financials.view') || !has('checks')) return go('#/jobs');
   const canEdit = me.current.permissions.includes('financials.edit');
   const [checks, files, jobs] = await Promise.all([api('GET', '/api/checks'), api('GET', '/api/checks/attachments'), api('GET', '/api/projects')]);
   const problem = el('div', {});
@@ -2213,6 +2225,196 @@ async function checksScreen(me, message) {
     ),
   );
 }
+
+// --- Modules (Settings) and the GroundUp admin --------------------------------
+// Three levels (db/migrations/0018_plans_and_modules.sql): GroundUp sets what
+// each plan includes, a company's owner switches included modules on or off,
+// and crew access stays with the company. The server enforces all of it
+// (src/modules.js, src/services/plans.js); these screens only show it.
+
+/** An on/off switch. `label` is read out; a disabled one cannot be changed. */
+function switchButton(label, on, onToggle, disabled = false) {
+  return el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(on), 'aria-label': label, title: label, disabled, onclick: onToggle }, el('span', {}));
+}
+
+/**
+ * Settings: the modules this company's plan includes. Owners switch them;
+ * anything outside the plan is greyed out with the plan that unlocks it.
+ * Reads /api/modules, writes /api/modules/:key.
+ */
+function modulesCard(data, isOwner) {
+  const problem = el('div', {});
+  const toggle = async (m) => {
+    try {
+      await api('PUT', `/api/modules/${m.key}`, { on: !m.switchedOn });
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+      return;
+    }
+    // Tabs and cards depend on the switches, so load the session again.
+    const y = window.scrollY;
+    await start();
+    window.scrollTo(0, y);
+  };
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Modules', 'data-card': 'modules' },
+    el('div', { class: 'row' }, el('h2', {}, 'Modules'), el('span', { class: 'spacer' }), el('span', { class: 'chip plan' }, `${data.plan} plan`)),
+    problem,
+    el(
+      'ul',
+      { class: 'lines', 'aria-label': 'Modules' },
+      data.modules.map((m) =>
+        el(
+          'li',
+          { class: m.included ? 'line' : 'line locked' },
+          el('div', { class: 'what' }, el('b', {}, m.name), el('span', {}, m.about)),
+          m.included ? switchButton(m.name, m.switchedOn, () => toggle(m), !isOwner) : el('span', { class: 'chip' }, m.unlockedBy ?? 'Not available'),
+        ),
+      ),
+    ),
+  );
+}
+
+// What the admin screen is showing: search text and the plan being edited.
+const adminView = { query: '', plan: null };
+
+/**
+ * The GroundUp admin: every client company with its plan, and what each plan
+ * includes. Only for the person flagged as platform admin; everyone else gets
+ * "not found" from the server. Shows names, plans and counts only, never a
+ * client's jobs, money or documents.
+ * Reads/writes /api/admin/companies and /api/admin/plans.
+ */
+async function adminScreen(me, tab) {
+  const onPlans = tab === 'plans';
+  const [companies, plans] = await Promise.all([api('GET', '/api/admin/companies'), api('GET', '/api/admin/plans')]);
+  const problem = el('div', {});
+  const fail = (err) => problem.replaceChildren(notice(err.message, 'error'));
+  const top = [
+    el('header', { class: 'header' }, brand(), el('h1', { class: 'page-name' }, onPlans ? 'Plans' : 'Companies'), el('span', { class: 'spacer' }), el('span', { class: 'who' }, 'GroundUp admin'), iconButton('signout', 'Sign out', { onclick: signOut })),
+    el(
+      'nav',
+      { class: 'tabs', 'aria-label': 'Admin sections' },
+      el('a', { class: 'tab', href: '#/admin', 'aria-current': onPlans ? null : 'page' }, 'Companies'),
+      el('a', { class: 'tab', href: '#/admin/plans', 'aria-current': onPlans ? 'page' : null }, 'Plans'),
+    ),
+  ];
+  const back = el('a', { class: 'back', href: '#/jobs' }, `‹ ${me.current.companyName}`);
+
+  if (!onPlans) {
+    const since = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+    const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const card = (c) => {
+      const pick = el(
+        'select',
+        {
+          'aria-label': `Plan for ${c.name}`,
+          class: 'plan-pick',
+          onchange: async () => {
+            try {
+              await api('PATCH', `/api/admin/companies/${c.id}`, { planId: pick.value });
+            } catch (err) {
+              fail(err);
+            }
+            // The admin's own company may be the one that changed.
+            await start();
+          },
+        },
+        plans.map((p) => el('option', { value: p.id, selected: p.id === c.planId }, p.name)),
+      );
+      return el(
+        'section',
+        { class: 'card', 'aria-label': c.name },
+        el('div', { class: 'row' }, el('span', { class: 'name' }, c.name), el('span', { class: 'spacer' }), pick),
+        el('span', { class: 'meta' }, `${count(c.people, 'person', 'people')} · ${count(c.jobs, 'job', 'jobs')} · since ${since(c.createdAt)}`),
+      );
+    };
+    const cards = () => {
+      const q = adminView.query.trim().toLowerCase();
+      const rows = companies.filter((c) => !q || c.name.toLowerCase().includes(q));
+      return [
+        el('div', { class: 'card sum total' }, el('span', {}, count(rows.length, 'company', 'companies')), el('b', {}, count(rows.reduce((n, c) => n + c.people, 0), 'person', 'people'))),
+        ...rows.map(card),
+      ];
+    };
+    const list = el('div', { class: 'stack' }, cards());
+    const search = el('input', {
+      type: 'search',
+      value: adminView.query,
+      placeholder: 'Search companies',
+      'aria-label': 'Search companies',
+      oninput: () => {
+        adminView.query = search.value;
+        list.replaceChildren(...cards());
+      },
+    });
+    return show(...top, el('main', { class: 'main' }, back, el('div', { class: 'toolbar' }, search), problem, list));
+  }
+
+  const plan = plans.find((p) => p.id === adminView.plan) ?? plans[0];
+  const box = (key, label, checked, disabled = false) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name: key, checked, disabled }), label);
+  const form = el(
+    'form',
+    {
+      class: 'form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          await api('PATCH', `/api/admin/plans/${plan.id}`, {
+            name: form.planName.value,
+            // Dollars on screen, cents in the database; blank means not set.
+            priceCents: form.price.value.trim() === '' ? null : needDollars(form.price.value, 'the price'),
+            modules: MODULE_NAMES.map(([key]) => key).filter((key) => form[key].checked),
+            isDefault: form.isDefault.checked,
+          });
+          // The admin's own company may be on this plan.
+          await start();
+        });
+      },
+    },
+    el('label', {}, 'Plan name', el('input', { name: 'planName', required: true, maxlength: 40, value: plan.name, autocomplete: 'off' })),
+    el('label', {}, 'Price per month ($)', el('input', { name: 'price', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Not set', value: plan.priceCents == null ? '' : (plan.priceCents / 100).toFixed(2) })),
+    el(
+      'fieldset',
+      { class: 'boxes' },
+      el('legend', {}, 'Modules included'),
+      // The core of the app is in every plan and cannot be taken out.
+      box('core', 'Jobs, schedule, crew', true, true),
+      MODULE_NAMES.map(([key, name]) => box(key, name, plan.modules.includes(key))),
+    ),
+    // Once it is the starting plan it stays so until another plan takes over.
+    box('isDefault', 'New companies start on this plan', plan.isDefault, plan.isDefault),
+    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => redraw() }, 'Cancel')),
+  );
+  show(
+    ...top,
+    el(
+      'main',
+      { class: 'main' },
+      back,
+      el(
+        'div',
+        { class: 'filters', role: 'group', 'aria-label': 'Plan' },
+        plans.map((p) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String(p.id === plan.id), onclick: () => { adminView.plan = p.id; redraw(); } }, p.name)),
+      ),
+      el('section', { class: 'card', 'aria-label': `Plan ${plan.name}` }, form),
+    ),
+  );
+}
+
+// Module keys and names for the admin's plan form; the same list as
+// src/modules.js on the server, which is the one that is enforced.
+const MODULE_NAMES = [
+  ['documents', 'Documents and e-sign'],
+  ['payments', 'Payments and milestones'],
+  ['checks', 'Check register'],
+  ['invoicing', 'Invoicing'],
+  ['alerts', 'Alerts and reminders'],
+  ['email', 'Email on jobs'],
+  ['quickbooks', 'QuickBooks'],
+  ['bankfeed', 'Bank feed'],
+];
 
 // --- Settings ---------------------------------------------------------------
 // The company's own lists (owner and office) and company details (owner only).
@@ -2390,7 +2592,7 @@ function milestonesCard(milestones, reload) {
 async function settingsScreen(me, message, jumpTo) {
   if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
   const isOwner = me.current.role === 'owner';
-  const [labels, company, milestones] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company'), api('GET', '/api/settings/milestones')]);
+  const [labels, company, milestones, modules] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company'), has('payments') ? api('GET', '/api/settings/milestones') : null, api('GET', '/api/modules')]);
   // Redrawing after a change keeps the reader where they were on this long page.
   const reload = async () => {
     const y = window.scrollY;
@@ -2428,11 +2630,12 @@ async function settingsScreen(me, message, jumpTo) {
       message,
       el('p', { class: 'meta' }, 'These lists are your company’s own. Changes save as you make them.'),
       LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
-      milestonesCard(milestones, reload),
+      milestones && milestonesCard(milestones, reload),
+      modulesCard(modules, isOwner),
       // Where the check register is kept. The Google Sheet choice is shown so
       // owners know it is coming; it cannot be picked until the Google
       // connection exists, and the server has no setting for it yet.
-      el(
+      has('checks') && el(
         'section',
         { class: 'card', 'aria-label': 'Check register' },
         el('h2', {}, 'Check register'),

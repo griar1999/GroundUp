@@ -128,7 +128,7 @@ test('password plus authenticator app signs in and reaches the API', async () =>
   const me = await browser('GET', '/api/me');
   assert.equal(me.status, 200);
   // Before a company exists the screens still need to say who is signed in.
-  assert.deepEqual(await me.json(), { signedInAs: { email: 'owner@example.com', name: 'Pat Lee' }, user: null, memberships: [], current: null });
+  assert.deepEqual(await me.json(), { signedInAs: { email: 'owner@example.com', name: 'Pat Lee' }, user: null, admin: false, memberships: [], current: null });
   const signup = await browser('POST', '/api/signup', { body: { companyName: 'Alpha Builders' } });
   assert.equal(signup.status, 201);
   const after = await (await browser('GET', '/api/me')).json();

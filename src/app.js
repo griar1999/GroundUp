@@ -14,6 +14,8 @@
 //   3. membership lookup -> picks the company and role from OUR database
 //   4. permission check  -> 403 unless the role or an owner's grant allows it
 //   5. withTenant        -> runs the handler locked to that company
+// Step 3 also refuses routes of a module the company's plan lacks or its
+// owner switched off (src/modules.js). /api/admin is the GroundUp admin's.
 //
 // Security decisions:
 //   * Identity, company and role never come from request headers or bodies.
@@ -24,7 +26,7 @@
 //     because the session is expected to travel in a cookie.
 
 import { Hono } from 'hono';
-import { withTenant } from './db/tenant.js';
+import { withTenant, withSystem } from './db/tenant.js';
 import { HttpError } from './errors.js';
 import { effectivePermissions } from './permissions.js';
 import { getCompany, loadIdentity, signUpCompany, updateCompany } from './services/companies.js';
@@ -35,6 +37,8 @@ import * as money from './services/project-money.js';
 import * as documents from './services/documents.js';
 import * as attachments from './services/attachments.js';
 import * as checks from './services/checks.js';
+import * as plans from './services/plans.js';
+import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
 
@@ -145,6 +149,12 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
     if (!membership) {
       throw new HttpError(requested ? 403 : 409, requested ? 'not_a_member' : 'company_required');
     }
+    // A module the plan lacks, or the owner switched off, is refused here so
+    // every route of that module is covered in one place (src/modules.js).
+    const needed = moduleForPath(new URL(c.req.url).pathname);
+    if (needed && !membership.modules.includes(needed)) {
+      throw new HttpError(403, 'module_off', 'This is not switched on for your company.');
+    }
     return {
       companyId: membership.companyId,
       userId: user.id,
@@ -200,10 +210,48 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
       // in even before the person has a company (user is null until then).
       signedInAs: { email: session.email, name: session.name ?? '' },
       user: user ? { id: user.id, email: user.email, fullName: user.full_name } : null,
+      // True only for the GroundUp admin; the admin routes check it again.
+      admin: user?.isPlatformAdmin === true,
       memberships,
       current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants) } : null,
     });
   });
+
+  // --- GroundUp admin (plans and companies) -------------------------------------
+  // Not a company role: users.is_platform_admin, set by hand in the database.
+  // Everyone else gets 404 so the routes do not even confirm they exist.
+  // These cross companies, so they run with withSystem; src/services/plans.js
+  // returns names, plans and counts only, never a client's own data.
+  const admin = (handler) => async (c) => {
+    const { user } = await loadIdentity(db, c.get('session'));
+    if (user?.isPlatformAdmin !== true) throw new HttpError(404, 'not_found');
+    return c.json(await withSystem(db, (tx) => handler(c, tx, user)));
+  };
+
+  app.get('/api/admin/companies', admin((c, tx) => plans.adminListCompanies(tx)));
+
+  app.patch('/api/admin/companies/:id', admin(async (c, tx, user) => {
+    const body = await jsonBody(c);
+    if (!UUID.test(String(body.planId ?? ''))) throw new HttpError(400, 'invalid_plan');
+    return plans.adminSetCompanyPlan(tx, user.id, idParam(c, 'company_not_found'), body.planId);
+  }));
+
+  app.get('/api/admin/plans', admin((c, tx) => plans.listPlans(tx)));
+
+  app.patch('/api/admin/plans/:id', admin(async (c, tx) => {
+    const body = await jsonBody(c);
+    return plans.adminUpdatePlan(tx, idParam(c, 'plan_not_found'), { name: body.name, priceCents: body.priceCents, modules: body.modules, isDefault: body.isDefault });
+  }));
+
+  // --- Modules (a company's own switches) -------------------------------------
+  // Anyone who manages settings can see the card; only an owner can switch.
+
+  app.get('/api/modules', tenant('settings.manage', (c, tx) => plans.companyModules(tx)));
+
+  app.put('/api/modules/:key', tenant('billing.manage', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return plans.setModule(tx, ctx, c.req.param('key'), body.on);
+  }));
 
   // --- Members and invitations ---------------------------------------------
 

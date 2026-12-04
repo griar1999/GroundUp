@@ -43,6 +43,7 @@ import * as invoices from './services/invoices.js';
 import * as clients from './services/clients.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
+import * as estimates from './services/estimates.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -664,6 +665,22 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     return folders.addFile(tx, ctx, { kind, id: idParam(c, notFoundCode) }, { folder: c.req.query('folder'), fileName: c.req.query('name'), bytes }, files);
   });
+
+  // --- Estimate (the bid for a job, on the client's form) -----------------------
+  // Money: financials.view to read, financials.edit to change (also enforced by row-level security).
+  const lineParam = (c) => {
+    const id = c.req.param('lineId');
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new HttpError(404, 'estimate_line_not_found');
+    return id;
+  };
+  app.get('/api/projects/:id/estimate', tenant('financials.view', (c, tx) => estimates.getEstimate(tx, idParam(c, 'project_not_found'))));
+  app.post('/api/projects/:id/estimate', tenant('financials.edit', async (c, tx, ctx) => estimates.startEstimate(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.put('/api/projects/:id/estimate', tenant('financials.edit', async (c, tx, ctx) => estimates.saveHeader(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.delete('/api/projects/:id/estimate', tenant('financials.edit', (c, tx, ctx) => estimates.removeEstimate(tx, ctx, idParam(c, 'project_not_found'))));
+  app.post('/api/projects/:id/estimate/import', tenant('financials.edit', async (c, tx, ctx) => estimates.importRows(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.post('/api/projects/:id/estimate/lines', tenant('financials.edit', async (c, tx, ctx) => estimates.addLine(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.put('/api/projects/:id/estimate/lines/:lineId', tenant('financials.edit', async (c, tx, ctx) => estimates.saveLine(tx, ctx, idParam(c, 'project_not_found'), lineParam(c), await jsonBody(c))));
+  app.delete('/api/projects/:id/estimate/lines/:lineId', tenant('financials.edit', (c, tx, ctx) => estimates.removeLine(tx, ctx, idParam(c, 'project_not_found'), lineParam(c))));
 
   app.get('/api/projects/:id/files', tenant('projects.view', (c, tx) => folders.listJobFiles(tx, idParam(c, 'project_not_found'))));
   app.post('/api/projects/:id/files', upload('job', 'project_not_found'));

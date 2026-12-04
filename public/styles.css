@@ -574,3 +574,23 @@ button.as-row { width: 100%; border: 0; background: none; text-align: left; font
 button.danger { color: var(--danger); }
 /* A card on the board never grows past its column. */
 .groups > .card.job { min-width: 0; max-width: 100%; }
+
+/* Estimate tab: the client's form as categories that open to their lines. */
+.est-total { font-size: 24px; font-weight: 800; }
+.est-head { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 8px; }
+.est-head label { min-width: 0; font-size: 13px; color: var(--muted); }
+.est-head input, .est-head select { width: 100%; min-width: 0; }
+.est-cat { border-top: 1px solid #eceff0; }
+.est-cat summary { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; list-style: none; font-weight: 600; }
+.est-cat summary::-webkit-details-marker { display: none; }
+.est-cat .est-name { flex: 1 1 auto; min-width: 0; }
+.est-cat.empty summary { color: var(--muted); font-weight: 500; }
+.est-flags { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.est-lines { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 10px; }
+.est-line { display: grid; grid-template-columns: 1fr 112px; gap: 6px 8px; align-items: center; }
+.est-line .est-item { font-size: 14px; min-width: 0; }
+.est-line .est-amount { text-align: right; min-width: 0; }
+.est-line .est-comment { grid-column: 1 / -1; font-size: 14px; min-width: 0; }
+.est-line .icon-btn { grid-column: 2; justify-self: end; }
+.est-cat summary .amount, .card > .row > .amount { white-space: nowrap; flex: 0 0 auto; }
+.est-cat .est-name { overflow-wrap: break-word; }

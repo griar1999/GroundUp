@@ -1939,7 +1939,7 @@ async function jobScreen(me, id, message) {
   // Money is not even requested for people who may not see it.
   // The same goes for a module that is switched off: its cards are left out.
   const moneyCall = (path, module) => (canSeeMoney && has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, files, folderFiles, money, payments, costs, documents, milestones, checks, templates, receipts, invoices] = await Promise.all([
+  const [job, statuses, crew, files, folderFiles, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
@@ -1955,6 +1955,8 @@ async function jobScreen(me, id, message) {
     me.current.permissions.includes('financials.edit') && has('documents') ? api('GET', '/api/templates') : [],
     moneyCall('receipts', 'payments'),
     moneyCall('invoices', 'invoicing'),
+    // The estimate is money too, but belongs to no module: it is the start of every job.
+    canSeeMoney ? api('GET', `/api/projects/${id}/estimate`) : null,
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1972,6 +1974,7 @@ async function jobScreen(me, id, message) {
   if (!pageTab[tabKey] && worksSteps) pageTab[tabKey] = 'schedule';
   const { row: tabRow, panels } = tabbed(tabKey, [
     ['job', 'Job', [jobSummary(job, statuses, canEdit, reload), crewCard(job, crew, canEdit, reload)]],
+    estimate && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
     ['schedule', 'Schedule', [schedule(job, canEdit, reload, files)]],
     (money || documents) && ['money', 'Money', [
       money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices),
@@ -1988,6 +1991,245 @@ async function jobScreen(me, id, message) {
     tabRow,
     el('main', { class: 'main' }, message, job.archived && notice('This job is archived.'), panels),
   );
+}
+
+// --- Estimate (the bid for a job, on the client's own form) --------------------
+// The Estimate tab of a job. Reads and writes /api/projects/:id/estimate
+// (src/services/estimates.js). Lines are grouped as the client's form groups
+// them: section > category > item, each with a bid amount and a comment.
+// Amounts are typed in dollars and sent in whole cents. An Excel bid on the
+// same form is read here in the browser (readBid) and only its rows are sent.
+
+/** Categories left open, kept while the job page redraws. */
+const estimateOpen = new Set();
+// The company's own shorthand in the comment column becomes labels on the category.
+const ESTIMATE_FLAGS = [['RFI', /\bRFI\b/i, 'off'], ['Allowance', /\bALW\b|allowance/i, ''], ['Excluded', /\bEXCLUDED\b/i, ''], ['Budget', /\bBUDGET\b/i, '']];
+
+/** Unpacks the named parts of a zip (an .xlsx is one) with the browser's own inflate. */
+async function unzipParts(buffer, wanted) {
+  const view = new DataView(buffer);
+  let end = buffer.byteLength - 22;
+  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end -= 1;
+  if (end < 0) throw new Error('That file is not an Excel workbook.');
+  const parts = new Map();
+  let at = view.getUint32(end + 16, true);
+  for (let n = view.getUint16(end + 10, true); n > 0 && view.getUint32(at, true) === 0x02014b50; n -= 1) {
+    const nameLength = view.getUint16(at + 28, true);
+    const name = new TextDecoder().decode(new Uint8Array(buffer, at + 46, nameLength));
+    if (wanted(name)) {
+      const local = view.getUint32(at + 42, true);
+      const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+      const packed = new Uint8Array(buffer, start, view.getUint32(at + 20, true));
+      const stream = view.getUint16(at + 10, true) === 0 ? new Blob([packed]).stream() : new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      parts.set(name, await new Response(stream).text());
+    }
+    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+  }
+  return parts;
+}
+
+/**
+ * Reads an Excel bid on the client's form: the sheet with the "Item and/or
+ * Activity" heading, one row per line with its category, bid and comment.
+ * Total and sub-total rows are skipped; the server adds the lines up itself.
+ * @returns {{ rows: { category, item, bidCents, comment }[], sizeSf: number | null }}
+ */
+async function readBid(file) {
+  const parts = await unzipParts(await file.arrayBuffer(), (name) => /^xl\/(sharedStrings\.xml|worksheets\/sheet\d+\.xml)$/.test(name));
+  const xml = (text) => new DOMParser().parseFromString(text, 'application/xml');
+  const strings = parts.has('xl/sharedStrings.xml') ? [...xml(parts.get('xl/sharedStrings.xml')).getElementsByTagName('si')].map((si) => [...si.getElementsByTagName('t')].map((t) => t.textContent).join('')) : [];
+  const sheets = [...parts.keys()].filter((n) => n.includes('worksheets/')).sort((a, b) => a.length - b.length || a.localeCompare(b));
+  for (const name of sheets) {
+    const table = [...xml(parts.get(name)).getElementsByTagName('row')].map((row) => {
+      const cells = {};
+      for (const c of row.getElementsByTagName('c')) {
+        const v = c.getElementsByTagName('v')[0]?.textContent;
+        const type = c.getAttribute('t');
+        const value = type === 's' ? strings[Number(v)] : type === 'inlineStr' ? c.textContent : type === 'str' || type === 'b' || type === 'e' ? v : v === undefined ? undefined : Number(v);
+        if (value !== undefined && value !== '') cells[c.getAttribute('r').replace(/\d+/g, '')] = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : value;
+      }
+      return cells;
+    });
+    const top = table.findIndex((r) => Object.values(r).some((v) => /item and\/or activity/i.test(String(v))));
+    if (top < 0) continue;
+    const column = (pattern) => Object.keys(table[top]).find((k) => pattern.test(String(table[top][k])));
+    const [cat, item, bid, note] = [column(/^category/i), column(/item and\/or activity/i), column(/^bid$/i), column(/^comments?$/i)];
+    if (!item || !bid) continue;
+    const rows = [];
+    let category = '';
+    for (const r of table.slice(top + 1)) {
+      const label = `${r[cat] ?? ''} ${r[item] ?? ''}`;
+      if (/grand total|^\s*totals\s*$/i.test(label)) break;
+      if (typeof r[cat] === 'string' && r[item] !== undefined) category = r[cat];
+      if (typeof r[item] !== 'string' || typeof r[bid] !== 'number' || /category total|sub-?total/i.test(label)) continue;
+      rows.push({ category, item: r[item], bidCents: Math.round(r[bid] * 100), comment: typeof r[note] === 'string' ? r[note] : '' });
+    }
+    // "SQ. Footage:" sits beside its number in the form's heading block.
+    let sizeSf = null;
+    for (const r of table.slice(0, top)) {
+      const keys = Object.keys(r);
+      const i = keys.findIndex((k) => /sq\.? ?footage/i.test(String(r[k])));
+      if (i >= 0 && Number.isInteger(r[keys[i + 1]])) sizeSf = r[keys[i + 1]];
+    }
+    return { rows, sizeSf };
+  }
+  throw new Error('No bid form was found in that file.');
+}
+
+function estimateCards(job, data, canEdit, reload) {
+  const at = `/api/projects/${job.id}/estimate`;
+  const problem = el('div', {});
+  const attempt = async (work) => {
+    try {
+      problem.replaceChildren();
+      await work();
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  };
+  const e = data.estimate;
+  if (!e) {
+    return [el(
+      'section',
+      { class: 'card', 'aria-label': 'Estimate' },
+      el('h2', {}, 'Estimate'),
+      problem,
+      canEdit
+        ? el('div', { class: 'filters', role: 'group', 'aria-label': 'Start from' }, data.templates.map((t) => el('button', { type: 'button', class: 'filter', onclick: () => attempt(async () => { await api('POST', at, { template: t.key }); await reload(); }) }, t.name)))
+        : el('p', { class: 'meta' }, 'No estimate yet.'),
+    )];
+  }
+
+  // Totals are kept on screen as amounts change, without redrawing (which would lose the place being typed in).
+  const totalNode = el('span', { class: 'est-total' });
+  const perSf = el('b', {});
+  const refreshers = [];
+  const refresh = () => {
+    const total = e.lines.reduce((sum, l) => sum + l.bidCents, 0);
+    totalNode.textContent = dollars(total);
+    perSf.textContent = e.sizeSf ? dollars(Math.round(total / e.sizeSf)) : '–';
+    for (const run of refreshers) run();
+  };
+
+  const fileInput = el('input', {
+    type: 'file',
+    accept: '.xlsx',
+    hidden: true,
+    'aria-label': 'Excel bid',
+    onchange: () => attempt(async () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      const result = await api('POST', `${at}/import`, await readBid(file));
+      toast(`${result.matched + result.added} lines filled`);
+      await reload();
+    }),
+  });
+  const header = el('form', { class: 'est-head', 'aria-label': 'Estimate details', onsubmit: (ev) => ev.preventDefault() });
+  const saveHeader = () => attempt(async () => {
+    const sizeSf = header.elements.sizeSf.value.trim();
+    await api('PUT', at, { kind: header.elements.kind.value, sizeSf: sizeSf === '' ? null : Number(sizeSf), dueDate: header.elements.dueDate.value || null });
+    e.sizeSf = sizeSf === '' ? null : Number(sizeSf);
+    refresh();
+  });
+  const lock = canEdit ? {} : { disabled: true };
+  header.append(
+    el('label', {}, 'Type', el('select', { name: 'kind', onchange: saveHeader, ...lock }, el('option', { value: 'budget', selected: e.kind === 'budget' }, 'Budget'), el('option', { value: 'firm', selected: e.kind === 'firm' }, 'Firm'))),
+    el('label', {}, 'Size (SF)', el('input', { name: 'sizeSf', inputmode: 'numeric', value: e.sizeSf ?? '', onchange: saveHeader, ...lock })),
+    el('label', {}, 'Bid due', el('input', { name: 'dueDate', type: 'date', value: e.dueDate ?? '', onchange: saveHeader, ...lock })),
+  );
+  const flagsOf = (lines) => ESTIMATE_FLAGS.filter(([, pattern]) => lines.some((l) => pattern.test(l.comment)));
+  const summary = el(
+    'section',
+    { class: 'card', 'aria-label': 'Estimate' },
+    el(
+      'div',
+      { class: 'row' },
+      totalNode,
+      el('span', { class: 'spacer' }),
+      canEdit && fileInput,
+      canEdit && iconButton('up', 'Fill from an Excel bid', { onclick: () => fileInput.click() }),
+      canEdit && iconButton('trash', 'Remove estimate', { onclick: () => confirm('Remove this estimate?') && attempt(async () => { await api('DELETE', at); await reload(); }) }),
+    ),
+    el('div', { class: 'row' }, el('span', { class: 'chip' }, e.templateName), flagsOf(e.lines).map(([name, pattern, tone]) => el('span', { class: `chip ${tone}`.trim() }, `${name} ${e.lines.filter((l) => pattern.test(l.comment)).length}`)), el('span', { class: 'spacer' }), el('span', { class: 'meta' }, 'Per SF '), perSf),
+    header,
+    problem,
+  );
+
+  const lineRow = (line) => {
+    const amount = el('input', { 'aria-label': `Bid for ${line.item}`, inputmode: 'decimal', class: 'est-amount', value: line.bidCents ? (line.bidCents / 100).toFixed(2) : '', placeholder: '0.00', ...lock });
+    const comment = el('input', { 'aria-label': `Comment for ${line.item}`, class: 'est-comment', maxlength: 300, value: line.comment, placeholder: 'Comment', ...lock });
+    const save = () => attempt(async () => {
+      const bidCents = parseDollars(amount.value) ?? 0;
+      if (bidCents === undefined) throw new Error('Enter the amount as a number, for example 5000 or 5000.50.');
+      await api('PUT', `${at}/lines/${line.id}`, { bidCents, comment: comment.value });
+      line.bidCents = bidCents;
+      line.comment = comment.value.trim();
+      refresh();
+    });
+    amount.addEventListener('change', save);
+    comment.addEventListener('change', save);
+    return el(
+      'li',
+      { class: 'est-line' },
+      el('span', { class: 'est-item' }, line.item),
+      amount,
+      comment,
+      canEdit && line.custom && iconButton('trash', `Remove ${line.item}`, { onclick: () => attempt(async () => { await api('DELETE', `${at}/lines/${line.id}`); await reload(); }) }),
+    );
+  };
+
+  const sections = [...new Set(e.lines.map((l) => l.section))];
+  const sectionCards = sections.map((section) => {
+    const inSection = e.lines.filter((l) => l.section === section);
+    const subtotal = el('span', { class: 'amount' });
+    refreshers.push(() => { subtotal.textContent = dollars(inSection.reduce((sum, l) => sum + l.bidCents, 0)); });
+    return el(
+      'section',
+      { class: 'card', 'aria-label': section },
+      el('div', { class: 'row' }, el('h2', {}, section), el('span', { class: 'spacer' }), subtotal),
+      [...new Set(inSection.map((l) => l.category))].map((category) => {
+        const lines = inSection.filter((l) => l.category === category);
+        const openKey = `${job.id}:${section}:${category}`;
+        const total = el('span', { class: 'amount' });
+        const flags = el('span', { class: 'est-flags' });
+        const box = el('details', { class: 'est-cat' }, el('summary', {}, el('span', { class: 'est-name' }, category), flags, total), el('ul', { class: 'est-lines' }, lines.map(lineRow)));
+        box.open = estimateOpen.has(openKey);
+        box.addEventListener('toggle', () => (box.open ? estimateOpen.add(openKey) : estimateOpen.delete(openKey)));
+        refreshers.push(() => {
+          const sum = lines.reduce((s, l) => s + l.bidCents, 0);
+          total.textContent = dollars(sum);
+          box.classList.toggle('empty', sum === 0);
+          flags.replaceChildren(...flagsOf(lines).map(([name, , tone]) => el('span', { class: `chip ${tone}`.trim() }, name)));
+        });
+        return box;
+      }),
+    );
+  });
+
+  const addForm = canEdit && el(
+    'form',
+    {
+      class: 'form est-add',
+      'aria-label': 'Add a line',
+      onsubmit: (ev) => {
+        ev.preventDefault();
+        submitting(addForm, async () => {
+          const bidCents = parseDollars(addForm.elements.amount.value) ?? 0;
+          if (bidCents === undefined) throw new Error('Enter the amount as a number, for example 5000 or 5000.50.');
+          await api('POST', `${at}/lines`, { category: addForm.elements.category.value, item: addForm.elements.lineItem.value, bidCents });
+          await reload();
+        });
+      },
+    },
+    el('datalist', { id: 'est-categories' }, [...new Set(e.lines.map((l) => l.category))].map((c) => el('option', { value: c }))),
+    el('label', {}, 'Category', el('input', { name: 'category', list: 'est-categories', required: true, maxlength: 120, autocomplete: 'off' })),
+    // Not named "item": form.elements.item is the collection's own method.
+    el('label', {}, 'Item', el('input', { name: 'lineItem', required: true, maxlength: 200, autocomplete: 'off' })),
+    el('label', {}, 'Bid', el('input', { name: 'amount', inputmode: 'decimal', placeholder: '0.00', autocomplete: 'off' })),
+    el('button', { type: 'submit', class: 'primary' }, 'Save'),
+  );
+  refresh();
+  return [summary, ...sectionCards, addForm && el('section', { class: 'card', 'aria-label': 'Add a line' }, el('h2', {}, 'Add a line'), addForm)];
 }
 
 // --- Folders of files on a job or a client -------------------------------------

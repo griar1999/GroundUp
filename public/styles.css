@@ -541,3 +541,14 @@ button.as-row { width: 100%; border: 0; background: none; text-align: left; font
 .panel { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .panel[hidden] { display: none; }
 .menu-item { overflow: hidden; }
+
+/* Connections: a colored letter stands for each outside service. */
+.service-mark { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 8px; display: inline-grid; place-items: center; font-weight: 800; color: #fff; background: #5a6368; }
+.service-mark.dropbox { background: #0061fe; }
+.service-mark.box { background: #0f6fc6; }
+.service-mark.gdrive { background: #1e8e3e; }
+.service-mark.gmail { background: #d93025; }
+.service-mark.quickbooks { background: #2ca01c; }
+.service-mark.plaid { background: #111; }
+.chip.ok { color: #17592f; border-color: #bfe3cb; background: #e6f4ea; }
+button.danger { color: var(--danger); }

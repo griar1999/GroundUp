@@ -12,6 +12,10 @@
 //                              no email is sent and links are shared by hand
 //   EMAIL_FROM         var     optional sender address (src/services/email.js)
 //   FILES              R2      private bucket for file contents (src/services/storage.js)
+//   CONNECTIONS_KEY    secret  base64 of 32 random bytes; encrypts the tokens of
+//                              connected services (src/services/connections.js)
+//   DROPBOX_CLIENT_ID / DROPBOX_CLIENT_SECRET  secrets of Metivo's Dropbox app;
+//                              without them Dropbox cannot be connected
 //
 // Besides requests, the Worker runs once a day (triggers.crons in
 // wrangler.jsonc, 16:00 UTC = morning in California) to send the milestone
@@ -25,6 +29,7 @@ import { createApp } from './app.js';
 import { createAuth } from './auth/routes.js';
 import { createWorkos } from './auth/workos.js';
 import { poolDb } from './db/postgres.js';
+import { createConnectors } from './services/connections.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
 import { r2Storage } from './services/storage.js';
@@ -36,7 +41,7 @@ export default {
     try {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const auth = createAuth({ db, workos });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES) });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env) });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());

@@ -16,6 +16,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { migrate } from '../src/db/migrate.js';
 import { createApp } from '../src/app.js';
 import { createAuth } from '../src/auth/routes.js';
+import { createConnectors } from '../src/services/connections.js';
 
 const PORT = Number(process.env.PORT ?? 8787);
 
@@ -43,7 +44,14 @@ await migrate(db);
 // tried. In production the flag is set by hand in the database.
 await db.query("INSERT INTO users (auth_subject, email, full_name, is_platform_admin) VALUES ('dev_olivia', 'olivia.owner@example.com', 'Olivia Owner', true)");
 const auth = createAuth({ db, workos: devWorkos });
-const app = createApp({ db, resolveSession: auth.resolveSession, auth });
+// Connections: a throwaway key and a stand-in for Dropbox, so the connect
+// round trip can be tried locally without a real Dropbox app. Nothing here
+// talks to Dropbox; the other services stay "cannot be connected yet".
+const connectors = createConnectors(
+  { CONNECTIONS_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'), DROPBOX_CLIENT_ID: 'dev', DROPBOX_CLIENT_SECRET: 'dev' },
+  async (url) => new Response(JSON.stringify(String(url).includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev' }), { status: 200 }),
+);
+const app = createApp({ db, resolveSession: auth.resolveSession, auth, connectors });
 
 app.get('/dev/sign-in', (c) => {
   const redirect = new URL(c.req.query('redirect_uri'));

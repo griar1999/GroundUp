@@ -38,7 +38,7 @@ import { HttpError } from '../errors.js';
 import { randomToken, sha256Hex } from '../auth/sessions.js';
 import { recordAudit } from './audit.js';
 
-const LINK_DAYS = 30;
+export const LINK_DAYS = 30;
 // 5 MB of PDF is about 6.7 million base64 characters.
 const MAX_FILE_BASE64 = 6_700_000;
 const MAX_CENTS = 100_000_000_000;
@@ -48,7 +48,7 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 // The signature pad's grid; strokes outside it are refused.
 const PAD = { width: 1000, height: 300, maxPoints: 4000 };
 
-const LIST_COLUMNS = `d.id, d.kind, d.title, d.amount_cents::float8 AS "amountCents", d.recipient_name AS "recipientName",
+const LIST_COLUMNS = `d.id, d.kind, d.title, d.amount_cents::float8 AS "amountCents", d.recipient_name AS "recipientName", d.recipient_email AS "recipientEmail",
   d.status, d.file_name AS "fileName", d.file_base64 IS NOT NULL AS "hasFile",
   to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "sentOn", d.expires_at AS "expiresAt",
   d.signed_at AS "signedAt", d.signed_name AS "signedName"`;
@@ -117,6 +117,9 @@ export async function createDocument(tx, ctx, projectId, input) {
   const title = text(input.title, 120, 'Enter a title of 1 to 120 characters.', { required: true });
   const body = text(input.body, 8000, 'The description can be up to 8,000 characters.');
   const recipient = text(input.recipientName, 120, 'The client name can be up to 120 characters.');
+  // Optional: where GroundUp emails the signing link (src/services/email.js).
+  const recipientEmail = text(input.recipientEmail, 254, 'The client email is too long.').toLowerCase();
+  if (recipientEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) throw invalid('Enter a valid client email, like name@example.com.');
 
   let amount = null;
   if (input.kind === 'change_order') {
@@ -138,10 +141,10 @@ export async function createDocument(tx, ctx, projectId, input) {
   const { token, tokenHash } = await newToken();
   const { rows } = await tx.query(
     `INSERT INTO documents (company_id, project_id, kind, title, body, amount_cents, recipient_name, file_name, file_base64, file_sha256,
-                            token_hash, expires_at, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now() + make_interval(days => $12), $13)
+                            token_hash, expires_at, created_by, recipient_email)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now() + make_interval(days => $12), $13, $14)
      RETURNING id`,
-    [ctx.companyId, projectId, input.kind, title, body, amount, recipient, file?.name ?? '', file?.data ?? null, file?.sha256 ?? null, tokenHash, LINK_DAYS, ctx.userId],
+    [ctx.companyId, projectId, input.kind, title, body, amount, recipient, file?.name ?? '', file?.data ?? null, file?.sha256 ?? null, tokenHash, LINK_DAYS, ctx.userId, recipientEmail],
   );
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'document.sent', target: `${project.name}: ${title}` });
   return { ...(await getDocument(tx, rows[0].id)), token };
@@ -152,12 +155,12 @@ export async function renewLink(tx, ctx, id) {
   const { token, tokenHash } = await newToken();
   const { rows } = await tx.query(
     `UPDATE documents SET token_hash = $2, expires_at = now() + make_interval(days => $3)
-      WHERE id = $1 AND status = 'sent' RETURNING title`,
+      WHERE id = $1 AND status = 'sent' RETURNING title, recipient_name, recipient_email`,
     [id, tokenHash, LINK_DAYS],
   );
   if (rows.length === 0) throw await whyNot(tx, id);
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'document.link_renewed', target: rows[0].title });
-  return { token };
+  return { token, title: rows[0].title, recipientName: rows[0].recipient_name, recipientEmail: rows[0].recipient_email };
 }
 
 /** Cancels a document that has not been signed. Its link stops working. */
@@ -284,6 +287,12 @@ export async function publicSign(db, token, { name, strokes, agree }, from) {
     }
     // No actor: the signer is the client, who is not a GroundUp user.
     await recordAudit(tx, { companyId: d.company_id, actorUserId: null, action: 'document.signed', target: `${d.project_name}: ${d.title}`, detail: { signedName } });
-    return publicShape({ ...d, status: 'signed', signed_at: new Date().toISOString(), signed_name: signedName });
+    // Who to tell: the person who sent it. Kept apart from `view` so their
+    // address never reaches the client's browser.
+    const sender = (await tx.query('SELECT u.email FROM documents x JOIN users u ON u.id = x.created_by WHERE x.id = $1', [d.id])).rows[0];
+    return {
+      view: publicShape({ ...d, status: 'signed', signed_at: new Date().toISOString(), signed_name: signedName }),
+      notify: { to: sender?.email ?? null, title: d.title, jobName: d.project_name, signedName, projectId: d.project_id, documentId: d.id },
+    };
   });
 }

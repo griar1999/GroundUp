@@ -15,7 +15,7 @@ import { upsertUser } from './companies.js';
 
 // Long enough to forward to a crew member and have them act on it over a
 // weekend, short enough that a forgotten link stops working.
-const INVITATION_DAYS = 7;
+export const INVITATION_DAYS = 7;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Which jobs a crew member sees: every job, or only the ones they are put on.
 // The company chooses when adding the person and can change it later. It

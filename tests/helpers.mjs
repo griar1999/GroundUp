@@ -20,8 +20,9 @@ export async function freshDb() {
  * x-test-user header. This header exists only in this fake resolver; the
  * production resolver ignores request headers for identity.
  */
-export function testApp(db, sessions) {
+export function testApp(db, sessions, extra = {}) {
   const app = createApp({
+    ...extra,
     db,
     resolveSession: async (req) => sessions[req.headers.get('x-test-user')] ?? null,
   });

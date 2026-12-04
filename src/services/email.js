@@ -1,0 +1,106 @@
+// src/services/email.js
+// Sends GroundUp's own emails through Resend (https://resend.com): team
+// invitations, signing links for contracts and change orders, and the "it
+// has been signed" note back to the sender. Called from the routes in
+// src/app.js after the database work has been saved. Reads/writes no tables.
+//
+// Configuration, set on the Worker (src/worker.js):
+//   RESEND_API_KEY  secret  the Resend API key
+//   EMAIL_FROM      var     optional sender, e.g. "GroundUp <noreply@heygroundup.com>"
+//
+// Rules:
+//   * Email is a convenience, never the record. A message that fails to send
+//     must not undo an invitation or a document, so send() never throws; it
+//     answers true or false and the screens still show the link to share.
+//   * Without an API key nothing is sent and send() answers false. This is the
+//     normal state in tests and local development.
+//   * Everything a person typed (names, titles) is escaped before it goes
+//     into the HTML part, and line breaks are stripped from subjects, so no
+//     one can inject markup or extra headers into a message.
+//   * The links in these emails are the same one-time or secret links the app
+//     shows; they are sent only to the address the sender chose.
+
+const DEFAULT_FROM = 'GroundUp <noreply@heygroundup.com>';
+
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+const oneLine = (value) => String(value).replace(/[\r\n]+/g, ' ').trim();
+
+/**
+ * @param apiKey Resend API key; without it the mailer is switched off.
+ * @param from sender shown on the email
+ * @param fetchImpl replaced in tests
+ */
+export function createMailer({ apiKey, from, fetchImpl = fetch } = {}) {
+  const configured = Boolean(apiKey);
+  return {
+    configured,
+    /** Sends one message. @returns {Promise<boolean>} whether Resend accepted it */
+    async send({ to, subject, text, html, replyTo }) {
+      if (!configured || !to) return false;
+      try {
+        const res = await fetchImpl('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ from: from || DEFAULT_FROM, to: [to], subject: oneLine(subject).slice(0, 200), text, html, reply_to: replyTo || undefined }),
+        });
+        // The status is logged, never the message: it contains a private link.
+        if (!res.ok) console.error(`Email not sent: Resend answered ${res.status}`);
+        return res.ok;
+      } catch (err) {
+        console.error(`Email not sent: ${err?.name ?? 'error'}`);
+        return false;
+      }
+    },
+  };
+}
+
+/** A plain message: a few paragraphs and one button-like link. */
+function message(subject, paragraphs, link, linkWords, footer) {
+  const text = [...paragraphs, `${linkWords}: ${link}`, footer].filter(Boolean).join('\n\n');
+  const html = [
+    '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#181C1F;max-width:520px">',
+    ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
+    `<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#F5A623;color:#181C1F;font-weight:600;text-decoration:none;padding:12px 18px;border-radius:8px">${escapeHtml(linkWords)}</a></p>`,
+    footer ? `<p style="color:#5A6368;font-size:14px">${escapeHtml(footer)}</p>` : '',
+    '</div>',
+  ].join('');
+  return { subject, text, html };
+}
+
+/** "You have been invited to join <company>". The link works once, for this address. */
+export function invitationEmail({ to, companyName, inviterName, link, days }) {
+  return {
+    to,
+    ...message(
+      `Join ${oneLine(companyName)} on GroundUp`,
+      [`${oneLine(inviterName) || 'Your company'} invited you to join ${oneLine(companyName)} on GroundUp.`],
+      link,
+      'Accept the invitation',
+      `This link works once, only for ${to}, for ${days} days. If you were not expecting it, you can ignore this email.`,
+    ),
+  };
+}
+
+/** The signing link for a contract or change order, sent to the client. */
+export function signingEmail({ to, companyName, title, recipientName, link, days, replyTo }) {
+  const hello = oneLine(recipientName) ? `Hello ${oneLine(recipientName)},` : 'Hello,';
+  return {
+    to,
+    replyTo,
+    ...message(
+      `${oneLine(companyName)} sent you “${oneLine(title)}” to sign`,
+      [hello, `${oneLine(companyName)} sent you “${oneLine(title)}” to review and sign.`],
+      link,
+      'Review and sign',
+      `This private link is for you and works for ${days} days. Please do not forward it.`,
+    ),
+  };
+}
+
+/** Tells the person who sent a document that the client has signed it. */
+export function signedEmail({ to, title, jobName, signedName, link }) {
+  return {
+    to,
+    ...message(`Signed: ${oneLine(title)}`, [`${oneLine(signedName)} signed “${oneLine(title)}” for ${oneLine(jobName)}.`], link, 'Open the job', ''),
+  };
+}

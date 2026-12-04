@@ -373,7 +373,7 @@ function companyStep(me, message) {
 
 // --- Invitations (shared by set-up step 2 and the Team screen) ---------------
 
-/** Email + role + Invite. Calls onCreated(link, email) after each invitation. */
+/** Email + role + Invite. Calls onCreated(link, email, emailed) after each invitation. */
 function inviteForm(onCreated) {
   const email = el('input', { type: 'email', name: 'email', required: true, autocomplete: 'off', inputmode: 'email' });
   // Crew is the default because most people a contractor invites are crew,
@@ -392,7 +392,7 @@ function inviteForm(onCreated) {
         e.preventDefault();
         submitting(form, async () => {
           const created = await api('POST', '/api/invitations', { email: email.value, role: role.value, jobScope: role.value === 'crew' ? scope.value : 'all' });
-          await onCreated(`${location.origin}/invite?token=${created.token}`, created.email);
+          await onCreated(`${location.origin}/invite?token=${created.token}`, created.email, created.emailed);
         });
       },
     },
@@ -412,7 +412,7 @@ function scopeSelect(value, attrs = {}) {
 }
 
 /** The one-time link for an invitation just created, with a Copy button. */
-function inviteLink(link, email) {
+function inviteLink(link, email, emailed) {
   const input = el('input', { class: 'link-box', readonly: true, value: link, 'aria-label': `Invitation link for ${email}`, onfocus: (e) => e.target.select() });
   const copied = el('span', { class: 'meta', role: 'status' });
   return el(
@@ -420,7 +420,11 @@ function inviteLink(link, email) {
     { class: 'form' },
     // The link is shown once: only a scrambled copy is stored, so it cannot be
     // shown again later.
-    notice(`Send this link to ${email}. It works once, only for that email address, for 7 days. It will not be shown again.`),
+    notice(
+      emailed
+        ? `Invitation emailed to ${email}. The link below is the same one, in case the email does not arrive. It works once, for 7 days, and will not be shown again.`
+        : `Send this link to ${email}. It works once, only for that email address, for 7 days. It will not be shown again.`,
+    ),
     input,
     el(
       'div',
@@ -452,8 +456,8 @@ function inviteStep(me) {
   };
   const skip = iconButton('right', 'Skip for now', { onclick: () => finish(`${me.current.companyName} is set up. You can invite people any time from Team.`) });
   const done = iconButton('check', 'Done', { class: 'primary', hidden: true, onclick: () => finish(`${me.current.companyName} is set up.`) });
-  const form = inviteForm((link, email) => {
-    links.prepend(inviteLink(link, email));
+  const form = inviteForm((link, email, emailed) => {
+    links.prepend(inviteLink(link, email, emailed));
     form.reset();
     // Once someone has been invited the way forward is "Done", not "Skip".
     skip.hidden = true;
@@ -1565,6 +1569,8 @@ const MAX_PDF_BYTES = 5 * 1024 * 1024;
 // scrambled copy, so a link can be shown again only while this page is open;
 // after that a new link is made with one tap.
 const freshLinks = new Map();
+// Documents whose link was just emailed to the client, by document id -> address.
+const emailedTo = new Map();
 const signUrl = (token) => `${location.origin}/sign#${token}`;
 
 /** A date and time where the reader is: "Dec 4, 2026, 3:12 PM". */
@@ -1616,7 +1622,9 @@ function documentsCard(job, documents, canEdit) {
         [
           el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
           el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
-          el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off' })),
+          el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
+          // Filled in from the job; with an address GroundUp emails the signing link itself.
+          el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '' })),
           el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
           el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 3, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
         ],
@@ -1632,12 +1640,14 @@ function documentsCard(job, documents, canEdit) {
             kind: form.kind.value,
             title: form.title.value,
             recipientName: form.recipientName.value,
+            recipientEmail: form.recipientEmail.value,
             body: form.body.value,
             amountCents: isChange ? (typed.startsWith('-') ? -cents : cents) : undefined,
             fileName: file?.name,
             fileBase64: file ? await fileBase64(file) : undefined,
           });
           freshLinks.set(sent.id, signUrl(sent.token));
+          if (sent.emailed) emailedTo.set(sent.id, sent.recipientEmail);
           // Straight to the document, where the link is waiting to be shared.
           location.hash = `#/jobs/${job.id}/docs/${sent.id}`;
         },
@@ -1740,8 +1750,9 @@ async function documentScreen(me, jobId, id) {
               onclick: () =>
                 act(async () => {
                   // The earlier link stops working; only the newest one signs.
-                  const { token } = await api('POST', `/api/documents/${doc.id}/link`);
-                  freshLinks.set(doc.id, signUrl(token));
+                  const fresh = await api('POST', `/api/documents/${doc.id}/link`);
+                  freshLinks.set(doc.id, signUrl(fresh.token));
+                  if (fresh.emailed) emailedTo.set(doc.id, fresh.recipientEmail);
                 }),
             }),
           canEdit && waiting &&
@@ -1753,9 +1764,10 @@ async function documentScreen(me, jobId, id) {
         ),
         el('span', { class: doc.status === 'signed' ? 'banner ok' : doc.status === 'void' ? 'banner late' : 'banner' }, documentState(doc)),
         problem,
-        el('div', { class: 'facts' }, fact('Client', doc.recipientName), fact('Amount', doc.amountCents !== null && changeWords(doc.amountCents)), fact('Sent', day(doc.sentOn)), fact('PDF', doc.hasFile && doc.fileName)),
+        el('div', { class: 'facts' }, fact('Client', doc.recipientName), fact('Client’s email', doc.recipientEmail), fact('Amount', doc.amountCents !== null && changeWords(doc.amountCents)), fact('Sent', day(doc.sentOn)), fact('PDF', doc.hasFile && doc.fileName)),
         doc.body && el('p', { class: 'notes' }, doc.body),
         doc.hasFile && el('button', { type: 'button', class: 'link', onclick: (e) => openPdf().catch((err) => e.target.after(notice(err.message, 'error'))) }, 'Open the PDF'),
+        link && emailedTo.has(doc.id) && notice(`Emailed to ${emailedTo.get(doc.id)}. The link below is the same one.`),
         link && linkBox(doc, link, me.current.companyName),
         waiting && !link && canEdit && el('p', { class: 'meta' }, 'For safety the link is only shown when it is made. Tap the share icon for a new one; the earlier link then stops working.'),
       ),
@@ -2250,8 +2262,8 @@ function inviteSection(reload, invitations, created) {
     'section',
     { class: 'card' },
     el('h2', {}, 'Invite someone'),
-    inviteForm((link, email) => reload({ link, email })),
-    created && inviteLink(created.link, created.email),
+    inviteForm((link, email, emailed) => reload({ link, email, emailed })),
+    created && inviteLink(created.link, created.email, created.emailed),
     invitations.length > 0 &&
       el(
         'ul',

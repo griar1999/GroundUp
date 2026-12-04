@@ -360,3 +360,15 @@ button.link { border: 0; background: transparent; color: var(--focus); font-weig
 .milestone-main { display: flex; align-items: center; gap: 8px; }
 .milestone-main input:first-child { flex: 1 1 auto; min-width: 0; }
 .milestone-main input:nth-child(2) { flex: 0 0 76px; width: 76px; }
+
+/* Documents and signing. */
+.banner.ok { background: #e6f4ea; color: #17592f; }
+.row.nowrap { flex-wrap: nowrap; }
+.row.nowrap input { flex: 1 1 0; min-width: 0; }
+.fingerprint { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.signature { width: 100%; max-width: 420px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.signature polyline { fill: none; stroke: var(--text); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+/* The signature pad: a finger draws here, so the page must not scroll under it. */
+.pad { width: 100%; aspect-ratio: 10 / 3; border: 1px dashed var(--muted); border-radius: 8px; background: var(--surface); touch-action: none; cursor: crosshair; }
+a.button svg { margin-right: 6px; }
+input[type="file"] { padding: 6px; }

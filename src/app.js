@@ -32,6 +32,7 @@ import * as members from './services/members.js';
 import * as settings from './services/settings.js';
 import * as projects from './services/projects.js';
 import * as money from './services/project-money.js';
+import * as documents from './services/documents.js';
 import { listAudit } from './services/audit.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -65,6 +66,46 @@ export function createApp({ db, resolveSession, auth }) {
   // Sign-in routes live outside /api because they must work before a session
   // exists. They enforce the two-factor rule themselves before creating one.
   auth?.mount(app);
+
+  // --- Signing links (the client; no login) -----------------------------------
+  // Registered before the sign-in check below on purpose: the client who signs
+  // a contract has no GroundUp account. The 64-character secret in the link is
+  // the only key, and each handler can reach only the one document it names
+  // (src/services/documents.js). Nothing here trusts a cookie, so there is no
+  // session for another site to ride on; answers are never cached.
+  const pdf = (c, file) => {
+    // The name is the company's own text; keep only characters that are safe in a header.
+    const name = (file.fileName || 'document.pdf').replace(/[^\w. -]/g, '_');
+    return c.body(file.bytes, 200, {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${name}"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+  };
+  const noStore = (c, data) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(data);
+  };
+
+  app.get('/api/public/sign/:token', async (c) => noStore(c, await documents.publicView(db, c.req.param('token'))));
+
+  app.get('/api/public/sign/:token/file', async (c) => pdf(c, await documents.publicFile(db, c.req.param('token'))));
+
+  app.post('/api/public/sign/:token', async (c) => {
+    const body = await jsonBody(c);
+    return noStore(
+      c,
+      await documents.publicSign(
+        db,
+        c.req.param('token'),
+        { name: body.name, strokes: body.strokes, agree: body.agree },
+        // Kept with the signature as evidence of where it was made. The
+        // address comes from Cloudflare, not from anything the page sends.
+        { ip: c.req.header('cf-connecting-ip') ?? '', userAgent: c.req.header('user-agent') ?? '' },
+      ),
+    );
+  });
 
   app.use('/api/*', async (c, next) => {
     // Cross-site request forgery guard. Browsers send Origin on cross-site
@@ -287,6 +328,35 @@ export function createApp({ db, resolveSession, auth }) {
   app.delete('/api/costs/:id', tenant('financials.edit', async (c, tx, ctx) => {
     await money.deleteCost(tx, ctx, idParam(c, 'cost_not_found'));
   }));
+
+  // --- Contracts and change orders (same audience as the money) ----------------
+  app.get('/api/projects/:id/documents', tenant('financials.view', (c, tx) => documents.listDocuments(tx, idParam(c, 'project_not_found'))));
+
+  app.post('/api/projects/:id/documents', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return documents.createDocument(tx, ctx, idParam(c, 'project_not_found'), {
+      kind: body.kind,
+      title: body.title,
+      body: body.body,
+      amountCents: body.amountCents,
+      recipientName: body.recipientName,
+      fileName: body.fileName,
+      fileBase64: body.fileBase64,
+    });
+  }));
+
+  app.get('/api/documents/:id', tenant('financials.view', (c, tx) => documents.getDocument(tx, idParam(c, 'document_not_found'))));
+
+  // The PDF is bytes, not JSON, so this route does the tenant steps itself.
+  app.get('/api/documents/:id/file', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return pdf(c, await withTenant(db, ctx, (tx) => documents.getDocumentFile(tx, idParam(c, 'document_not_found'))));
+  });
+
+  app.post('/api/documents/:id/link', tenant('financials.edit', (c, tx, ctx) => documents.renewLink(tx, ctx, idParam(c, 'document_not_found'))));
+
+  app.post('/api/documents/:id/void', tenant('financials.edit', (c, tx, ctx) => documents.voidDocument(tx, ctx, idParam(c, 'document_not_found'))));
 
   // Payment milestones: each company's own split of a contract into bills.
   // Owner and office manage the list; row-level security also lets people who

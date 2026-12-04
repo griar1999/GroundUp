@@ -231,3 +231,39 @@ test('job money is owner-only until granted, exact to the cent, and never crosse
   assert.ok(log.length >= 1);
   assert.ok(!JSON.stringify(log).includes('500000'), 'amounts are not copied into the audit log');
 });
+
+test('jobs sit in board groups and carry type, city, client PM, signature and walk-through', async () => {
+  const { call } = await setup();
+  const labels = (await call('alice', 'GET', '/api/settings/statuses')).body;
+  const of = (kind) => labels.filter((l) => l.kind === kind);
+  assert.deepEqual(of('group').map((g) => g.label), ['Awarded / In Progress', 'Almost Done', 'Completed']);
+  assert.ok(of('type').length >= 2);
+
+  const job = await call('alice', 'POST', '/api/projects', {
+    name: 'UPS 6626', groupId: of('group')[0].id, typeId: of('type')[1].id, signatureStatusId: of('signature')[0].id,
+    city: 'Los Angeles, CA', clientPm: 'E. Example', walkthroughDate: '2027-01-20',
+  });
+  assert.equal(job.status, 200);
+  assert.equal(job.body.groupId, of('group')[0].id);
+  assert.equal(job.body.city, 'Los Angeles, CA');
+  assert.equal(job.body.clientPm, 'E. Example');
+  assert.equal(job.body.walkthroughDate, '2027-01-20');
+
+  // A label of the wrong kind is refused for each field.
+  const phase = of('phase')[0];
+  for (const field of ['groupId', 'typeId', 'signatureStatusId']) {
+    assert.equal((await call('alice', 'PATCH', `/api/projects/${job.body.id}`, { [field]: phase.id })).status, 400, field);
+  }
+  // Another company's group cannot be used.
+  const bobGroup = (await call('bob', 'GET', '/api/settings/statuses')).body.find((l) => l.kind === 'group');
+  assert.equal((await call('alice', 'PATCH', `/api/projects/${job.body.id}`, { groupId: bobGroup.id })).status, 400);
+
+  // Moving a job to another group, and removing a group, both keep the job.
+  const moved = await call('alice', 'PATCH', `/api/projects/${job.body.id}`, { groupId: of('group')[1].id });
+  assert.equal(moved.body.groupId, of('group')[1].id);
+  assert.equal((await call('alice', 'DELETE', `/api/settings/statuses/${of('group')[1].id}`)).status, 204);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.body.id}`)).body.groupId, null);
+  // Owners and office can add their own groups and job types.
+  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'group', label: 'Bidding' })).status, 200);
+  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'type', label: 'Tenant Improvement' })).status, 200);
+});

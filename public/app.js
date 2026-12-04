@@ -6,7 +6,12 @@
 //   just created company  -> Set up, step 2: invite your team, or Skip
 //                            (POST /api/invitations)
 //   invitation link       -> /invite?token=...  (POST /api/invitations/accept)
-//   signed in             -> Team: members, and for owners the invite form
+//   signed in, #/jobs     -> Jobs: the board, grouped by the company's phases
+//                            (GET /api/projects, /api/settings/statuses)
+//   #/jobs/new, #/jobs/id -> one job: details and checklist (POST/PATCH
+//                            /api/projects, POST /api/projects/:id/tasks,
+//                            PATCH/DELETE /api/tasks/:id)
+//   #/team                -> Team: members, and for owners the invite form
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
 //   sign out              -> POST /auth/logout
@@ -52,6 +57,8 @@ const ERROR_TEXT = {
   invitation_invalid: 'This invitation is not valid for the account you signed in with, or it has expired. Ask the person who invited you to send a new one.',
   already_member: 'You are already a member of this company.',
   forbidden: 'Your role does not allow this.',
+  project_not_found: 'That job could not be found. It may belong to another company.',
+  task_not_found: 'That checklist item no longer exists.',
   two_factor_required: 'Two-factor sign-in is required. Sign out and sign in again with your passkey or authenticator app.',
 };
 
@@ -373,9 +380,10 @@ function inviteStep(me) {
   const links = el('div', { class: 'form' });
   const finish = (message) => {
     sessionStorage.removeItem(SETUP_KEY);
-    return teamScreen(me, notice(message));
+    // Set-up ends on the board, where the next thing to do is add a job.
+    return go('#/jobs', notice(message));
   };
-  const skip = el('button', { type: 'button', class: 'quiet small', onclick: () => finish(`${me.current.companyName} is set up. You can invite people any time from this page.`) }, 'Skip');
+  const skip = el('button', { type: 'button', class: 'quiet small', onclick: () => finish(`${me.current.companyName} is set up. You can invite people any time from Team.`) }, 'Skip');
   const done = el('button', { type: 'button', class: 'primary', hidden: true, onclick: () => finish(`${me.current.companyName} is set up.`) }, 'Done');
   const form = inviteForm((link, email) => {
     links.prepend(inviteLink(link, email));
@@ -399,6 +407,363 @@ function inviteStep(me) {
         links,
         done,
       ),
+    ),
+  );
+}
+
+// --- Sections and routing ---------------------------------------------------
+// The part after # in the address chooses the screen, so the phone's back
+// button and bookmarks work: #/jobs, #/jobs/new, #/jobs/<id>, #/team.
+
+/** The /api/me answer for the signed-in person; set by start(). */
+let session = null;
+/** A one-time message for the next screen (for example "Job archived."). */
+let flash = null;
+/** Board filters, kept while moving between screens so a search is not lost. */
+const jobsView = { archived: false, query: '' };
+
+function nav(active) {
+  const tab = (key, label) => el('a', { class: 'tab', href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, label);
+  return el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('jobs', 'Jobs'), tab('team', 'Team'));
+}
+
+/** Goes to a screen, optionally with a message to show there. */
+function go(hash, message = null) {
+  flash = message;
+  if (location.hash === hash) route();
+  else location.hash = hash;
+}
+
+async function route() {
+  const me = session;
+  if (!me?.current) return;
+  const message = flash;
+  flash = null;
+  const [, section, id] = location.hash.split('/');
+  try {
+    if (section === 'team') return await teamScreen(me, message);
+    if (section === 'jobs' && id === 'new') return await newJobScreen(me);
+    if (section === 'jobs' && id) return await jobScreen(me, id, message);
+    return await jobsScreen(me, message);
+  } catch (err) {
+    // Signed out in the meantime (idle limit): start over at the welcome screen.
+    if (err.status === 401) return start();
+    show(header('', me), nav(''), el('main', { class: 'main narrow' }, notice(err.message, 'error'), el('a', { class: 'button', href: '#/jobs' }, 'Back to Jobs')));
+  }
+}
+
+window.addEventListener('hashchange', () => route());
+
+// --- Jobs -------------------------------------------------------------------
+
+const PHASE_COLOR = /^#[0-9a-f]{6}$/i;
+
+/** A coloured dot for a phase. Set through the style object, not a style
+    attribute, because the site's content security policy blocks inline styles. */
+function dot(color) {
+  const node = el('span', { class: 'dot', 'aria-hidden': 'true' });
+  if (PHASE_COLOR.test(color ?? '')) node.style.background = color;
+  return node;
+}
+
+/** "2026-03-03" -> "Mar 3". Built from the parts so the day never shifts with
+    the reader's time zone; the year is shown only when it is not this year. */
+function day(text) {
+  const [y, m, d] = text.split('-').map(Number);
+  const options = { month: 'short', day: 'numeric' };
+  if (y !== new Date().getFullYear()) options.year = 'numeric';
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, options);
+}
+
+function dateRange(job) {
+  if (job.startDate && job.endDate) return `${day(job.startDate)} – ${day(job.endDate)}`;
+  if (job.startDate) return `Starts ${day(job.startDate)}`;
+  if (job.endDate) return `Due ${day(job.endDate)}`;
+  return '';
+}
+
+/** One job on the board. The whole card is a link, so a tap anywhere opens it. */
+function jobCard(job) {
+  const progress = job.taskCount > 0 ? `${job.doneCount}/${job.taskCount} done` : '';
+  return el(
+    'a',
+    { class: 'card job', href: `#/jobs/${job.id}` },
+    el('div', { class: 'row' }, el('span', { class: 'name' }, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`)),
+    (job.clientName || job.address) && el('span', { class: 'meta' }, [job.clientName, job.address].filter(Boolean).join(' · ')),
+    (dateRange(job) || progress) && el('span', { class: 'meta' }, [dateRange(job), progress].filter(Boolean).join(' · ')),
+  );
+}
+
+async function jobsScreen(me, message) {
+  const canEdit = me.current.permissions.includes('projects.edit');
+  const [jobs, statuses] = await Promise.all([
+    api('GET', `/api/projects${jobsView.archived ? '?archived=1' : ''}`),
+    api('GET', '/api/settings/statuses'),
+  ]);
+  const phases = statuses.filter((s) => s.kind === 'phase');
+  const board = el('div', { class: 'groups' });
+
+  // The board is grouped by the company's own phases, in their order. Phases
+  // with no jobs are left out so a phone screen is not filled with headings.
+  const draw = () => {
+    const q = jobsView.query.trim().toLowerCase();
+    const shown = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address].some((v) => v.toLowerCase().includes(q)));
+    const groups = [
+      ...phases.map((phase) => ({ label: phase.label, color: phase.color, jobs: shown.filter((j) => j.phaseId === phase.id) })),
+      { label: 'No phase', color: '', jobs: shown.filter((j) => !phases.some((p) => p.id === j.phaseId)) },
+    ].filter((g) => g.jobs.length > 0);
+    if (groups.length === 0) {
+      const text = jobs.length > 0
+        ? 'No jobs match your search.'
+        : jobsView.archived
+          ? 'No archived jobs.'
+          : canEdit
+            ? 'No jobs yet. Add your first job to start the board.'
+            : 'No jobs yet.';
+      board.replaceChildren(el('p', { class: 'card meta center' }, text));
+      return;
+    }
+    board.replaceChildren(
+      ...groups.map((g) =>
+        el(
+          'section',
+          { class: 'group', 'aria-label': g.label },
+          el('h2', { class: 'group-title' }, dot(g.color), g.label, el('span', { class: 'meta' }, String(g.jobs.length))),
+          g.jobs.map(jobCard),
+        ),
+      ),
+    );
+  };
+
+  const search = el('input', {
+    type: 'search',
+    'aria-label': 'Search jobs',
+    placeholder: 'Search jobs',
+    value: jobsView.query,
+    oninput: (e) => {
+      jobsView.query = e.target.value;
+      draw();
+    },
+  });
+  draw();
+  show(
+    header(jobsView.archived ? 'Archived jobs' : 'Jobs', me),
+    nav('jobs'),
+    el(
+      'main',
+      { class: 'main' },
+      message,
+      el('div', { class: 'toolbar' }, search, canEdit && !jobsView.archived && el('a', { class: 'button primary', href: '#/jobs/new' }, 'New job')),
+      board,
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'quiet small center-self',
+          onclick: () => {
+            jobsView.archived = !jobsView.archived;
+            go('#/jobs');
+          },
+        },
+        jobsView.archived ? 'Back to active jobs' : 'Show archived jobs',
+      ),
+    ),
+  );
+}
+
+/** The job details form, used for a new job and for editing one. */
+function jobForm(job, phases, submitLabel, onSave, extra) {
+  const input = (name, attrs = {}) => el('input', { name, value: job[name] ?? '', autocomplete: 'off', ...attrs });
+  const phase = el(
+    'select',
+    { name: 'phaseId' },
+    el('option', { value: '' }, 'No phase'),
+    phases.map((p) => el('option', { value: p.id, selected: p.id === job.phaseId }, p.label)),
+  );
+  const notes = el('textarea', { name: 'notes', rows: 3, maxlength: 4000 }, job.notes ?? '');
+  const form = el(
+    'form',
+    {
+      class: 'form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const data = Object.fromEntries(new FormData(form));
+        // An empty date box means "no date", which the API takes as null.
+        submitting(form, () => onSave({ ...data, phaseId: data.phaseId || null, startDate: data.startDate || null, endDate: data.endDate || null }));
+      },
+    },
+    el('label', {}, 'Job name', input('name', { required: true, maxlength: 120 })),
+    el(
+      'div',
+      { class: 'grid-2' },
+      el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })),
+      el('label', {}, 'Phase', phase),
+    ),
+    el('label', {}, 'Client', input('clientName', { maxlength: 120 })),
+    el('label', {}, 'Job address', input('address', { maxlength: 200 })),
+    el(
+      'div',
+      { class: 'grid-2' },
+      el('label', {}, 'Start date', input('startDate', { type: 'date' })),
+      el('label', {}, 'End date', input('endDate', { type: 'date' })),
+    ),
+    el('label', {}, 'Notes', notes),
+    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, submitLabel), extra),
+  );
+  return form;
+}
+
+async function newJobScreen(me) {
+  if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
+  const phases = (await api('GET', '/api/settings/statuses')).filter((s) => s.kind === 'phase');
+  const form = jobForm({}, phases, 'Create job', async (body) => {
+    const job = await api('POST', '/api/projects', body);
+    go(`#/jobs/${job.id}`, notice('Job created. Add its checklist below.'));
+  }, el('a', { class: 'button', href: '#/jobs' }, 'Cancel'));
+  show(header('New job', me), nav('jobs'), el('main', { class: 'main' }, el('section', { class: 'card' }, form)));
+  form.querySelector('input').focus();
+}
+
+/** Read-only job details, for people who can see jobs but not change them. */
+function jobSummary(job, phase) {
+  return el(
+    'section',
+    { class: 'card' },
+    el('div', { class: 'row' }, el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`)),
+    phase && el('span', { class: 'row meta' }, dot(phase.color), phase.label),
+    (job.clientName || job.address) && el('span', { class: 'meta' }, [job.clientName, job.address].filter(Boolean).join(' · ')),
+    dateRange(job) && el('span', { class: 'meta' }, dateRange(job)),
+    job.notes && el('p', { class: 'notes' }, job.notes),
+  );
+}
+
+function checklist(job, canEdit) {
+  const count = el('span', { class: 'meta' });
+  const list = el('ul', { class: 'list tasks', 'aria-label': 'Checklist' });
+  const empty = el('p', { class: 'meta' }, canEdit ? 'Nothing on the checklist yet.' : 'Nothing on the checklist.');
+  const tasks = [...job.tasks];
+
+  const refresh = () => {
+    count.textContent = tasks.length ? `${tasks.filter((t) => t.isDone).length}/${tasks.length} done` : '';
+    empty.hidden = tasks.length > 0;
+    list.hidden = tasks.length === 0;
+  };
+
+  const item = (task) => {
+    const title = el('span', { class: task.isDone ? 'task-title done' : 'task-title' }, task.title);
+    const box = el('input', {
+      type: 'checkbox',
+      checked: task.isDone,
+      disabled: !canEdit,
+      onchange: async () => {
+        const wanted = box.checked;
+        try {
+          Object.assign(task, await api('PATCH', `/api/tasks/${task.id}`, { isDone: wanted }));
+        } catch {
+          // Not saved: put the tick back the way the server has it.
+          box.checked = task.isDone;
+        }
+        title.className = task.isDone ? 'task-title done' : 'task-title';
+        refresh();
+      },
+    });
+    const row = el(
+      'li',
+      { class: 'task' },
+      el('label', { class: 'check' }, box, el('span', {}, title, task.dueDate && el('span', { class: 'meta due' }, `Due ${day(task.dueDate)}`))),
+      canEdit &&
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'quiet small',
+            'aria-label': `Remove ${task.title}`,
+            onclick: async (e) => {
+              e.target.disabled = true;
+              try {
+                await api('DELETE', `/api/tasks/${task.id}`);
+                tasks.splice(tasks.indexOf(task), 1);
+                row.remove();
+                refresh();
+              } catch {
+                e.target.disabled = false;
+              }
+            },
+          },
+          'Remove',
+        ),
+    );
+    return row;
+  };
+
+  const add =
+    canEdit &&
+    el(
+      'form',
+      {
+        class: 'form inline',
+        onsubmit: (e) => {
+          e.preventDefault();
+          const form = e.target;
+          submitting(form, async () => {
+            const task = await api('POST', `/api/projects/${job.id}/tasks`, { title: form.title.value, dueDate: form.dueDate.value || null });
+            tasks.push(task);
+            list.append(item(task));
+            refresh();
+            form.reset();
+            form.title.focus();
+          });
+        },
+      },
+      el('label', {}, 'Add an item', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' })),
+      el('label', {}, 'Due', el('input', { name: 'dueDate', type: 'date' })),
+      el('button', { type: 'submit' }, 'Add'),
+    );
+
+  list.append(...tasks.map(item));
+  refresh();
+  return el('section', { class: 'card' }, el('div', { class: 'row' }, el('h2', {}, 'Checklist'), el('span', { class: 'spacer' }), count), empty, list, add);
+}
+
+async function jobScreen(me, id, message) {
+  const canEdit = me.current.permissions.includes('projects.edit');
+  const [job, statuses] = await Promise.all([api('GET', `/api/projects/${id}`), api('GET', '/api/settings/statuses')]);
+  const phases = statuses.filter((s) => s.kind === 'phase');
+
+  const setArchived = async (archived) => {
+    await api('PATCH', `/api/projects/${job.id}`, { archived });
+    jobsView.archived = false;
+    go('#/jobs', notice(archived ? `${job.name} was archived.` : `${job.name} is back on the board.`));
+  };
+  const details = canEdit
+    ? el(
+        'section',
+        { class: 'card' },
+        jobForm(
+          job,
+          phases,
+          'Save',
+          async (body) => {
+            await api('PATCH', `/api/projects/${job.id}`, body);
+            go(`#/jobs/${job.id}`, notice('Saved.'));
+          },
+          // Archiving keeps the job and its history; it only leaves the board.
+          el('button', { type: 'button', class: 'quiet', onclick: () => setArchived(!job.archived).catch(() => {}) }, job.archived ? 'Restore job' : 'Archive job'),
+        ),
+      )
+    : jobSummary(job, phases.find((p) => p.id === job.phaseId));
+
+  show(
+    header(job.name, me),
+    nav('jobs'),
+    el(
+      'main',
+      { class: 'main' },
+      el('a', { class: 'back', href: '#/jobs' }, '‹ All jobs'),
+      message,
+      job.archived && notice('This job is archived.'),
+      details,
+      checklist(job, canEdit),
     ),
   );
 }
@@ -474,6 +839,7 @@ async function teamScreen(me, message, created) {
   const reload = (justCreated) => teamScreen(me, null, justCreated);
   show(
     header('Team', me),
+    nav('team'),
     el(
       'main',
       { class: 'main' },
@@ -535,11 +901,13 @@ async function start() {
   // stale id (for example after being removed from a company) is not sent on.
   localStorage.setItem(COMPANY_KEY, me.current.companyId);
 
+  session = me;
   if (sessionStorage.getItem(SETUP_KEY) === me.current.companyId && me.current.permissions.includes('members.manage')) {
     return inviteStep(me);
   }
   sessionStorage.removeItem(SETUP_KEY);
-  return teamScreen(me, message);
+  flash = message;
+  return route();
 }
 
 start().catch(() => show(header('', null), el('main', { class: 'main narrow' }, notice('GroundUp could not load. Check your connection and refresh the page.', 'error'))));

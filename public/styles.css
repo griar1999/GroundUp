@@ -471,3 +471,8 @@ fieldset.boxes legend { font-size: 14px; font-weight: 600; color: var(--muted); 
 fieldset.boxes label.check + label.check { border-top: 1px solid #eceff0; }
 .row select.plan-pick { width: auto; flex: 0 0 auto; max-width: 50%; }
 .row .name { min-width: 0; overflow-wrap: anywhere; }
+
+/* A confirmation that floats for a few seconds (see toast() in app.js). */
+.toast { position: fixed; left: 50%; top: calc(64px + env(safe-area-inset-top)); transform: translateX(-50%); margin: 0; z-index: 30; background: #22272b; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 15px; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); max-width: calc(100vw - 32px); }
+/* Phase and group pickers on the job card. */
+.status label { font-size: 12px; color: var(--muted); }

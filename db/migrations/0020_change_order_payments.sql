@@ -1,0 +1,11 @@
+-- 0020_change_order_payments.sql
+-- A payment line can be a change order entered by hand: extra money on top of
+-- the contract. Adding one raises the job's contract amount by the same
+-- figure, and removing it takes that back (src/services/project-money.js,
+-- the Payments card in public/app.js). Lines that are simply a share of the
+-- contract (deposit, milestones) leave the contract as it is.
+--
+-- Change orders signed by the client (src/services/documents.js) already add
+-- to the contract when signed and are final, so their lines are not marked:
+-- removing one must not quietly undo a signed agreement.
+ALTER TABLE project_payments ADD COLUMN is_change_order boolean NOT NULL DEFAULT false;

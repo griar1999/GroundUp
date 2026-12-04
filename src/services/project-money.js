@@ -37,7 +37,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const COLUMNS = `project_id AS "projectId", contract_amount_cents::float8 AS "contractAmountCents", payment_status_id AS "paymentStatusId"`;
 const PAYMENT_COLUMNS = `id, title, amount_cents::float8 AS "amountCents", to_char(billed_on, 'YYYY-MM-DD') AS "billedOn",
-  to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder"`;
+  to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder", is_change_order AS "isChangeOrder"`;
 const COST_COLUMNS = `id, description, amount_cents::float8 AS "amountCents", paid_by AS "paidBy", to_char(cost_date, 'YYYY-MM-DD') AS "costDate"`;
 const MILESTONE_COLUMNS = `id, label, percent::float8 AS percent, sort_order AS "sortOrder"`;
 const EMPTY = { contractAmountCents: null, paymentStatusId: null };
@@ -192,13 +192,24 @@ export async function listPayments(tx, projectId) {
   return (await tx.query(`SELECT ${PAYMENT_COLUMNS} FROM project_payments WHERE project_id = $1 ORDER BY sort_order, created_at`, [projectId])).rows;
 }
 
-export async function addPayment(tx, ctx, projectId, { title, amountCents }) {
+/**
+ * Adds a payment line. With changeOrder the line is extra work on top of the
+ * contract, so the contract amount goes up by the same figure (0020); without
+ * it the line is a share of the contract and the contract stays as it is.
+ */
+export async function addPayment(tx, ctx, projectId, { title, amountCents, changeOrder = false }) {
   const name = await jobName(tx, projectId);
+  if (typeof changeOrder !== 'boolean') throw new HttpError(400, 'invalid_payment');
+  const cents = cleanCents(amountCents, PAYMENT_AMOUNT);
+  if (changeOrder) {
+    const raised = await tx.query('UPDATE project_money SET contract_amount_cents = contract_amount_cents + $1 WHERE project_id = $2 AND contract_amount_cents IS NOT NULL RETURNING project_id', [cents, projectId]);
+    if (raised.rows.length === 0) throw new HttpError(400, 'contract_required', 'Enter the contract amount first.');
+  }
   const { rows } = await tx.query(
-    `INSERT INTO project_payments (company_id, project_id, title, amount_cents, sort_order)
-     VALUES ($1, $2, $3, $4, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_payments WHERE project_id = $2))
+    `INSERT INTO project_payments (company_id, project_id, title, amount_cents, is_change_order, sort_order)
+     VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_payments WHERE project_id = $2))
      RETURNING ${PAYMENT_COLUMNS}`,
-    [ctx.companyId, projectId, cleanText(title, 120, 'invalid_payment', PAYMENT_TITLE), cleanCents(amountCents, PAYMENT_AMOUNT)],
+    [ctx.companyId, projectId, cleanText(title, 120, 'invalid_payment', PAYMENT_TITLE), cents, changeOrder],
   );
   await audit(tx, ctx, 'project.payment_added', name);
   return rows[0];
@@ -262,8 +273,12 @@ export async function updatePayment(tx, ctx, id, { title, amountCents, billedOn,
 }
 
 export async function deletePayment(tx, ctx, id) {
-  const { rows } = await tx.query('DELETE FROM project_payments WHERE id = $1 RETURNING project_id', [id]);
+  const { rows } = await tx.query('DELETE FROM project_payments WHERE id = $1 RETURNING project_id, amount_cents, is_change_order', [id]);
   if (rows.length === 0) throw new HttpError(404, 'payment_not_found');
+  // A change order entered by hand raised the contract; removing it takes that back.
+  if (rows[0].is_change_order) {
+    await tx.query('UPDATE project_money SET contract_amount_cents = contract_amount_cents - $1 WHERE project_id = $2 AND contract_amount_cents IS NOT NULL', [rows[0].amount_cents, rows[0].project_id]);
+  }
   await audit(tx, ctx, 'project.payment_removed', await jobName(tx, rows[0].project_id));
 }
 

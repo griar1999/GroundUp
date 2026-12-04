@@ -132,3 +132,23 @@ test('the admin edits a plan', async () => {
   // A company signing up now starts on the new starting plan.
   assert.equal((await call('gus', 'GET', '/api/admin/companies')).body.length, 3);
 });
+
+test('a change order entered by hand raises the contract; removing it takes that back', async () => {
+  const { call, job } = await setup();
+  const pay = (body) => call('alice', 'POST', `/api/projects/${job.id}/payments`, body);
+  const contract = async () => (await call('alice', 'GET', `/api/projects/${job.id}/money`)).body.contractAmountCents;
+  // No contract yet: there is nothing to add to.
+  assert.equal((await pay({ title: 'CO1', amountCents: 250000, changeOrder: true })).body.error, 'contract_required');
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 11000000 });
+  const share = (await pay({ title: 'Deposit', amountCents: 1100000 })).body;
+  assert.equal(share.isChangeOrder, false);
+  assert.equal(await contract(), 11000000, 'a share of the contract leaves it as it is');
+  const co = (await pay({ title: 'CO1', amountCents: 250000, changeOrder: true })).body;
+  assert.equal(co.isChangeOrder, true);
+  assert.equal(await contract(), 11250000);
+  assert.equal((await pay({ title: 'CO2', amountCents: 100, changeOrder: 'yes' })).status, 400);
+  await call('alice', 'DELETE', `/api/payments/${share.id}`);
+  assert.equal(await contract(), 11250000);
+  await call('alice', 'DELETE', `/api/payments/${co.id}`);
+  assert.equal(await contract(), 11000000);
+});

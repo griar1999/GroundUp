@@ -390,7 +390,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
 
   app.post('/api/projects/:id/payments', tenant('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return money.addPayment(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, amountCents: body.amountCents });
+    return money.addPayment(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, amountCents: body.amountCents, changeOrder: body.changeOrder ?? false });
   }));
 
   // Fills in the job's payments from its contract and the company's milestones.

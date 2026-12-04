@@ -1,6 +1,6 @@
 // src/services/settings.js
 // Per-company board labels (board groups, phases, job types, payment
-// milestones, signature and delivery statuses). Serves /api/settings/statuses in src/app.js.
+// milestones, signature and delivery statuses, starter schedule steps). Serves /api/settings/statuses in src/app.js.
 // Reads/writes: status_options, audit_log.
 //
 // Everyone in the company can read the labels (the board needs them). Owner and
@@ -9,7 +9,7 @@
 import { HttpError, isUniqueViolation } from '../errors.js';
 import { recordAudit } from './audit.js';
 
-export const STATUS_KINDS = ['phase', 'payment', 'signature', 'delivery', 'group', 'type'];
+export const STATUS_KINDS = ['phase', 'payment', 'signature', 'delivery', 'group', 'type', 'step'];
 const COLOR = /^#[0-9a-fA-F]{6}$/;
 
 function cleanLabel(label) {

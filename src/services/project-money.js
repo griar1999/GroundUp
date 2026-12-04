@@ -1,9 +1,14 @@
 // src/services/project-money.js
-// Contract amount and payment status for a job. Serves
-// /api/projects/:id/money and /api/project-money in src/app.js; shown in the
-// Money card on the job screen and as a chip on the board (public/app.js).
-// Reads/writes: project_money, status_options (payment labels, read only),
-// projects (existence check), audit_log. Schema: 0008_project_money.sql.
+// The money side of a job: contract amount, the bills on it (payments) and
+// what was spent (costs), plus each company's own payment milestones.
+// Serves /api/project-money, /api/projects/:id/money, /api/projects/:id/payments,
+// /api/payments/:id, /api/projects/:id/costs, /api/costs/:id and
+// /api/settings/milestones in src/app.js; shown in the Payments and Costs
+// cards on the job screen, the payment bar on the board and the milestone
+// list in Settings (public/app.js).
+// Reads/writes: project_money, project_payments, project_costs,
+// payment_milestones, projects (existence check), audit_log.
+// Schema: 0008_project_money.sql, 0010_schedule_payments_costs.sql.
 //
 // Business rules:
 //   * Money is owner-only by default. Seeing it needs financials.view and
@@ -12,8 +17,14 @@
 //   * Amounts are whole US cents everywhere on the server. The screens
 //     convert to and from dollars.
 //   * "No amount entered" (null) is not the same as a $0 contract.
-//   * Every change is written to the audit log, without the amount itself:
-//     the log records that money changed and who changed it.
+//   * How a contract is split into bills is each company's own list of
+//     milestones (name and percent), written in Settings. No split is built
+//     in. The list only fills in a job's payments once; after that the job's
+//     payments are its own and can be changed freely.
+//   * A payment is "not billed", "billed" (billed_on set) or "received"
+//     (received_on set). Received implies billed.
+//   * Every change is written to the audit log, without amounts: the log
+//     records that money changed and who changed it.
 
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
@@ -22,12 +33,35 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // $1 billion in cents; matches the CHECK in 0008_project_money.sql.
 const MAX_CENTS = 100_000_000_000;
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 const COLUMNS = `project_id AS "projectId", contract_amount_cents::float8 AS "contractAmountCents", payment_status_id AS "paymentStatusId"`;
+const PAYMENT_COLUMNS = `id, title, amount_cents::float8 AS "amountCents", to_char(billed_on, 'YYYY-MM-DD') AS "billedOn",
+  to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder"`;
+const COST_COLUMNS = `id, description, amount_cents::float8 AS "amountCents", paid_by AS "paidBy", to_char(cost_date, 'YYYY-MM-DD') AS "costDate"`;
+const MILESTONE_COLUMNS = `id, label, percent::float8 AS percent, sort_order AS "sortOrder"`;
 const EMPTY = { contractAmountCents: null, paymentStatusId: null };
 
-/** Money for every job the caller can see, for the board. */
+/**
+ * Money for every job the caller can see, for the board: the contract, how
+ * much has been received, how much is billed and still waited on, and since
+ * when (the board flags a bill that has waited too long).
+ */
 export async function listMoney(tx) {
-  return (await tx.query(`SELECT ${COLUMNS} FROM project_money`)).rows;
+  const { rows } = await tx.query(
+    `SELECT p.id AS "projectId", m.contract_amount_cents::float8 AS "contractAmountCents", m.payment_status_id AS "paymentStatusId",
+            COALESCE(pay.received, 0)::float8 AS "receivedCents", COALESCE(pay.waiting, 0)::float8 AS "waitingCents",
+            to_char(pay.waiting_since, 'YYYY-MM-DD') AS "waitingSince"
+       FROM projects p
+       LEFT JOIN project_money m ON m.project_id = p.id
+       LEFT JOIN LATERAL (
+         SELECT sum(amount_cents) FILTER (WHERE received_on IS NOT NULL) AS received,
+                sum(amount_cents) FILTER (WHERE received_on IS NULL AND billed_on IS NOT NULL) AS waiting,
+                min(billed_on) FILTER (WHERE received_on IS NULL) AS waiting_since
+           FROM project_payments y WHERE y.project_id = p.id) pay ON true
+      WHERE m.project_id IS NOT NULL OR pay.received IS NOT NULL OR pay.waiting IS NOT NULL`,
+  );
+  return rows;
 }
 
 /** Money for one job. A job with nothing entered yet returns empty values. */
@@ -67,4 +101,198 @@ export async function setMoney(tx, ctx, projectId, { contractAmountCents, paymen
   );
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'project.money_updated', target: project.name });
   return rows[0];
+}
+
+// --- Shared checks ------------------------------------------------------------
+
+function cleanCents(value, message) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_CENTS) throw new HttpError(400, 'invalid_amount', message);
+  return value;
+}
+
+function cleanText(value, max, code, message, { required = true } = {}) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if ((required && text.length < 1) || text.length > max) throw new HttpError(400, code, message);
+  return text;
+}
+
+/** A calendar day as YYYY-MM-DD, null to clear, undefined when not sent. */
+function cleanDay(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  // Round-trip through Date so "2026-02-31" is refused rather than rolled over.
+  if (typeof value !== 'string' || !DAY.test(value) || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
+    throw new HttpError(400, 'invalid_date', 'Enter a valid date.');
+  }
+  return value;
+}
+
+/** The job's name, or 404 when the caller's company has no such job. */
+async function jobName(tx, projectId) {
+  const project = (await tx.query('SELECT name FROM projects WHERE id = $1', [projectId])).rows[0];
+  if (!project) throw new HttpError(404, 'project_not_found');
+  return project.name;
+}
+
+const audit = (tx, ctx, action, target) => recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action, target });
+
+// --- Payment milestones (Settings) -----------------------------------------------
+
+function cleanPercent(value) {
+  // Hundredths of a percent as an integer, so 33.33 is exact and 33.333 is refused.
+  const hundredths = Math.round(Number(value) * 100);
+  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value * 100 - hundredths) > 1e-6 || hundredths < 1 || hundredths > 10000) {
+    throw new HttpError(400, 'invalid_percent', 'Enter a percent between 0.01 and 100, for example 15 or 33.33.');
+  }
+  return hundredths / 100;
+}
+
+const cleanMilestoneLabel = (label) => cleanText(label, 60, 'invalid_label', 'Enter a name of 1 to 60 characters.');
+
+export async function listMilestones(tx) {
+  return (await tx.query(`SELECT ${MILESTONE_COLUMNS} FROM payment_milestones ORDER BY sort_order, created_at`)).rows;
+}
+
+export async function createMilestone(tx, ctx, { label, percent }) {
+  const clean = cleanMilestoneLabel(label);
+  const { rows } = await tx.query(
+    `INSERT INTO payment_milestones (company_id, label, percent, sort_order)
+     VALUES ($1, $2, $3, (SELECT COALESCE(max(sort_order), -1) + 1 FROM payment_milestones))
+     RETURNING ${MILESTONE_COLUMNS}`,
+    [ctx.companyId, clean, cleanPercent(percent)],
+  );
+  await audit(tx, ctx, 'milestone.created', clean);
+  return rows[0];
+}
+
+export async function updateMilestone(tx, ctx, id, { label, percent }) {
+  const { rows } = await tx.query(
+    `UPDATE payment_milestones SET label = COALESCE($2, label), percent = COALESCE($3, percent)
+      WHERE id = $1 RETURNING ${MILESTONE_COLUMNS}`,
+    [id, label === undefined ? null : cleanMilestoneLabel(label), percent === undefined ? null : cleanPercent(percent)],
+  );
+  if (rows.length === 0) throw new HttpError(404, 'milestone_not_found');
+  await audit(tx, ctx, 'milestone.updated', rows[0].label);
+  return rows[0];
+}
+
+export async function deleteMilestone(tx, ctx, id) {
+  const { rows } = await tx.query('DELETE FROM payment_milestones WHERE id = $1 RETURNING label', [id]);
+  if (rows.length === 0) throw new HttpError(404, 'milestone_not_found');
+  await audit(tx, ctx, 'milestone.deleted', rows[0].label);
+}
+
+// --- Payments on a job ---------------------------------------------------------------
+
+const PAYMENT_TITLE = 'Enter a name for the payment, 1 to 120 characters.';
+const PAYMENT_AMOUNT = 'Enter the payment amount as a number, for example 5000 or 5000.50.';
+
+export async function listPayments(tx, projectId) {
+  await jobName(tx, projectId);
+  return (await tx.query(`SELECT ${PAYMENT_COLUMNS} FROM project_payments WHERE project_id = $1 ORDER BY sort_order, created_at`, [projectId])).rows;
+}
+
+export async function addPayment(tx, ctx, projectId, { title, amountCents }) {
+  const name = await jobName(tx, projectId);
+  const { rows } = await tx.query(
+    `INSERT INTO project_payments (company_id, project_id, title, amount_cents, sort_order)
+     VALUES ($1, $2, $3, $4, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_payments WHERE project_id = $2))
+     RETURNING ${PAYMENT_COLUMNS}`,
+    [ctx.companyId, projectId, cleanText(title, 120, 'invalid_payment', PAYMENT_TITLE), cleanCents(amountCents, PAYMENT_AMOUNT)],
+  );
+  await audit(tx, ctx, 'project.payment_added', name);
+  return rows[0];
+}
+
+/**
+ * Fills in a job's payments from its contract amount and the company's
+ * milestones. Only for a job with no payments yet, so it can never double up.
+ */
+export async function addMilestonePayments(tx, ctx, projectId) {
+  const name = await jobName(tx, projectId);
+  const contract = (await tx.query('SELECT contract_amount_cents::float8 AS cents FROM project_money WHERE project_id = $1', [projectId])).rows[0]?.cents;
+  if (contract == null) throw new HttpError(400, 'contract_required', 'Enter the contract amount first.');
+  if ((await tx.query('SELECT 1 FROM project_payments WHERE project_id = $1 LIMIT 1', [projectId])).rows.length > 0) {
+    throw new HttpError(409, 'payments_exist', 'This job already has payments.');
+  }
+  const milestones = await listMilestones(tx);
+  if (milestones.length === 0) throw new HttpError(400, 'no_milestones', 'Add your payment milestones in Settings first.');
+
+  // Work in hundredths of a percent and in running totals: each bill is the
+  // difference between two rounded running totals, so the bills always add up
+  // to exactly the share of the contract the milestones cover (the whole
+  // contract when they total 100%), with no cent lost to rounding.
+  let runningHundredths = 0;
+  let billedSoFar = 0;
+  for (const [index, m] of milestones.entries()) {
+    runningHundredths += Math.round(m.percent * 100);
+    const upTo = Math.round((contract * runningHundredths) / 10000);
+    await tx.query(
+      'INSERT INTO project_payments (company_id, project_id, title, amount_cents, sort_order) VALUES ($1, $2, $3, $4, $5)',
+      [ctx.companyId, projectId, `${m.label} (${m.percent}%)`.slice(0, 120), upTo - billedSoFar, index],
+    );
+    billedSoFar = upTo;
+  }
+  await audit(tx, ctx, 'project.payments_filled', name);
+  return listPayments(tx, projectId);
+}
+
+export async function updatePayment(tx, ctx, id, { title, amountCents, billedOn, receivedOn }) {
+  const billed = cleanDay(billedOn);
+  const received = cleanDay(receivedOn);
+  const { rows } = await tx.query(
+    `UPDATE project_payments SET
+        title = COALESCE($2, title), amount_cents = COALESCE($3, amount_cents),
+        -- Received implies billed: marking a payment received fills in the
+        -- billed day if it was never set, and un-billing clears received.
+        billed_on = CASE WHEN $4 THEN $5::date WHEN $6 AND $7::date IS NOT NULL THEN COALESCE(billed_on, $7::date) ELSE billed_on END,
+        received_on = CASE WHEN $6 THEN $7::date WHEN $4 AND $5::date IS NULL THEN NULL ELSE received_on END
+      WHERE id = $1 RETURNING ${PAYMENT_COLUMNS}, project_id`,
+    [
+      id,
+      title === undefined ? null : cleanText(title, 120, 'invalid_payment', PAYMENT_TITLE),
+      amountCents === undefined ? null : cleanCents(amountCents, PAYMENT_AMOUNT),
+      billed !== undefined, billed ?? null, received !== undefined, received ?? null,
+    ],
+  );
+  if (rows.length === 0) throw new HttpError(404, 'payment_not_found');
+  const { project_id: projectId, ...payment } = rows[0];
+  await audit(tx, ctx, 'project.payment_updated', await jobName(tx, projectId));
+  return payment;
+}
+
+export async function deletePayment(tx, ctx, id) {
+  const { rows } = await tx.query('DELETE FROM project_payments WHERE id = $1 RETURNING project_id', [id]);
+  if (rows.length === 0) throw new HttpError(404, 'payment_not_found');
+  await audit(tx, ctx, 'project.payment_removed', await jobName(tx, rows[0].project_id));
+}
+
+// --- Costs on a job ------------------------------------------------------------------
+
+export async function listCosts(tx, projectId) {
+  await jobName(tx, projectId);
+  return (await tx.query(`SELECT ${COST_COLUMNS} FROM project_costs WHERE project_id = $1 ORDER BY cost_date NULLS LAST, created_at`, [projectId])).rows;
+}
+
+export async function addCost(tx, ctx, projectId, { description, amountCents, paidBy, costDate }) {
+  const name = await jobName(tx, projectId);
+  const { rows } = await tx.query(
+    `INSERT INTO project_costs (company_id, project_id, description, amount_cents, paid_by, cost_date)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COST_COLUMNS}`,
+    [
+      ctx.companyId, projectId,
+      cleanText(description, 200, 'invalid_cost', 'Say what the cost was for, in 1 to 200 characters.'),
+      cleanCents(amountCents, 'Enter the cost as a number, for example 559.83.'),
+      cleanText(paidBy ?? '', 80, 'invalid_cost', '"Paid by" can be up to 80 characters.', { required: false }),
+      cleanDay(costDate) ?? null,
+    ],
+  );
+  await audit(tx, ctx, 'project.cost_added', name);
+  return rows[0];
+}
+
+export async function deleteCost(tx, ctx, id) {
+  const { rows } = await tx.query('DELETE FROM project_costs WHERE id = $1 RETURNING project_id', [id]);
+  if (rows.length === 0) throw new HttpError(404, 'cost_not_found');
+  await audit(tx, ctx, 'project.cost_removed', await jobName(tx, rows[0].project_id));
 }

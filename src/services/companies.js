@@ -1,7 +1,7 @@
 // src/services/companies.js
 // Company signup and "who is this person, and which companies are they in".
 // Serves POST /api/signup and the request middleware in src/app.js.
-// Reads/writes: users, companies, memberships, status_options, audit_log.
+// Reads/writes: users, companies, memberships, status_options, templates, audit_log.
 //
 // signUpCompany and loadIdentity run with withSystem (no company restriction)
 // because they happen before a company context exists. They take the identity
@@ -11,7 +11,7 @@
 
 import { withSystem } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
-import { DEFAULT_STATUS_OPTIONS } from './defaults.js';
+import { DEFAULT_STATUS_OPTIONS, STARTER_TEMPLATES } from './defaults.js';
 import { recordAudit } from './audit.js';
 import { enabledModules } from '../modules.js';
 
@@ -86,6 +86,12 @@ export async function signUpCompany(db, session, { companyName, ...details }) {
       await tx.query(
         'INSERT INTO status_options (company_id, kind, label, color, sort_order, is_closed) VALUES ($1, $2, $3, $4, $5, $6)',
         [company.id, opt.kind, opt.label, opt.color, order++, opt.isClosed ?? false],
+      );
+    }
+    for (const t of STARTER_TEMPLATES) {
+      await tx.query(
+        'INSERT INTO templates (company_id, kind, name, doc_kind, slot, subject, body, is_starter) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',
+        [company.id, t.kind, t.name, t.docKind, t.slot, t.subject, t.body],
       );
     }
     await recordAudit(tx, { companyId: company.id, actorUserId: user.id, action: 'company.created', target: company.name });

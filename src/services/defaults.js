@@ -1,6 +1,6 @@
 // src/services/defaults.js
-// Starter board labels copied into every new company at signup
-// (src/services/companies.js -> status_options table). They are a starting
+// Starter board labels and templates copied into every new company at signup
+// (src/services/companies.js -> status_options and templates tables). They are a starting
 // point for a tenant-improvement contractor; each company edits its own copy
 // under Settings, and nothing in the code depends on these exact labels.
 
@@ -39,4 +39,14 @@ export const DEFAULT_STATUS_OPTIONS = [
 
   { kind: 'delivery', label: 'Scheduled', color: '#0086c0' },
   { kind: 'delivery', label: 'Delivered', color: '#00c875', isClosed: true },
+];
+
+// Starter templates (templates table, db/migrations/0019_templates.sql, which
+// holds the same wording for companies that existed before). {{Fields}} are
+// filled in when a template is used; see src/services/templates.js for the
+// list. The contract is a plain starting point for the company to rewrite.
+export const STARTER_TEMPLATES = [
+  { kind: 'document', name: 'Contract', docKind: 'contract', slot: null, subject: '', body: "Construction Agreement\n\n{{Company}} (Contractor) and {{Client}} (Client) agree as follows.\n\nProject: {{Job name}}, {{Job address}}\n\nScope of work: {{Description}}\n\nContract price: {{Contract total}}, paid according to the payment schedule provided by Contractor.\n\nChanges to the work or the price must be agreed in a signed change order.\n\nDated {{Today}}" },
+  { kind: 'document', name: 'Change order', docKind: 'change_order', slot: null, subject: '', body: "Change Order\n\n{{Company}} and {{Client}} agree to the following change to the work at {{Job address}}:\n\n{{Description}}\n\nThis change adds {{Amount}} to the contract, for a new total of {{New contract total}}.\n\nDated {{Today}}" },
+  { kind: 'message', name: 'Signature request', docKind: null, slot: 'signature_request', subject: "{{Company}} sent you “{{Document}}” to sign", body: "Hello {{Client}},\n\n{{Company}} sent you “{{Document}}” to review and sign." },
 ];

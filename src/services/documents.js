@@ -113,7 +113,8 @@ export async function getDocumentFile(tx, id) {
 export async function createDocument(tx, ctx, projectId, input) {
   const project = (await tx.query('SELECT name FROM projects WHERE id = $1', [projectId])).rows[0];
   if (!project) throw new HttpError(404, 'project_not_found');
-  if (!['contract', 'change_order'].includes(input.kind)) throw invalid('Choose contract or change order.');
+  // 'other' is any other signed paper (a lien release, say); signing it changes no money.
+  if (!['contract', 'change_order', 'other'].includes(input.kind)) throw invalid('Choose contract, change order or other.');
   const title = text(input.title, 120, 'Enter a title of 1 to 120 characters.', { required: true });
   const body = text(input.body, 8000, 'The description can be up to 8,000 characters.');
   const recipient = text(input.recipientName, 120, 'The client name can be up to 120 characters.');

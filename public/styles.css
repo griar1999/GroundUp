@@ -240,3 +240,17 @@ a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height
 .tasks .task .check { flex: 1 1 auto; min-width: 0; }
 .task-title.done { text-decoration: line-through; color: var(--muted); }
 .due { display: block; }
+
+/* Settings: one phase per row; colour and name on top, actions underneath. */
+.phase-main { display: flex; gap: 10px; }
+.phase-main input[type="color"] { flex: 0 0 48px; width: 48px; padding: 4px; }
+.phase-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.phase-actions .check { font-size: 14px; }
+.list > li.phase { gap: 6px; }
+.form.inline-2 { grid-template-columns: 1fr auto; align-items: end; }
+
+/* On phones the logo alone stands for the brand, leaving the header's one row
+   to the page name and the company. */
+@media (max-width: 479px) {
+  .brand-name { display: none; }
+}

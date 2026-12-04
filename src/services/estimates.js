@@ -95,6 +95,15 @@ export async function getEstimate(tx, projectId) {
   return { estimate: { ...e, templateName: TEMPLATES[e.template]?.name ?? 'Custom', totalCents: lines.reduce((sum, l) => sum + l.bidCents, 0), lines }, templates };
 }
 
+/** Every visible job's estimate in one line, for the Jobs cards: total, budget or firm, bid due date. */
+export async function listEstimates(tx) {
+  return (await tx.query(
+    `SELECT e.project_id AS "projectId", e.kind, to_char(e.due_date, 'YYYY-MM-DD') AS "dueDate",
+            COALESCE((SELECT sum(l.bid_cents) FROM estimate_lines l WHERE l.estimate_id = e.id), 0)::float8 AS "totalCents"
+       FROM estimates e`,
+  )).rows;
+}
+
 /** Starts the job's estimate by copying a form's lines onto it. */
 export async function startEstimate(tx, ctx, projectId, input) {
   const template = TEMPLATES[input?.template];

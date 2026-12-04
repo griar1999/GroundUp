@@ -131,7 +131,7 @@ function header(pageName, me) {
         },
         me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current?.companyId }, m.companyName)),
       ),
-    me && !many && me.current && el('span', { class: 'who' }, me.current.companyName),
+    me && !many && me.current && el('span', { class: 'who', title: me.current.companyName }, me.current.companyName),
     me && el('button', { type: 'button', class: 'quiet', onclick: signOut }, 'Sign out'),
   );
 }

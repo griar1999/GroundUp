@@ -19,7 +19,7 @@
 import { PERMISSIONS, permissionsFor } from '../permissions.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ROLES = new Set(['owner', 'office', 'pm', 'crew']);
+const ROLES = new Set(['owner', 'office', 'pm', 'crew', 'guest']);
 
 /**
  * @param {object} db

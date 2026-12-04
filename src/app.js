@@ -292,7 +292,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
     'members.manage',
     async (c, tx, ctx) => {
       const body = await jsonBody(c);
-      return members.createInvitation(tx, ctx, { email: body.email, role: body.role, jobScope: body.jobScope });
+      return members.createInvitation(tx, ctx, { email: body.email, role: body.role, jobScope: body.jobScope, projectId: body.projectId });
     },
     (c, ctx, created) => mailer.send(invitationEmail({
       to: created.email,

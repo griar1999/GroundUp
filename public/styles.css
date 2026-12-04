@@ -513,3 +513,36 @@ button.wide { width: 100%; }
 .file-icon.dir { background: #fdf3dc; color: #8a5a00; }
 .file-open { flex: 1 1 0; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; text-align: left; color: inherit; font: inherit; }
 .card .filters { margin-bottom: 6px; }
+
+/* The menu. On a phone it is fixed along the bottom, like an app: four places
+   plus More. From 900px it runs down the left side and lists every section,
+   so More and the phone-only pieces are hidden there. */
+.menu { position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; display: flex; background: var(--surface); border-top: 1px solid var(--border); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); }
+.menu-item { flex: 1 1 0; min-width: 0; min-height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; color: var(--muted); font-size: 12px; font-weight: 600; text-decoration: none; border-radius: 10px; }
+.menu-item span { white-space: nowrap; }
+.menu-item[aria-current="page"] { color: var(--text); }
+.menu-item[aria-current="page"] svg { color: var(--action); }
+/* Room for the fixed menu under the last card. */
+body:has(.menu) .main { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+@media (max-width: 899px) { .wide-only { display: none !important; } }
+@media (min-width: 900px) {
+  .phone-only { display: none !important; }
+  .menu { top: 0; right: auto; width: 200px; flex-direction: column; gap: 2px; padding: 68px 10px 10px; border-top: 0; border-right: 1px solid var(--border); }
+  .menu-item { flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: 10px; padding: 0 12px; font-size: 15px; min-height: 44px; }
+  .menu-item[aria-current="page"] { background: #eef1f2; }
+  body:has(.menu) { padding-left: 200px; }
+  body:has(.menu) .main { padding-bottom: 16px; }
+  /* The header spans the full width, over the top of the side menu. */
+  body:has(.menu) .header { margin-left: -200px; position: relative; z-index: 21; }
+}
+
+/* Tabs of a job or client page; they stay in view while the page scrolls. */
+.subtabs { position: sticky; top: 0; z-index: 10; display: flex; background: var(--surface); border-bottom: 1px solid var(--border); padding: 0 8px; }
+.subtabs button { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 0 4px; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--muted); font-weight: 600; font-size: 15px; white-space: nowrap; }
+.subtabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--action); }
+@media (min-width: 900px) { .subtabs { justify-content: center; } .subtabs button { flex: 0 0 150px; } }
+/* A row that is a button (Sign out under More) looks like the link rows beside it. */
+button.as-row { width: 100%; border: 0; background: none; text-align: left; font: inherit; border-radius: 0; }
+.panel { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.panel[hidden] { display: none; }
+.menu-item { overflow: hidden; }

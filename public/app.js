@@ -35,6 +35,8 @@ const INVITE_KEY = 'gu_invite';
 // skips the invite step, so a refresh returns to that step instead of losing
 // it. Tab-only on purpose: the step is never forced on a later visit.
 const SETUP_KEY = 'gu_setup';
+// localStorage: '1' when this device chose "Keep me signed in" on the welcome screen.
+const REMEMBER_KEY = 'gu_remember';
 
 const ROLE_LABELS = { owner: 'Owner', office: 'Office', pm: 'Project manager', crew: 'Crew' };
 
@@ -156,6 +158,28 @@ function header(pageName, me) {
 // --- Welcome (signed out) ----------------------------------------------------
 
 function welcomeScreen(hasInvite) {
+  // The choice is remembered on this device (not on the server) so a crew
+  // member on their own phone ticks it once. It is off until someone ticks it,
+  // because a shared office computer should not stay signed in for a month.
+  let remembered = false;
+  try {
+    remembered = localStorage.getItem(REMEMBER_KEY) === '1';
+  } catch {
+    // Storage can be blocked (private browsing); the box simply starts empty.
+  }
+  const setRemember = (on) => {
+    try {
+      localStorage.setItem(REMEMBER_KEY, on ? '1' : '0');
+    } catch {
+      // Not saved for next time; the links below still follow the box.
+    }
+    for (const link of document.querySelectorAll('.hero .actions a')) {
+      const url = new URL(link.href);
+      if (on) url.searchParams.set('remember', '1');
+      else url.searchParams.delete('remember');
+      link.href = url.pathname + url.search;
+    }
+  };
   show(
     el(
       'main',
@@ -186,10 +210,17 @@ function welcomeScreen(hasInvite) {
           el('a', { class: 'button primary', href: '/auth/login' }, 'Sign in'),
           el('a', { class: 'button', href: '/auth/signup' }, 'Create account'),
         ),
+        el(
+          'label',
+          { class: 'check' },
+          el('input', { type: 'checkbox', id: 'remember', checked: remembered, onchange: (e) => setRemember(e.target.checked) }),
+          'Keep me signed in on this device for 30 days',
+        ),
         el('p', { class: 'meta' }, 'Every account is protected by two-factor sign-in: a passkey, or a password plus an authenticator app.'),
       ),
     ),
   );
+  if (remembered) setRemember(true);
 }
 
 // --- Set up -----------------------------------------------------------------

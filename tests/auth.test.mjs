@@ -209,6 +209,29 @@ test('sessions end when idle too long, past their hard limit, or forged', async 
   assert.equal((await browser('GET', '/api/me')).status, 401);
 });
 
+test('keep me signed in lasts 30 days on that browser only when asked for', async () => {
+  const { browser, db } = await setup();
+  const start = await browser('GET', '/auth/login?remember=1');
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const res = await browser('GET', `/auth/callback?code=code-totp&state=${state}`);
+  assert.equal(res.status, 302);
+  const cookie = res.headers.getSetCookie().find((c) => c.startsWith('__Host-gu_session='));
+  assert.match(cookie, /Max-Age=2592000/i, 'cookie lasts 30 days');
+
+  await db.query("UPDATE sessions SET last_seen_at = now() - interval '20 days'");
+  assert.equal((await browser('GET', '/api/me')).status, 200, 'still signed in after 20 unused days');
+  await db.query("UPDATE sessions SET last_seen_at = now() - interval '2 hours', expires_at = now() - interval '1 second'");
+  assert.equal((await browser('GET', '/api/me')).status, 401, 'two-factor sign-in is required again after 30 days');
+
+  // Only our own exact flag turns it on; anything else is an ordinary session.
+  const plain = await setup();
+  const s2 = await plain.browser('GET', '/auth/login?remember=yes');
+  const state2 = new URL(s2.headers.get('location')).searchParams.get('state');
+  const r2 = await plain.browser('GET', `/auth/callback?code=code-totp&state=${state2}`);
+  assert.match(r2.headers.getSetCookie().find((c) => c.startsWith('__Host-gu_session=')), /Max-Age=604800/i);
+  assert.equal((await plain.db.query('SELECT idle_timeout_seconds AS s FROM sessions')).rows[0].s, 28800);
+});
+
 test('sign-out ends our session and sends the browser to end the WorkOS one', async () => {
   const { signIn, browser, jar } = await setup();
   await signIn('code-totp');

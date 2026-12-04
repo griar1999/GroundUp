@@ -5,6 +5,7 @@
 //
 // Routes (none of them under /api, so the API's sign-in check does not apply):
 //   GET  /auth/login      send the browser to the WorkOS sign-in page
+//                         (?remember=1 keeps this device signed in for 30 days)
 //   GET  /auth/signup     same page, opened on "create account"
 //   GET  /auth/callback   WorkOS sends the browser back here with a one-time code
 //   POST /auth/logout     end our session and the WorkOS session (JSON
@@ -93,7 +94,11 @@ export function createAuth({ db, workos }) {
   const start = (screenHint) => async (c) => {
     const state = randomToken();
     const verifier = randomToken();
-    setCookie(c, LOGIN_COOKIE, `${state}.${verifier}`, cookieOptions(c.req.url, LOGIN_COOKIE_SECONDS));
+    // "Keep me signed in on this device" travels in our own HttpOnly cookie,
+    // not through WorkOS, so nothing on the way back can switch it on. It only
+    // lengthens the session; two-factor is still required to get one.
+    const remember = c.req.query('remember') === '1' ? '1' : '0';
+    setCookie(c, LOGIN_COOKIE, `${state}.${verifier}.${remember}`, cookieOptions(c.req.url, LOGIN_COOKIE_SECONDS));
     c.header('Cache-Control', 'no-store');
     return c.redirect(
       workos.authorizeUrl({
@@ -107,7 +112,7 @@ export function createAuth({ db, workos }) {
   };
 
   async function callback(c) {
-    const [expectedState, verifier] = (getCookie(c, LOGIN_COOKIE) ?? '').split('.');
+    const [expectedState, verifier, remember] = (getCookie(c, LOGIN_COOKIE) ?? '').split('.');
     deleteCookie(c, LOGIN_COOKIE, { path: '/' });
     const code = c.req.query('code');
     if (!code || !verifier || !(await sameSecret(expectedState, c.req.query('state')))) {
@@ -159,6 +164,7 @@ export function createAuth({ db, workos }) {
       name: [user.first_name, user.last_name].filter(Boolean).join(' '),
       authMethod: signIn.authenticationMethod,
       providerSessionId: sid,
+      remember: remember === '1',
     });
     setCookie(c, sessionCookieName(c.req.url), token, cookieOptions(c.req.url, maxAgeSeconds));
     c.header('Cache-Control', 'no-store');

@@ -1019,7 +1019,7 @@ function addForm(key, fields, onSave) {
 }
 
 // --- Files clipped to a line ---------------------------------------------------
-// A paper clip beside each step, payment and cost: grey with no file, green
+// A paper clip beside each step, payment and cost: grey with no file, amber
 // with one. Reads /api/projects/:id/attachments; the server decides who may
 // see or change which files (src/services/attachments.js).
 

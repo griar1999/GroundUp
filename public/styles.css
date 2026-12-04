@@ -404,12 +404,14 @@ input::-webkit-date-and-time-value { text-align: left; }
 /* Job page: the back link sits close under the tabs. */
 a.back { margin: -10px 0 -8px; }
 
-/* Paper clip beside a line's name: grey with no file, green with one. */
+/* Paper clip beside a line's name: grey with no file, GroundUp amber with one
+   (drawn a little heavier so the amber reads clearly on white). */
 .line { flex-wrap: wrap; }
 .line .title { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .line .title b, .line .title input { min-width: 0; }
 .clip { color: #9aa0a6; border-color: transparent; background: transparent; margin: -8px 0; }
-.clip.has { color: #17803d; }
+.clip.has { color: var(--action); }
+.clip.has svg { stroke-width: 2.6; }
 span.clip { display: inline-flex; align-items: center; justify-content: center; width: 28px; }
 .clip svg { width: 18px; height: 18px; }
 .files { flex: 0 0 100%; list-style: none; margin: 0 0 6px; padding: 0 0 0 40px; display: grid; gap: 2px; }

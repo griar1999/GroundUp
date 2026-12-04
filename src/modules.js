@@ -35,7 +35,7 @@ export function enabledModules(planModules, modulesOff) {
 const ROUTES = [
   [/^\/api\/(checks(\/|$)|projects\/[^/]+\/checks$)/, 'checks'],
   [/^\/api\/((documents|templates)(\/|$)|projects\/[^/]+\/documents$)/, 'documents'],
-  [/^\/api\/(project-money$|payments\/|costs\/|settings\/milestones(\/|$)|projects\/[^/]+\/(money|payments|payments\/from-milestones|costs)$)/, 'payments'],
+  [/^\/api\/(project-money$|payments\/|costs\/|receipts\/|settings\/milestones(\/|$)|projects\/[^/]+\/(money|payments|payments\/from-milestones|costs|receipts)$)/, 'payments'],
 ];
 
 /** @returns {string|null} the module key a request path belongs to */

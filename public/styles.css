@@ -505,3 +505,11 @@ button.wide { width: 100%; }
 /* Clients list: the search box and its plus stay on one line. */
 .row.search-row { flex-wrap: nowrap; }
 .row.search-row input { flex: 1 1 0; min-width: 0; }
+
+/* Files cards: a tinted file mark, and the whole row opens the file. */
+.file-icon { flex: 0 0 auto; width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; background: #eef1f2; color: var(--muted); }
+.file-icon.pdf { background: #fdecea; color: #b3261e; }
+.file-icon.img { background: #e7f3ec; color: #1f6b43; }
+.file-icon.dir { background: #fdf3dc; color: #8a5a00; }
+.file-open { flex: 1 1 0; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; text-align: left; color: inherit; font: inherit; }
+.card .filters { margin-bottom: 6px; }

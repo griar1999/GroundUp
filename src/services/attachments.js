@@ -60,7 +60,7 @@ const XLS = 'application/vnd.ms-excel';
 export const INLINE_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
 
 /** The file's real type from its first bytes, or null if it is not one we keep. */
-function sniff(bytes, fileName) {
+export function sniff(bytes, fileName) {
   const starts = (...sig) => sig.every((b, i) => bytes[i] === b);
   if (starts(0x25, 0x50, 0x44, 0x46)) return 'application/pdf';
   if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';

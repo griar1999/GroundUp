@@ -1786,11 +1786,12 @@ async function jobScreen(me, id, message) {
   // Money is not even requested for people who may not see it.
   // The same goes for a module that is switched off: its cards are left out.
   const moneyCall = (path, module) => (canSeeMoney && has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks, templates, receipts, invoices] = await Promise.all([
+  const [job, statuses, crew, files, folderFiles, money, payments, costs, documents, milestones, checks, templates, receipts, invoices] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
     api('GET', `/api/projects/${id}/attachments`),
+    api('GET', `/api/projects/${id}/files`),
     moneyCall('money', 'payments'),
     moneyCall('payments', 'payments'),
     moneyCall('costs', 'payments'),
@@ -1822,12 +1823,159 @@ async function jobScreen(me, id, message) {
       jobSummary(job, statuses, canEdit, reload),
       schedule(job, canEdit, reload, files),
       crewCard(job, crew, canEdit, reload),
+      jobFilesCard(me, job, folderFiles, documents, reload),
       money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
       money && profitCard(money, costs, checks ?? []),
     ),
   );
+}
+
+// --- Folders of files on a job or a client -------------------------------------
+// The Files card of a job (plans, permits, site photos, bids, contracts,
+// other) and the Client files card of a client (W-9, lien notices, other).
+// Reads and writes /api/projects/:id/files, /api/clients/:id/files and
+// /api/files/:id; the server decides who may see, add to or remove from each
+// folder (src/services/files.js), so this only leaves out what would be refused.
+
+const JOB_FOLDERS = { plans: 'Plans', permits: 'Permits', photos: 'Site photos', bids: 'Bids', contracts: 'Contracts', other: 'Other' };
+const CLIENT_FOLDERS = { w9: 'W-9', lien: 'Lien notices', other: 'Other' };
+const FOLDER_FILE_BYTES = 25 * 1024 * 1024;
+// Which folder each Files card is filtered to, by card key ('' or missing = all).
+const filesView = {};
+
+/** Sends one file as its raw bytes; the folder and name ride in the address. */
+async function uploadFile(path, folder, file) {
+  const headers = { accept: 'application/json', 'content-type': 'application/octet-stream' };
+  const companyId = localStorage.getItem(COMPANY_KEY);
+  if (companyId) headers['x-company-id'] = companyId;
+  let res;
+  try {
+    res = await fetch(`${path}?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file });
+  } catch {
+    throw new ApiError(0, 'offline', 'Metivo could not be reached. Check your connection and try again.');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, data?.error, data?.message);
+  return data;
+}
+
+/**
+ * @param o { key, title, path, folders: {key: label}, files, canAdd: [folder keys],
+ *            canRemove(file), hidden: [folder keys kept from crew], extra: [rows from
+ *            elsewhere, e.g. signed documents: { folder, fileName, sub, href }], reload }
+ */
+function filesCard(o) {
+  const canAdd = o.canAdd.length > 0;
+  const isEditing = editing.has(o.key);
+  const all = [...o.files, ...(o.extra ?? [])];
+  const folder = filesView[o.key] ?? '';
+  const shown = folder ? all.filter((f) => f.folder === folder) : all;
+  const problem = el('div', {});
+  const pill = (which, words) => {
+    const n = which ? all.filter((f) => f.folder === which).length : all.length;
+    return el('button', { type: 'button', class: 'filter', 'aria-pressed': String(folder === which), onclick: () => { filesView[o.key] = which; o.reload(); } }, words, n > 0 && el('span', { class: 'count' }, String(n)));
+  };
+
+  const addForm = () => {
+    const picker = el('input', { type: 'file', name: 'files', multiple: true, required: true, accept: CLIP_TYPES, 'aria-label': 'Files' });
+    const f = el(
+      'form',
+      {
+        class: 'form add',
+        'aria-label': 'Add files',
+        onsubmit: (e) => {
+          e.preventDefault();
+          submitting(f, async () => {
+            const into = f.elements.folder.value;
+            // One at a time, so a weak phone signal is not asked to carry several photos at once.
+            for (const chosen of picker.files) {
+              const file = await shrinkPhoto(chosen);
+              if (file.size > FOLDER_FILE_BYTES) throw new Error(`${file.name} is over 25 MB.`);
+              await uploadFile(o.path, into, file);
+            }
+            adding.delete(o.key);
+            filesView[o.key] = into;
+            toast('Saved');
+            await o.reload();
+          });
+        },
+      },
+      el('label', {}, 'Folder', el('select', { name: 'folder' }, o.canAdd.map((k) => el('option', { value: k, selected: k === (o.canAdd.includes(folder) ? folder : o.canAdd.includes('photos') ? 'photos' : o.canAdd[0]) }, o.folders[k])))),
+      picker,
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => { adding.delete(o.key); o.reload(); } }, 'Cancel')),
+    );
+    return f;
+  };
+
+  const row = (file) => {
+    const words = el('div', { class: 'what' }, el('b', { class: 'wrap' }, file.fileName), el('span', {}, file.sub ?? [o.folders[file.folder], day(file.addedOn), o.hidden.includes(file.folder) ? 'Hidden from crew' : file.addedBy].filter(Boolean).join(' · ')));
+    const mark = el('span', { class: `file-icon ${file.mime === 'application/pdf' ? 'pdf' : file.mime?.startsWith('image/') ? 'img' : ''}`.trim() }, icon('file'));
+    if (file.href) return el('li', {}, el('a', { class: 'line', href: file.href }, mark, words));
+    const open = () => openFile(`/api/files/${file.id}/file`, file.fileName).catch((err) => problem.replaceChildren(notice(err.message, 'error')));
+    return el(
+      'li',
+      {},
+      el(
+        'div',
+        { class: 'line' },
+        el('button', { type: 'button', class: 'file-open', 'aria-label': `Open ${file.fileName}`, onclick: open }, mark, words),
+        isEditing && o.canRemove(file) && iconButton('trash', `Remove ${file.fileName}`, {
+          onclick: async () => {
+            if (!confirm(`Remove "${file.fileName}"?`)) return;
+            try {
+              await api('DELETE', `/api/files/${file.id}`);
+              await o.reload();
+            } catch (err) {
+              problem.replaceChildren(notice(err.message, 'error'));
+            }
+          },
+        }),
+      ),
+    );
+  };
+
+  const toggle = (set) => () => {
+    set.has(o.key) ? set.delete(o.key) : set.add(o.key);
+    o.reload();
+  };
+  return el(
+    'section',
+    { class: 'card', 'aria-label': o.title },
+    el(
+      'div',
+      { class: 'head' },
+      el('div', { class: 'row' }, el('h2', {}, o.title), o.chip),
+      canAdd && iconButton('plus', 'Add files', { 'aria-pressed': String(adding.has(o.key)), onclick: toggle(adding) }),
+      o.files.some(o.canRemove) && iconButton('pencil', `Edit ${o.title.toLowerCase()}`, { 'aria-pressed': String(isEditing), onclick: toggle(editing) }),
+    ),
+    problem,
+    el('div', { class: 'filters', role: 'group', 'aria-label': 'Folder' }, pill('', 'All'), Object.entries(o.folders).map(([k, label]) => pill(k, label))),
+    canAdd && adding.has(o.key) && addForm(),
+    shown.length > 0 && el('ul', { class: 'lines', 'aria-label': o.title }, shown.map(row)),
+  );
+}
+
+/** The Files card of a job, cut to the folders this person's role reaches. */
+function jobFilesCard(me, job, files, documents, reload) {
+  const can = (p) => me.current.permissions.includes(p);
+  const money = ['bids', 'contracts'];
+  const seen = Object.keys(JOB_FOLDERS).filter((k) => (money.includes(k) ? can('financials.view') : k === 'other' ? can('projects.edit') : true));
+  return filesCard({
+    key: `${job.id}:files`,
+    title: 'Files',
+    path: `/api/projects/${job.id}/files`,
+    folders: Object.fromEntries(seen.map((k) => [k, JOB_FOLDERS[k]])),
+    files,
+    canAdd: seen.filter((k) => (money.includes(k) ? can('financials.edit') : true)),
+    // Crew add files but never remove them.
+    canRemove: (f) => (money.includes(f.folder) ? can('financials.edit') : can('projects.edit')),
+    hidden: money,
+    // Signed contracts and change orders are already kept by Documents; they are listed here, not copied.
+    extra: (documents ?? []).filter((d) => d.status === 'signed').map((d) => ({ folder: 'contracts', fileName: d.title, sub: 'Contracts · Signed · Hidden from crew', href: `#/jobs/${job.id}/docs/${d.id}` })),
+    reload,
+  });
 }
 
 // --- Contracts and change orders (same audience as the money) -----------------
@@ -3210,7 +3358,7 @@ async function clientScreen(me, id, isEditing) {
       go(`#/clients/${made.id}`);
     }))));
   }
-  const client = await api('GET', `/api/clients/${id}`);
+  const [client, filed] = await Promise.all([api('GET', `/api/clients/${id}`), api('GET', `/api/clients/${id}/files`)]);
   const top = [header(client.name, me), nav('clients')];
   if (isEditing) {
     return show(...top, el('main', { class: 'main narrow' }, el('section', { class: 'card' }, clientForm(me, client, async (data) => {
@@ -3367,7 +3515,25 @@ async function clientScreen(me, id, isEditing) {
         )))),
     );
 
-  show(...top, el('main', { class: 'main' }, el('a', { class: 'back', href: '#/clients' }, '‹ All clients'), details, contacts, money, jobs, client.invoices && invoiceList(), received, documents));
+  // W-9s and lien notices are money paperwork: the card is only for people who see money.
+  const seesMoney = me.current.permissions.includes('financials.view');
+  const editsMoney = me.current.permissions.includes('financials.edit');
+  const clientFiles = seesMoney && filesCard({ key: `${key}:files`, title: 'Client files', chip: hiddenChip(), path: `/api/clients/${id}/files`, folders: CLIENT_FOLDERS, files: filed.files, canAdd: editsMoney ? Object.keys(CLIENT_FOLDERS) : [], canRemove: () => editsMoney, hidden: [], reload });
+  // One row per job that has files, with its count in each folder; opens the job.
+  const byJob = new Map();
+  for (const r of filed.jobs) byJob.set(r.projectId, [...(byJob.get(r.projectId) ?? []), r]);
+  const jobFiles = byJob.size > 0 &&
+    el(
+      'section',
+      { class: 'card', 'aria-label': 'Job files' },
+      el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Job files'))),
+      el('ul', { class: 'lines', 'aria-label': 'Job files' }, [...byJob].map(([projectId, rows]) => {
+        const total = rows.reduce((n, r) => n + r.n, 0);
+        return el('li', {}, el('a', { class: 'line', href: `#/jobs/${projectId}` }, el('span', { class: 'file-icon dir' }, icon('archive')), el('div', { class: 'what' }, el('b', {}, rows[0].name), el('span', {}, [`${total} ${total === 1 ? 'file' : 'files'}`, ...Object.keys(JOB_FOLDERS).flatMap((k) => rows.filter((r) => r.folder === k).map((r) => `${JOB_FOLDERS[k]} ${r.n}`))].join(' · ')))));
+      })),
+    );
+
+  show(...top, el('main', { class: 'main' }, el('a', { class: 'back', href: '#/clients' }, '‹ All clients'), details, contacts, money, jobs, client.invoices && invoiceList(), received, documents, clientFiles, jobFiles));
 }
 
 // --- Team -------------------------------------------------------------------

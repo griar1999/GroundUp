@@ -37,6 +37,7 @@
 //   #/settings            -> Settings: the company's lists (owner, office) and company
 //                            details (owner) (/api/settings/statuses,
 //                            /api/settings/milestones, GET/PATCH /api/company)
+//   pull down at the top  -> loads the current screen's data again
 //   sign out              -> POST /auth/logout
 //
 // Loaded by public/index.html, styled by public/styles.css. Served as static
@@ -534,6 +535,87 @@ async function route() {
 }
 
 window.addEventListener('hashchange', () => route());
+
+// --- Pull down to refresh ------------------------------------------------------
+// Like a phone app: at the top of a screen, pull down (finger) or keep
+// scrolling up (trackpad or wheel) and the screen loads its data again. This
+// matters most when GroundUp is opened from the home screen, where the
+// browser's own refresh is not available.
+
+const PULL_NEEDED = 70; // how far the marker must come down, in pixels
+const puller = el('div', { class: 'puller', 'aria-hidden': 'true' });
+let refreshing = false;
+
+/** Moves the marker down by `distance` pixels; 0 hides it. Set through the
+    style object because the content security policy blocks style attributes. */
+function showPull(distance) {
+  // Built on first use: the icons are defined further down this file.
+  if (!puller.firstChild) puller.append(icon('restore'));
+  if (!puller.isConnected) document.body.append(puller);
+  puller.style.transform = `translate(-50%, ${Math.min(distance, PULL_NEEDED + 20) - 48}px) rotate(${distance * 3}deg)`;
+  puller.classList.toggle('ready', distance >= PULL_NEEDED);
+}
+
+/** Half-typed forms would be wiped by a redraw, so those screens do not refresh. */
+function canRefresh() {
+  if (refreshing || !session?.current) return false;
+  if (/\/(new|edit)$/.test(location.hash) || adding.size > 0) return false;
+  return !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+}
+
+async function pullRefresh() {
+  refreshing = true;
+  puller.classList.add('spin');
+  try {
+    await redraw();
+  } finally {
+    refreshing = false;
+    puller.classList.remove('spin', 'ready');
+    showPull(0);
+  }
+}
+
+// Finger: start at the very top, pull down. The marker follows at half speed.
+let pullFrom = null;
+window.addEventListener('touchstart', (e) => {
+  // Drawing a signature also drags downward; never treat that as a pull.
+  pullFrom = window.scrollY <= 0 && e.touches.length === 1 && canRefresh() && !e.target.closest?.('canvas, svg.pad, .pad') ? e.touches[0].clientY : null;
+}, { passive: true });
+window.addEventListener('touchmove', (e) => {
+  if (pullFrom === null) return;
+  const distance = (e.touches[0].clientY - pullFrom) / 2;
+  if (distance <= 0 || window.scrollY > 0) return showPull(0);
+  showPull(distance);
+}, { passive: true });
+window.addEventListener('touchend', (e) => {
+  if (pullFrom === null) return;
+  const distance = (e.changedTouches[0].clientY - pullFrom) / 2;
+  pullFrom = null;
+  if (distance >= PULL_NEEDED && window.scrollY <= 0) pullRefresh();
+  else showPull(0);
+}, { passive: true });
+
+// Trackpad or wheel: only a scroll that starts at the top counts, so arriving
+// at the top with momentum does not refresh by accident.
+let wheelPull = 0;
+let wheelFromTop = false;
+let wheelTimer = null;
+window.addEventListener('wheel', (e) => {
+  if (wheelTimer === null) wheelFromTop = window.scrollY <= 0 && canRefresh();
+  clearTimeout(wheelTimer);
+  wheelTimer = setTimeout(() => {
+    wheelTimer = null;
+    wheelPull = 0;
+    if (!refreshing) showPull(0);
+  }, 250);
+  if (!wheelFromTop || refreshing || e.deltaY >= 0 || window.scrollY > 0) return;
+  wheelPull += -e.deltaY / 4;
+  showPull(wheelPull);
+  if (wheelPull >= PULL_NEEDED) {
+    wheelFromTop = false;
+    pullRefresh();
+  }
+}, { passive: true });
 
 // --- Jobs -------------------------------------------------------------------
 

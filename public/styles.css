@@ -421,3 +421,12 @@ a.link { display: inline-flex; align-items: center; min-height: 40px; }
 .files .link { justify-content: flex-start; }
 .facts > div { min-width: 0; }
 .facts a.wrap { overflow-wrap: anywhere; }
+
+/* Pull down to refresh. The page itself must not bounce or trigger the
+   browser's own reload, or two refreshes would fight each other. */
+html { overscroll-behavior-y: contain; }
+.puller { position: fixed; top: 0; left: 50%; z-index: 20; width: 40px; height: 40px; border-radius: 50%; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); display: flex; align-items: center; justify-content: center; color: var(--muted); transform: translate(-50%, -48px); pointer-events: none; }
+.puller.ready { color: var(--text); border-color: var(--action); }
+.puller.spin svg { animation: puller-spin 0.7s linear infinite; }
+@keyframes puller-spin { to { transform: rotate(-360deg); } }
+@media (prefers-reduced-motion: reduce) { .puller.spin svg { animation: none; } }

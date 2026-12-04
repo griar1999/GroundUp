@@ -175,3 +175,59 @@ test('deleting a phase label leaves its jobs on the board with no phase', async 
   assert.equal(after.phaseId, null);
   assert.equal(after.name, 'Keeps going');
 });
+
+test('job money is owner-only until granted, exact to the cent, and never crosses companies', async () => {
+  const { db, call, ctxFor } = await setup();
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Maple' })).body;
+  const statuses = (await call('alice', 'GET', '/api/settings/statuses')).body;
+  const paid = statuses.find((s) => s.kind === 'payment' && s.label === '50% Received');
+  const phase = statuses.find((s) => s.kind === 'phase');
+
+  assert.deepEqual((await call('alice', 'GET', `/api/projects/${job.id}/money`)).body, { projectId: job.id, contractAmountCents: null, paymentStatusId: null });
+  const saved = await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 12500050, paymentStatusId: paid.id });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.contractAmountCents, 12500050);
+  assert.equal((await call('alice', 'GET', '/api/project-money')).body.length, 1);
+  // Clearing the amount is allowed and is not the same as zero.
+  assert.equal((await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: null, paymentStatusId: paid.id })).body.contractAmountCents, null);
+  assert.equal((await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 0 })).body.contractAmountCents, 0);
+
+  for (const bad of [{ contractAmountCents: 10.5 }, { contractAmountCents: -1 }, { contractAmountCents: '100' }, { contractAmountCents: 1e12 }, { paymentStatusId: phase.id }, { paymentStatusId: 'nope' }]) {
+    assert.equal((await call('alice', 'PUT', `/api/projects/${job.id}/money`, bad)).status, 400, JSON.stringify(bad));
+  }
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 500000, paymentStatusId: paid.id });
+
+  // Crew see the job but none of its money, through any door.
+  assert.equal((await call('dana', 'GET', `/api/projects/${job.id}`)).status, 200);
+  assert.ok(!JSON.stringify((await call('dana', 'GET', `/api/projects/${job.id}`)).body).includes('500000'));
+  assert.ok(!JSON.stringify((await call('dana', 'GET', '/api/projects')).body).includes('500000'));
+  assert.equal((await call('dana', 'GET', `/api/projects/${job.id}/money`)).status, 403);
+  assert.equal((await call('dana', 'GET', '/api/project-money')).status, 403);
+  assert.equal((await call('dana', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 1 })).status, 403);
+  const danaCtx = await ctxFor('dana');
+  await withTenant(db, danaCtx, async (tx) => {
+    assert.equal((await tx.query('SELECT * FROM project_money')).rows.length, 0);
+    assert.equal((await tx.query('UPDATE project_money SET contract_amount_cents = 1')).affectedRows, 0);
+  });
+
+  // "See financials" lets a person read but not change; "edit" lets them change.
+  const dana = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'dana@example.com');
+  await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: ['financials.view'] });
+  assert.equal((await call('dana', 'GET', `/api/projects/${job.id}/money`)).body.contractAmountCents, 500000);
+  assert.equal((await call('dana', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 1 })).status, 403);
+  await assert.rejects(
+    withTenant(db, await ctxFor('dana'), (tx) => tx.query('INSERT INTO project_money (project_id, company_id) VALUES ($1, $2)', [job.id, danaCtx.companyId])),
+    /row-level security|duplicate key/,
+  );
+
+  // Another company's owner cannot read or write it, or reuse its labels.
+  assert.equal((await call('bob', 'GET', `/api/projects/${job.id}/money`)).status, 404);
+  assert.equal((await call('bob', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 1 })).status, 404);
+  assert.deepEqual((await call('bob', 'GET', '/api/project-money')).body, []);
+  const bobJob = (await call('bob', 'POST', '/api/projects', { name: 'Beta job' })).body;
+  assert.equal((await call('bob', 'PUT', `/api/projects/${bobJob.id}/money`, { paymentStatusId: paid.id })).status, 400);
+
+  const log = (await call('alice', 'GET', '/api/audit')).body.filter((a) => a.action === 'project.money_updated');
+  assert.ok(log.length >= 1);
+  assert.ok(!JSON.stringify(log).includes('500000'), 'amounts are not copied into the audit log');
+});

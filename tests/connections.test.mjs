@@ -94,6 +94,36 @@ test('connecting: only the person who started it, once, and the tokens are seale
   assert.equal((await db.query(`SELECT count(*)::int AS n FROM connections WHERE token_cipher IS NOT NULL`)).rows[0].n, 0);
 });
 
+test('QuickBooks: the picked company is kept with the tokens', async () => {
+  const seen = [];
+  const fakeIntuit = async (url, init) => {
+    seen.push(String(url));
+    if (String(url).includes('tokens/bearer')) return new Response(JSON.stringify({ access_token: 'qb-access', refresh_token: 'qb-refresh' }), { status: 200 });
+    if (String(url).includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Tectura, Inc' } }), { status: 200 });
+    return new Response('{}', { status: 200 });
+  };
+  const db = await freshDb();
+  const connectors = createConnectors({ CONNECTIONS_KEY: KEY, QUICKBOOKS_CLIENT_ID: 'id', QUICKBOOKS_CLIENT_SECRET: 'secret', QUICKBOOKS_ENV: 'sandbox' }, fakeIntuit);
+  const { app, call } = testApp(db, { alice: person('alice') }, { connectors });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const back = async (query) => (await app.request(`/api/connections/callback?${query}`, { headers: { 'x-test-user': 'alice' }, redirect: 'manual' })).headers.get('location');
+  const start = async () => new URL((await call('alice', 'POST', '/api/connections/quickbooks/connect')).body.url);
+  const url = await start();
+  assert.equal(url.origin + url.pathname, 'https://appcenter.intuit.com/connect/oauth2');
+  assert.equal(url.searchParams.get('scope'), 'com.intuit.quickbooks.accounting');
+  // Without a company id, or with one that is not a number, nothing is stored.
+  assert.equal(await back(`state=${url.searchParams.get('state')}&code=good`), '/#/settings/connections/failed');
+  assert.equal(await back(`state=${(await start()).searchParams.get('state')}&code=good&realmId=../x`), '/#/settings/connections/failed');
+  assert.equal(await back(`state=${(await start()).searchParams.get('state')}&code=good&realmId=4620816365`), '/#/settings/connections/quickbooks');
+  assert.ok(seen.includes('https://sandbox-quickbooks.api.intuit.com/v3/company/4620816365/companyinfo/4620816365'));
+  const qb = (await call('alice', 'GET', '/api/connections')).body.find((c) => c.provider === 'quickbooks');
+  assert.deepEqual([qb.connected, qb.accountLabel], [true, 'Tectura, Inc']);
+  const cipher = (await db.query(`SELECT token_cipher FROM connections WHERE provider = 'quickbooks'`)).rows[0].token_cipher;
+  assert.deepEqual(await connectors.open(cipher), { accessToken: 'qb-access', refreshToken: 'qb-refresh', realmId: '4620816365' });
+  assert.equal((await call('alice', 'DELETE', '/api/connections/quickbooks')).status, 204);
+  assert.ok(seen.includes('https://developer.api.intuit.com/v2/oauth2/tokens/revoke'));
+});
+
 test('without the encryption key nothing can be connected', async () => {
   const { call } = await setup({ DROPBOX_CLIENT_ID: 'id', DROPBOX_CLIENT_SECRET: 'secret' });
   assert.equal((await call('alice', 'GET', '/api/connections')).body[0].available, false);

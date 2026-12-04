@@ -722,7 +722,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     const { user } = await loadIdentity(db, c.get('session'));
     if (!user) throw new HttpError(401, 'unauthenticated');
     try {
-      const provider = await connections.finishConnect((fn) => withSystem(db, fn), user.id, { state: c.req.query('state'), code: c.req.query('code') }, connectors, originOf(c));
+      const provider = await connections.finishConnect((fn) => withSystem(db, fn), user.id, { state: c.req.query('state'), code: c.req.query('code'), realmId: c.req.query('realmId') }, connectors, originOf(c));
       return c.redirect(`/#/settings/connections/${provider}`);
     } catch (err) {
       if (!(err instanceof HttpError)) console.error('Connection sign-in failed');

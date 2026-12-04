@@ -44,6 +44,7 @@ import * as clients from './services/clients.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
+import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
@@ -753,6 +754,16 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     return c.body(null, 204);
   });
   app.get('/api/projects/:id/quickbooks', tenant('financials.view', (c, tx) => quickbooks.jobView(tx, idParam(c, 'project_not_found'))));
+  // Reconcile (src/services/reconcile.js): statements against QuickBooks and the
+  // check register. Money throughout: seen with financials.view, changed with financials.edit.
+  app.get('/api/reconcile', tenant('financials.view', (c, tx) => reconcile.overview(tx, c.req.query('month'))));
+  app.post('/api/reconcile/accounts', tenant('financials.edit', async (c, tx, ctx) => reconcile.addAccount(tx, ctx, await jsonBody(c))));
+  app.post('/api/reconcile/statements', tenant('financials.edit', async (c, tx, ctx) => reconcile.addStatement(tx, ctx, await jsonBody(c))));
+  app.get('/api/reconcile/statements/:id', tenant('financials.view', (c, tx) => reconcile.getStatement(tx, idParam(c, 'statement_not_found'))));
+  app.delete('/api/reconcile/statements/:id', tenant('financials.edit', (c, tx, ctx) => reconcile.removeStatement(tx, ctx, idParam(c, 'statement_not_found'))));
+  app.post('/api/reconcile/statements/:id/close', tenant('financials.edit', (c, tx, ctx) => reconcile.setClosed(tx, ctx, idParam(c, 'statement_not_found'), true)));
+  app.post('/api/reconcile/statements/:id/reopen', tenant('financials.edit', (c, tx, ctx) => reconcile.setClosed(tx, ctx, idParam(c, 'statement_not_found'), false)));
+  app.put('/api/reconcile/lines/:id', tenant('financials.edit', async (c, tx, ctx) => reconcile.setLine(tx, ctx, idParam(c, 'line_not_found'), await jsonBody(c))));
   app.delete('/api/connections/:provider', async (c) => {
     const ctx = await tenantContext(c);
     const tellService = await withSystem(db, (sys) => connections.disconnect(sys, ctx, c.req.param('provider'), connectors));

@@ -1,0 +1,112 @@
+// Reconcile (src/services/reconcile.js, 0030): a statement's lines are matched
+// to the check register and to QuickBooks only when exactly one candidate
+// fits; a person's decision is kept; a statement closes only when every line
+// is settled; and it is all money, hidden from people without
+// financials.view and from other companies.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb, testApp, person } from './helpers.mjs';
+import { withSystem } from '../src/db/tenant.js';
+import { autoMatch, namesPayment, checkKey } from '../src/services/reconcile.js';
+
+test('what counts as naming a payment', () => {
+  assert.equal(checkKey('002291'), '2291');
+  assert.ok(namesPayment({ description: 'HOME DEPOT #6612 BAKERSFIELD', checkNumber: '' }, { payee: 'Home Depot', docNumber: '' }));
+  assert.ok(namesPayment({ description: 'CHECK', checkNumber: '2291' }, { payee: 'Sparks Electric', docNumber: '002291' }));
+  assert.ok(namesPayment({ description: 'FERGUSON ENT 3391', checkNumber: '' }, { payee: 'Ferguson Enterprises LLC', docNumber: '' }));
+  assert.ok(!namesPayment({ description: 'SHELL OIL 5744', checkNumber: '' }, { payee: 'Home Depot', docNumber: '' }));
+  // Too short to be evidence.
+  assert.ok(!namesPayment({ description: 'ABC SUPPLY', checkNumber: '' }, { payee: 'ABC', docNumber: '' }));
+});
+
+async function setup() {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'pam@example.com', role: 'pm' })).body;
+  await call('pam', 'POST', '/api/invitations/accept', { token: inv.token });
+  const job = (await call('alice', 'POST', '/api/projects', { name: '2318' })).body;
+  const companyId = (await call('alice', 'GET', '/api/me')).body.current.companyId;
+  // What the QuickBooks sync would have copied in.
+  const book = (id, date, payee, amount, doc = '') => withSystem(db, (sys) => sys.query(
+    `INSERT INTO qb_payments (company_id, qb_id, kind, txn_date, payee, amount_cents, doc_number, category) VALUES ($1, $2, 'purchase', $3, $4, $5, $6, 'Materials')`,
+    [companyId, id, date, payee, amount, doc],
+  ));
+  return { db, call, job, companyId, book };
+}
+
+test('upload, match, decide, close', async () => {
+  const { db, call, job, companyId, book } = await setup();
+  await book('purchase:1', '2026-11-19', 'Home Depot', -128437);
+  await book('purchase:2', '2026-11-25', 'Sparks Electric', -760000, '2291');
+  // Two that fit the same line: no automatic match.
+  await book('purchase:3', '2026-11-22', 'Shell Oil', -8841);
+  await book('purchase:4', '2026-11-23', 'Shell Oil', -8841);
+  // Right amount and payee, but a month away.
+  await book('purchase:5', '2026-10-01', 'Ferguson', -64210);
+  const check = (await call('alice', 'POST', '/api/checks', { checkDate: '2026-11-25', checkNumber: '2291', payee: 'Sparks Electric', amountCents: 760000, projectId: job.id, category: 'Subcontractors' })).body;
+  await call('alice', 'POST', '/api/checks', { checkDate: '2026-11-28', checkNumber: '2294', payee: 'City of Bakersfield', amountCents: 123000 });
+
+  assert.equal((await call('pam', 'GET', '/api/reconcile?month=2026-11')).status, 403);
+  assert.equal((await call('alice', 'GET', '/api/reconcile?month=nope')).status, 400);
+  const account = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Checking 4821', kind: 'bank' })).body;
+  assert.equal((await call('alice', 'POST', '/api/reconcile/accounts', { name: 'checking 4821', kind: 'bank' })).status, 409);
+  const rows = [
+    { date: '2026-11-20', description: 'HOME DEPOT #6612', amountCents: -128437 },
+    { date: '2026-11-29', description: 'CHECK', amountCents: -760000, checkNumber: '002291' },
+    { date: '2026-11-23', description: 'SHELL OIL 5744', amountCents: -8841 },
+    { date: '2026-11-22', description: 'FERGUSON ENT 3391', amountCents: -64210 },
+    { date: '2026-11-30', description: 'DEPOSIT', amountCents: 5500000 },
+  ];
+  const upload = (extra = {}) => call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-11', fileName: 'nov.csv', rows, ...extra });
+  // Balances that the lines do not explain: nothing is stored.
+  assert.equal((await upload({ openingCents: 1000000, closingCents: 1 })).status, 400);
+  const made = await upload({ openingCents: 1000000, closingCents: 1000000 + rows.reduce((sum, r) => sum + r.amountCents, 0) });
+  assert.deepEqual([made.status, made.body.lines, made.body.matched], [200, 5, 2]);
+  assert.equal((await upload()).status, 409);
+
+  const at = `/api/reconcile/statements/${made.body.id}`;
+  let s = (await call('alice', 'GET', at)).body;
+  const by = (word) => s.lines.find((l) => l.description.includes(word));
+  assert.deepEqual([by('HOME').qbPaymentId, by('HOME').matchedBy, by('HOME').qbCategory], ['purchase:1', 'auto', 'Materials']);
+  // The check is in both the register and the books, and the register says which job.
+  assert.deepEqual([by('CHECK').checkId, by('CHECK').qbPaymentId, by('CHECK').projectName, by('CHECK').category], [check.id, 'purchase:2', '2318', 'Subcontractors']);
+  assert.equal(by('SHELL').qbPaymentId, null);
+  assert.deepEqual(by('SHELL').candidates.map((c) => c.id).sort(), ['purchase:3', 'purchase:4']);
+  assert.deepEqual([by('FERGUSON').qbPaymentId, by('FERGUSON').candidates.length], [null, 0]);
+
+  let o = (await call('alice', 'GET', '/api/reconcile?month=2026-11')).body;
+  assert.deepEqual(o.totals, { lines: 5, matched: 2, open: 3, notInBooks: 0, outstandingCount: 1, outstandingCents: 123000 });
+  assert.deepEqual(o.outstanding.map((c) => c.checkNumber), ['2294']);
+  assert.equal((await call('alice', 'POST', `${at}/close`)).status, 409);
+
+  // A person settles the rest. A payment that does not fit, or is used, is refused.
+  assert.equal((await call('pam', 'PUT', `/api/reconcile/lines/${by('SHELL').id}`, { qbPaymentId: 'purchase:3' })).status, 403);
+  assert.equal((await call('alice', 'PUT', `/api/reconcile/lines/${by('SHELL').id}`, { qbPaymentId: 'purchase:5' })).status, 400);
+  assert.equal((await call('alice', 'PUT', `/api/reconcile/lines/${by('SHELL').id}`, { qbPaymentId: 'purchase:1' })).status, 400);
+  assert.equal((await call('alice', 'PUT', `/api/reconcile/lines/${by('SHELL').id}`, { qbPaymentId: 'purchase:3' })).status, 204);
+  assert.equal((await call('alice', 'PUT', `/api/reconcile/lines/${by('FERGUSON').id}`, { projectId: job.id, category: 'Materials' })).status, 204);
+  assert.equal((await call('alice', 'PUT', `/api/reconcile/lines/${by('DEPOSIT').id}`, { note: 'Owner transfer' })).status, 204);
+  // A person's "not this one" survives the next automatic pass.
+  assert.equal((await call('alice', 'PUT', `/api/reconcile/lines/${by('HOME').id}`, { qbPaymentId: null, note: 'Personal, repaid' })).status, 204);
+  assert.equal(await withSystem(db, (sys) => autoMatch(sys, companyId)), 0);
+  s = (await call('alice', 'GET', at)).body;
+  assert.deepEqual([by('HOME').qbPaymentId, by('HOME').matchedBy], [null, 'person']);
+  o = (await call('alice', 'GET', '/api/reconcile?month=2026-11')).body;
+  assert.deepEqual([o.totals.open, o.totals.matched, o.totals.notInBooks], [0, 2, 3]);
+
+  assert.equal((await call('alice', 'POST', `${at}/close`)).status, 204);
+  assert.equal((await call('alice', 'PUT', `/api/reconcile/lines/${by('SHELL').id}`, { note: 'x' })).status, 409);
+  assert.equal((await call('alice', 'DELETE', at)).status, 409);
+  assert.equal((await call('alice', 'POST', `${at}/reopen`)).status, 204);
+
+  // Another company sees none of it.
+  assert.equal((await call('bob', 'GET', at)).status, 404);
+  assert.deepEqual((await call('bob', 'GET', '/api/reconcile?month=2026-11')).body.statements, []);
+  assert.equal((await call('bob', 'PUT', `/api/reconcile/lines/${by('SHELL').id}`, { note: 'x' })).status, 404);
+  assert.equal((await call('bob', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-12', rows })).status, 400);
+  assert.equal((await call('alice', 'DELETE', at)).status, 204);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM recon_lines')).rows[0].n, 0);
+});

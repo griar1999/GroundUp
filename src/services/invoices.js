@@ -156,7 +156,8 @@ export async function raiseForPayment(sys, ctx, paymentId) {
 export async function send(sys, ctx, invoiceId, { emailing }) {
   const found = (await sys.query(
     `SELECT i.id, i.number, i.status, i.payment_id AS "paymentId", p.title, p.amount_cents::float8 AS "amountCents", p.paid_cents::float8 AS "paidCents",
-            pr.name AS "jobName", pr.client_name AS "clientName", COALESCE(NULLIF(pr.client_email, ''), pr.client_pm_email, '') AS "clientEmail",
+            pr.name AS "jobName", pr.client_name AS "clientName", -- The client's billing email when it has one (0024), else the job's contact.
+            COALESCE((SELECT NULLIF(cl.billing_email, '') FROM clients cl WHERE cl.id = pr.client_id), NULLIF(pr.client_email, ''), pr.client_pm_email, '') AS "clientEmail",
             c.name AS "companyName",
             -- Replies go to an owner: the person who ticked the step may not handle money.
             (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
@@ -238,7 +239,8 @@ export async function runReminders({ db, mailer, today = pacificToday() }) {
   const { rows } = await db.transaction((sys) => sys.query(
     `SELECT DISTINCT ON (p.id) p.id, p.company_id AS "companyId", p.title, p.amount_cents::float8 AS "amountCents",
             t.title AS step, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate",
-            pr.name AS "jobName", pr.client_name AS "clientName", COALESCE(NULLIF(pr.client_email, ''), pr.client_pm_email, '') AS "clientEmail",
+            pr.name AS "jobName", pr.client_name AS "clientName", -- The client's billing email when it has one (0024), else the job's contact.
+            COALESCE((SELECT NULLIF(cl.billing_email, '') FROM clients cl WHERE cl.id = pr.client_id), NULLIF(pr.client_email, ''), pr.client_pm_email, '') AS "clientEmail",
             c.name AS "companyName", pl.modules AS "planModules", c.modules_off AS "modulesOff",
             ARRAY(SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
                    WHERE m.company_id = c.id AND m.role = 'owner' AND m.status = 'active') AS owners,

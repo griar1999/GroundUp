@@ -502,3 +502,6 @@ button.wide { width: 100%; }
 .inv-row.total { font-weight: 700; }
 .inv-row span:last-child { white-space: nowrap; }
 .setting-row input.short { width: 110px; flex: 0 0 auto; text-align: right; }
+/* Clients list: the search box and its plus stay on one line. */
+.row.search-row { flex-wrap: nowrap; }
+.row.search-row input { flex: 1 1 0; min-width: 0; }

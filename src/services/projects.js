@@ -18,6 +18,7 @@
 //     another time zone.
 
 import { HttpError, isUniqueViolation } from '../errors.js';
+import { linkJobClient } from './clients.js';
 import { recordAudit } from './audit.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -52,7 +53,7 @@ const LABEL_FIELDS = [
 ];
 
 const PROJECT_COLUMNS = `
-  p.id, p.job_number AS "jobNumber", p.name, p.client_name AS "clientName", p.address,
+  p.id, p.job_number AS "jobNumber", p.name, p.client_name AS "clientName", p.client_id AS "clientId", p.address,
   p.city, p.state, p.zip, p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone", p.client_phone AS "clientPhone", p.client_email AS "clientEmail", p.client_pm_email AS "clientPmEmail", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
   p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
@@ -213,6 +214,8 @@ export async function createProject(tx, ctx, input) {
          FROM status_options WHERE kind = 'step'`,
       [ctx.companyId, rows[0].id],
     );
+    // The client typed on the job becomes (or joins) a client record (0024).
+    await linkJobClient(tx, ctx, rows[0].id);
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'project.created', target: clean.name });
     return getProject(tx, rows[0].id);
   } catch (err) {
@@ -233,6 +236,7 @@ export async function updateProject(tx, ctx, id, input) {
       [id, ...Object.values(clean)],
     );
     if (rows.length === 0) throw new HttpError(404, 'project_not_found');
+    if ('client_name' in clean) await linkJobClient(tx, ctx, id);
     const action = archived === true ? 'project.archived' : archived === false ? 'project.restored' : 'project.updated';
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action, target: rows[0].name, detail: { fields: Object.keys(clean) } });
     return getProject(tx, id);

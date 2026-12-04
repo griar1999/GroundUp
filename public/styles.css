@@ -7,20 +7,20 @@
    and only widens on larger screens. */
 
 :root {
-  /* Brand: midnight indigo with an electric indigo for the one main action
-     on a screen. The action color always carries white text (6:1 on it). */
-  --bg: #f5f6fb;
+  /* Brand: deep navy with a clear blue for the one main action on a screen,
+     the two colors of the logo. The action color always carries white text. */
+  --bg: #f4f6fa;
   --surface: #ffffff;
-  --border: #dfe3ee;
-  --text: #0f1428;
-  --muted: #5a6379;
-  --accent: #0e1233;
+  --border: #dde3ec;
+  --text: #0b1b36;
+  --muted: #566379;
+  --accent: #0a1f44;
   --accent-text: #ffffff;
-  --action: #4f46e5;
+  --action: #1668e3;
   --action-text: #ffffff;
   /* A light wash of the action color, for "next" and "selected" backgrounds. */
-  --wash: #ecebfe;
-  --wash-text: #3730a3;
+  --wash: #e5effd;
+  --wash-text: #0b4aa8;
   --danger: #a4262c;
   --focus: #0b57d0;
 }
@@ -52,7 +52,7 @@ body {
   color: var(--accent-text);
 }
 /* The blue focus ring disappears on charcoal, so the header uses amber. */
-.header :focus-visible { outline-color: #a5b4fc; }
+.header :focus-visible { outline-color: #9cc5ff; }
 .brand { font-weight: 700; }
 .page-name { font-weight: 600; margin: 0; font-size: 16px; }
 .header .spacer { flex: 1 1 0; min-width: 0; }
@@ -467,7 +467,7 @@ a.chip { text-decoration: none; color: var(--text); }
 /* Settings: where the check register is kept. */
 .opt { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .opt > div { display: grid; gap: 2px; min-width: 0; }
-.opt.on { border-color: var(--action); background: #f6f5ff; }
+.opt.on { border-color: var(--action); background: #f3f8ff; }
 .opt:not(.on) { opacity: 0.6; }
 .radio { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #b9c0c4; flex: 0 0 auto; margin-top: 2px; }
 .opt.on .radio { border-color: var(--action); background: radial-gradient(var(--action) 45%, #fff 50%); }
@@ -501,7 +501,7 @@ button.wide { width: 100%; }
    picker under each milestone, and the client's invoice page. */
 .opts { display: grid; gap: 8px; }
 .opt.pick { opacity: 1; width: 100%; justify-content: flex-start; min-height: 44px; align-items: center; text-align: left; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
-.opt.pick.on { background: #f6f5ff; }
+.opt.pick.on { background: #f3f8ff; }
 .opt.pick:disabled { cursor: default; }
 .opt.pick .radio { margin-top: 0; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

@@ -3392,13 +3392,13 @@ const MODULE_NAMES = [
 // --- Settings ---------------------------------------------------------------
 // The company's own lists (owner and office) and company details (owner only).
 
-// The lists shown in Settings, in page order: [kind, heading, word for one, help].
+// The lists shown in Settings, in page order: [kind, heading, word for one].
 const LABEL_LISTS = [
-  ['group', 'Job statuses', 'status', 'The Jobs filter lists these, in this order.'],
-  ['phase', 'Job phases', 'phase', 'Where a job stands. Shown as a colored chip on each job.'],
-  ['type', 'Job types', 'job type', 'The kind of work, for example a remodel or a new build.'],
-  ['signature', 'Signature statuses', 'signature status', 'Where the contract stands.'],
-  ['step', 'Starter schedule', 'step', 'Every new job starts with these steps. You put the dates on each job.'],
+  ['group', 'Job statuses', 'status'],
+  ['phase', 'Job phases', 'phase'],
+  ['type', 'Job types', 'job type'],
+  ['signature', 'Signature statuses', 'signature status'],
+  ['step', 'Starter schedule', 'step'],
 ];
 
 /** One label row. Each control saves by itself when changed: no Save button. */
@@ -3425,45 +3425,44 @@ function labelRow(label, index, list, word, reload, fail) {
     }
     await reload();
   };
+  // One compact line: color, name, then move and remove. "Finished" is only
+  // offered where it does something: on signature statuses it names the status
+  // a job is given when its contract is signed (src/services/documents.js).
   return el(
     'li',
     { class: 'phase' },
+    el('input', { type: 'color', value: label.color, 'aria-label': `Color for ${label.label}`, onchange: (e) => save({ color: e.target.value }) }),
+    el('input', {
+      class: 'phase-name',
+      value: label.label,
+      maxlength: 60,
+      'aria-label': `Name of ${word} ${index + 1}`,
+      onchange: (e) => (e.target.value.trim() ? save({ label: e.target.value }) : reload()),
+    }),
+    label.kind === 'signature' && el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: label.isClosed, onchange: (e) => save({ isClosed: e.target.checked }) }), 'Signed'),
     el(
-      'div',
-      { class: 'phase-main' },
-      el('input', { type: 'color', value: label.color, 'aria-label': `Color for ${label.label}`, onchange: (e) => save({ color: e.target.value }) }),
-      el('input', {
-        value: label.label,
-        maxlength: 60,
-        'aria-label': `Name of ${word} ${index + 1}`,
-        onchange: (e) => (e.target.value.trim() ? save({ label: e.target.value }) : reload()),
-      }),
-    ),
-    el(
-      'div',
+      'span',
       { class: 'phase-actions' },
-      el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: label.isClosed, title: 'Marks finished work', onchange: (e) => save({ isClosed: e.target.checked }) }), 'Finished'),
-      el('span', { class: 'spacer' }),
       iconButton('up', `Move ${label.label} up`, { disabled: index === 0, onclick: () => move(-1) }),
       iconButton('down', `Move ${label.label} down`, { disabled: index === list.length - 1, onclick: () => move(1) }),
       iconButton('trash', `Remove ${label.label}`, {
-          onclick: async () => {
-            // Removing a label cannot be undone, so it is the one place that asks first.
-            if (!confirm(`Remove the ${word} "${label.label}"? Jobs that use it are kept and simply lose this ${word}.`)) return;
-            try {
-              await api('DELETE', `/api/settings/statuses/${label.id}`);
-            } catch (err) {
-              fail(err.message);
-            }
-            await reload();
-          },
+        onclick: async () => {
+          // Removing a label cannot be undone, so it is the one place that asks first.
+          if (!confirm(`Remove the ${word} "${label.label}"? Jobs that use it are kept and simply lose this ${word}.`)) return;
+          try {
+            await api('DELETE', `/api/settings/statuses/${label.id}`);
+          } catch (err) {
+            fail(err.message);
+          }
+          await reload();
+        },
       }),
     ),
   );
 }
 
 /** One list of labels with its own "add" box. */
-function labelListCard(labels, [kind, heading, word, help], reload) {
+function labelListCard(labels, [kind, heading, word], reload) {
   const list = ofKind(labels, kind);
   const problem = el('div', {});
   const fail = (text) => problem.replaceChildren(notice(text, 'error'));
@@ -3486,7 +3485,6 @@ function labelListCard(labels, [kind, heading, word, help], reload) {
     'section',
     { class: 'card', 'aria-label': heading },
     el('h2', {}, heading),
-    el('p', { class: 'meta' }, help),
     problem,
     el('ul', { class: 'list' }, list.map((l, i) => labelRow(l, i, list, word, reload, fail))),
     addForm,

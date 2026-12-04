@@ -249,11 +249,15 @@ a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height
 .due { display: block; }
 
 /* Settings: one phase per row; colour and name on top, actions underneath. */
-.phase-main { display: flex; gap: 10px; }
-.phase-main input[type="color"] { flex: 0 0 48px; width: 48px; padding: 4px; }
-.phase-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.phase-actions .check { font-size: 14px; }
-.list > li.phase { gap: 6px; }
+/* A label in Settings is one compact line: a small color dot, its name, then
+   move and remove. Each control keeps a 40px tap height. */
+.list > li.phase { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding-top: 6px; }
+.list:has(> li.phase) { gap: 6px; }
+.phase input[type="color"] { flex: 0 0 32px; width: 32px; height: 40px; padding: 6px 2px; border: 0; background: transparent; }
+.phase .phase-name { flex: 1 1 70px; min-width: 0; min-height: 40px; padding: 6px 10px; font-size: 15px; }
+.phase .check { font-size: 14px; }
+.phase-actions { display: inline-flex; flex: 0 0 auto; }
+.phase-actions .icon-btn { border-color: transparent; background: transparent; width: 36px; }
 .form.inline-2 { grid-template-columns: 1fr auto; align-items: end; }
 
 /* On phones the logo alone stands for the brand, leaving the header's one row

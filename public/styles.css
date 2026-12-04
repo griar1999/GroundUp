@@ -35,7 +35,9 @@ body {
 /* Shared header: brand, the active page name, then company and account. */
 .header {
   display: flex;
-  flex-wrap: wrap;
+  /* One row even at 320px: the company name gives way (it shortens with an
+     ellipsis) so Sign out never drops onto a line of its own. */
+  flex-wrap: nowrap;
   align-items: center;
   gap: 10px;
   padding: 10px 16px;
@@ -44,8 +46,18 @@ body {
 }
 .brand { font-weight: 700; color: var(--accent); }
 .page-name { font-weight: 600; margin: 0; font-size: 16px; }
-.header .spacer { flex: 1 1 auto; }
-.header .who { color: var(--muted); font-size: 14px; }
+.header .spacer { flex: 1 1 0; min-width: 0; }
+.header > * { flex: 0 0 auto; }
+.header .who {
+  color: var(--muted);
+  font-size: 14px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.header select { flex: 0 1 auto; min-width: 0; width: auto; }
 
 .main { max-width: 720px; margin: 0 auto; padding: 16px; display: grid; gap: 10px; }
 .narrow { max-width: 440px; }

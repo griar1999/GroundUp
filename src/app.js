@@ -43,6 +43,7 @@ import * as invoices from './services/invoices.js';
 import * as clients from './services/clients.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
+import * as quickbooks from './services/quickbooks.js';
 import * as estimates from './services/estimates.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
@@ -729,6 +730,29 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
       return c.redirect('/#/settings/connections/failed');
     }
   });
+  // QuickBooks, read-only (src/services/quickbooks.js). Linking and syncing are
+  // for the people who manage settings; a job's numbers follow the money rule.
+  app.get('/api/quickbooks', tenant('settings.manage', (c, tx) => quickbooks.status(tx)));
+  app.post('/api/quickbooks/sync', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('settings.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return c.json(await quickbooks.syncCompany({ db, connectors }, ctx.companyId, ctx.userId));
+  });
+  app.put('/api/quickbooks/links/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('settings.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const projectId = idParam(c, 'project_not_found');
+    const body = await jsonBody(c);
+    await withTenant(db, ctx, (tx) => quickbooks.setLink(tx, ctx, projectId, body));
+    // What was copied in under the old link is not this job's any more. People
+    // cannot delete copied rows, so the system does, for this company's job only.
+    await withSystem(db, async (sys) => {
+      await sys.query('DELETE FROM qb_invoices WHERE company_id = $1 AND project_id = $2', [ctx.companyId, projectId]);
+      await sys.query('DELETE FROM qb_costs WHERE company_id = $1 AND project_id = $2', [ctx.companyId, projectId]);
+    });
+    return c.body(null, 204);
+  });
+  app.get('/api/projects/:id/quickbooks', tenant('financials.view', (c, tx) => quickbooks.jobView(tx, idParam(c, 'project_not_found'))));
   app.delete('/api/connections/:provider', async (c) => {
     const ctx = await tenantContext(c);
     const tellService = await withSystem(db, (sys) => connections.disconnect(sys, ctx, c.req.param('provider'), connectors));

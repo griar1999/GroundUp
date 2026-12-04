@@ -95,6 +95,24 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         const info = who.ok ? await who.json() : {};
         return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, realmId }, accountLabel: info.CompanyInfo?.CompanyName || 'QuickBooks company' };
       },
+      // A fresh one-hour access token; Intuit may also hand back a new refresh token, which replaces the old.
+      async refresh(tokens) {
+        const res = await fetchFn('https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer', {
+          method: 'POST',
+          headers: { authorization: `Basic ${btoa(`${env.QUICKBOOKS_CLIENT_ID}:${env.QUICKBOOKS_CLIENT_SECRET}`)}`, accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'QuickBooks needs to be connected again.');
+        const fresh = await res.json();
+        return { accessToken: fresh.access_token, refreshToken: fresh.refresh_token || tokens.refreshToken, realmId: tokens.realmId };
+      },
+      // Read-only: one query against the connected books. Returns QuickBooks' QueryResponse.
+      async query(tokens, sql) {
+        const host = env.QUICKBOOKS_ENV === 'sandbox' ? 'sandbox-quickbooks.api.intuit.com' : 'quickbooks.api.intuit.com';
+        const res = await fetchFn(`https://${host}/v3/company/${tokens.realmId}/query?${new URLSearchParams({ query: sql, minorversion: '75' })}`, { headers: { authorization: `Bearer ${tokens.accessToken}`, accept: 'application/json' } });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', res.status === 401 || res.status === 403 ? 'QuickBooks needs to be connected again.' : 'QuickBooks could not be read. Try again.');
+        return (await res.json()).QueryResponse ?? {};
+      },
       revoke: (tokens) =>
         fetchFn('https://developer.api.intuit.com/v2/oauth2/tokens/revoke', {
           method: 'POST',

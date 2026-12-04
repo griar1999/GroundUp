@@ -1,0 +1,266 @@
+// tests/auth.test.mjs
+// Sign-in through the login provider: the redirect, the callback checks
+// (state, confirmed email, two-factor), session cookies, idle and absolute
+// expiry, sign-out, and that sessions are unreachable from company requests.
+// WorkOS is replaced by a fake fetch so no network is used. Run with `npm test`.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb } from './helpers.mjs';
+import { createApp } from '../src/app.js';
+import { createAuth } from '../src/auth/routes.js';
+import { createWorkos } from '../src/auth/workos.js';
+import { checkTwoFactor } from '../src/auth/two-factor.js';
+import { poolDb } from '../src/db/postgres.js';
+import { withTenant } from '../src/db/tenant.js';
+
+const ORIGIN = 'https://app.test';
+const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+const fakeJwt = (claims) => `${b64url({ alg: 'RS256' })}.${b64url(claims)}.sig`;
+
+/**
+ * A stand-in for api.workos.com. `people` maps a one-time code to what WorkOS
+ * would return for that sign-in.
+ */
+function fakeWorkos(people) {
+  const calls = [];
+  const fetch = async (url, init = {}) => {
+    const { pathname } = new URL(url);
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ method: init.method, pathname, body, authorization: init.headers?.authorization });
+    const json = (status, data) => new Response(JSON.stringify(data), { status });
+    if (pathname === '/user_management/authenticate') {
+      const p = people[body.code];
+      if (!p) return json(400, { error: 'invalid_grant', error_description: 'bad code' });
+      return json(200, {
+        user: { id: p.id, email: p.email, email_verified: p.emailVerified ?? true, first_name: p.first ?? 'Pat', last_name: 'Lee' },
+        access_token: fakeJwt({ sub: p.id, sid: `session_${p.id}` }),
+        refresh_token: 'never-stored',
+        authentication_method: p.method,
+        ...(p.impersonator ? { impersonator: { email: 'support@example.com' } } : {}),
+      });
+    }
+    const factors = pathname.match(/^\/user_management\/users\/([^/]+)\/auth_factors$/);
+    if (factors) {
+      const p = Object.values(people).find((x) => x.id === factors[1]);
+      return json(200, { object: 'list', data: (p?.factors ?? []).map((type) => ({ object: 'authentication_factor', type })) });
+    }
+    if (pathname === '/user_management/sessions/revoke') return json(200, {});
+    return json(404, { message: 'not found' });
+  };
+  return { fetch, calls };
+}
+
+const PEOPLE = {
+  'code-totp': { id: 'user_totp', email: 'Owner@Example.com', method: 'Password', factors: ['totp'] },
+  'code-passkey': { id: 'user_passkey', email: 'crew@example.com', method: 'Passkey', factors: [] },
+  'code-nofactor': { id: 'user_nofactor', email: 'nofactor@example.com', method: 'Password', factors: [] },
+  'code-google': { id: 'user_google', email: 'g@example.com', method: 'GoogleOAuth', factors: ['totp'] },
+  'code-unverified': { id: 'user_unverified', email: 'u@example.com', method: 'Password', factors: ['totp'], emailVerified: false },
+  'code-impersonated': { id: 'user_imp', email: 'i@example.com', method: 'Impersonation', factors: ['totp'], impersonator: true },
+};
+
+async function setup() {
+  const db = await freshDb();
+  const provider = fakeWorkos(PEOPLE);
+  const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
+  const auth = createAuth({ db, workos });
+  const app = createApp({ db, resolveSession: auth.resolveSession, auth });
+
+  // A tiny browser: keeps cookies between requests the way a real one would.
+  const jar = new Map();
+  const browser = async (method, path, { body, headers = {} } = {}) => {
+    const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const res = await app.request(`${ORIGIN}${path}`, {
+      method,
+      headers: { ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    for (const line of res.headers.getSetCookie()) {
+      const [pair] = line.split(';');
+      const i = pair.indexOf('=');
+      const [name, value] = [pair.slice(0, i), pair.slice(i + 1)];
+      if (value === '' || /max-age=0/i.test(line)) jar.delete(name);
+      else jar.set(name, value);
+    }
+    return res;
+  };
+  const signIn = async (code) => {
+    const start = await browser('GET', '/auth/login');
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    return browser('GET', `/auth/callback?code=${code}&state=${state}`);
+  };
+  return { db, app, provider, browser, jar, signIn };
+}
+
+test('login redirects to WorkOS with PKCE and never exposes the API key', async () => {
+  const { browser, jar } = await setup();
+  const res = await browser('GET', '/auth/login');
+  assert.equal(res.status, 302);
+  const url = new URL(res.headers.get('location'));
+  assert.equal(url.origin + url.pathname, 'https://api.workos.com/user_management/authorize');
+  assert.equal(url.searchParams.get('client_id'), 'client_123');
+  assert.equal(url.searchParams.get('provider'), 'authkit');
+  assert.equal(url.searchParams.get('redirect_uri'), `${ORIGIN}/auth/callback`);
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.ok(url.searchParams.get('code_challenge').length >= 43);
+  assert.ok(!res.headers.get('location').includes('sk_test_key'));
+  assert.ok(jar.has('gu_login'));
+  const signup = await browser('GET', '/auth/signup');
+  assert.equal(new URL(signup.headers.get('location')).searchParams.get('screen_hint'), 'sign-up');
+});
+
+test('password plus authenticator app signs in and reaches the API', async () => {
+  const { signIn, browser, jar, provider, db } = await setup();
+  const res = await signIn('code-totp');
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), '/');
+  const setCookie = res.headers.getSetCookie().find((c) => c.startsWith('__Host-gu_session='));
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /Secure/i);
+  assert.match(setCookie, /SameSite=Lax/i);
+  assert.ok(!jar.has('gu_login'), 'one-time login cookie is cleared');
+
+  const exchange = provider.calls.find((c) => c.pathname === '/user_management/authenticate');
+  assert.equal(exchange.body.grant_type, 'authorization_code');
+  assert.ok(exchange.body.code_verifier);
+
+  const me = await browser('GET', '/api/me');
+  assert.equal(me.status, 200);
+  const signup = await browser('POST', '/api/signup', { body: { companyName: 'Alpha Builders' } });
+  assert.equal(signup.status, 201);
+  const after = await (await browser('GET', '/api/me')).json();
+  assert.equal(after.user.email, 'owner@example.com');
+  assert.equal(after.current.role, 'owner');
+
+  // Only a hash of the cookie is stored, and no provider token at all.
+  const row = (await db.query('SELECT * FROM sessions')).rows[0];
+  assert.notEqual(row.token_hash, jar.get('__Host-gu_session'));
+  assert.ok(!JSON.stringify(row).includes('never-stored'));
+  assert.equal(row.two_factor, true);
+});
+
+test('a passkey sign-in is accepted without an authenticator app', async () => {
+  const { signIn, browser } = await setup();
+  assert.equal((await signIn('code-passkey')).status, 302);
+  assert.equal((await browser('GET', '/api/me')).status, 200);
+});
+
+test('sign-ins that do not satisfy two-factor get no session', async () => {
+  for (const code of ['code-nofactor', 'code-google', 'code-impersonated', 'code-unverified']) {
+    const { signIn, browser, jar, provider, db } = await setup();
+    const res = await signIn(code);
+    assert.equal(res.status, 403, code);
+    assert.ok(!jar.has('__Host-gu_session'), code);
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM sessions')).rows[0].n, 0, code);
+    assert.equal((await browser('GET', '/api/me')).status, 401, code);
+    // The provider session is ended so the next attempt starts clean.
+    assert.ok(provider.calls.some((c) => c.pathname === '/user_management/sessions/revoke'), code);
+  }
+});
+
+test('two-factor rule refuses anything it does not recognise', () => {
+  assert.deepEqual(checkTwoFactor({ method: 'Passkey', impersonated: false, factors: [] }), { ok: true });
+  assert.deepEqual(checkTwoFactor({ method: 'MagicAuth', impersonated: false, factors: [{ type: 'totp' }] }), { ok: true });
+  assert.equal(checkTwoFactor({ method: 'Password', impersonated: false, factors: [{ type: 'sms' }] }).ok, false);
+  assert.equal(checkTwoFactor({ method: 'Passkey', impersonated: true, factors: [] }).ok, false);
+  for (const method of ['SSO', 'GoogleOAuth', 'MigratedSession', 'SomethingNew', null, undefined]) {
+    assert.equal(checkTwoFactor({ method, impersonated: false, factors: [{ type: 'totp' }] }).ok, false, String(method));
+  }
+});
+
+test('callback rejects a missing or mismatched state and a bad code', async () => {
+  const { browser, db } = await setup();
+  // No sign-in was started in this browser.
+  assert.equal((await browser('GET', '/auth/callback?code=code-totp&state=anything')).status, 400);
+  await browser('GET', '/auth/login');
+  assert.equal((await browser('GET', '/auth/callback?code=code-totp&state=wrong')).status, 400);
+  const start = await browser('GET', '/auth/login');
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  assert.equal((await browser('GET', `/auth/callback?code=bogus&state=${state}`)).status, 400);
+  // The state cookie is single-use: replaying the same callback fails.
+  assert.equal((await browser('GET', `/auth/callback?code=code-totp&state=${state}`)).status, 400);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM sessions')).rows[0].n, 0);
+});
+
+test('sessions end when idle too long, past their hard limit, or forged', async () => {
+  const { signIn, browser, jar, db } = await setup();
+  await signIn('code-totp');
+  assert.equal((await browser('GET', '/api/me')).status, 200);
+
+  await db.query("UPDATE sessions SET last_seen_at = now() - interval '9 hours'");
+  assert.equal((await browser('GET', '/api/me')).status, 401, 'idle for longer than 8 hours');
+
+  await db.query("UPDATE sessions SET last_seen_at = now() - interval '2 hours'");
+  assert.equal((await browser('GET', '/api/me')).status, 200);
+  const seen = (await db.query("SELECT last_seen_at > now() - interval '1 minute' AS fresh FROM sessions")).rows[0];
+  assert.equal(seen.fresh, true, 'activity resets the idle clock');
+
+  await db.query("UPDATE sessions SET expires_at = now() - interval '1 second'");
+  assert.equal((await browser('GET', '/api/me')).status, 401, 'past the 7-day limit');
+
+  jar.set('__Host-gu_session', 'A'.repeat(43));
+  assert.equal((await browser('GET', '/api/me')).status, 401);
+  // The plain-http cookie name is ignored on https, so it cannot be planted by a subdomain.
+  jar.clear();
+  jar.set('gu_session', 'A'.repeat(43));
+  assert.equal((await browser('GET', '/api/me')).status, 401);
+});
+
+test('sign-out ends our session and sends the browser to end the WorkOS one', async () => {
+  const { signIn, browser, jar } = await setup();
+  await signIn('code-totp');
+  const stolen = jar.get('__Host-gu_session');
+
+  const blocked = await browser('POST', '/auth/logout', { headers: { origin: 'https://evil.test' } });
+  assert.equal(blocked.status, 403);
+  assert.equal((await browser('GET', '/api/me')).status, 200, 'cross-site sign-out is ignored');
+
+  const res = await browser('POST', '/auth/logout', { headers: { origin: ORIGIN } });
+  assert.equal(res.status, 303);
+  const url = new URL(res.headers.get('location'));
+  assert.equal(url.pathname, '/user_management/sessions/logout');
+  assert.equal(url.searchParams.get('session_id'), 'session_user_totp');
+  assert.equal(url.searchParams.get('return_to'), `${ORIGIN}/`);
+  assert.ok(!jar.has('__Host-gu_session'));
+
+  // A copy of the cookie taken before sign-out no longer works.
+  jar.set('__Host-gu_session', stolen);
+  assert.equal((await browser('GET', '/api/me')).status, 401);
+});
+
+test('company requests cannot read or write sessions', async () => {
+  const { signIn, browser, db } = await setup();
+  await signIn('code-totp');
+  await browser('POST', '/api/signup', { body: { companyName: 'Alpha Builders' } });
+  const me = await (await browser('GET', '/api/me')).json();
+  const ctx = { companyId: me.current.companyId, userId: me.user.id, role: 'owner', permissions: me.current.permissions };
+  await assert.rejects(withTenant(db, ctx, (tx) => tx.query('SELECT * FROM sessions')), /permission denied/);
+  await assert.rejects(withTenant(db, ctx, (tx) => tx.query('UPDATE sessions SET revoked_at = NULL')), /permission denied/);
+});
+
+test('poolDb commits, rolls back and always releases the connection', async () => {
+  const log = [];
+  const makePool = ({ failRollback = false } = {}) => ({
+    query: async (sql) => (log.push(`pool:${sql}`), { rows: [] }),
+    connect: async () => ({
+      query: async (sql) => {
+        log.push(sql);
+        if (sql === 'ROLLBACK' && failRollback) throw new Error('connection lost');
+        return { rows: [] };
+      },
+      release: (destroy) => log.push(`release:${destroy === true ? 'destroy' : 'reuse'}`),
+    }),
+  });
+
+  await poolDb(makePool()).transaction((tx) => tx.query('SELECT 1'));
+  assert.deepEqual(log.splice(0), ['BEGIN', 'SELECT 1', 'COMMIT', 'release:reuse']);
+
+  await assert.rejects(poolDb(makePool()).transaction(async () => { throw new Error('boom'); }), /boom/);
+  assert.deepEqual(log.splice(0), ['BEGIN', 'ROLLBACK', 'release:reuse']);
+
+  // If the rollback itself fails, the connection may still hold a company's
+  // role and settings, so it must be destroyed, not reused.
+  await assert.rejects(poolDb(makePool({ failRollback: true })).transaction(async () => { throw new Error('boom'); }), /boom/);
+  assert.deepEqual(log.splice(0), ['BEGIN', 'ROLLBACK', 'release:destroy']);
+});

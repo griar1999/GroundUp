@@ -3,7 +3,10 @@
 //   db              database handle (see src/db/tenant.js for its shape)
 //   resolveSession  async (Request) => { subject, email, name, mfa } | null
 //                   Verifies the login provider's session. Tests pass a fake;
-//                   production wires the real provider in the worker entry.
+//                   production uses createAuth() from src/auth/routes.js.
+//   auth            optional; createAuth() result. When given, its sign-in
+//                   routes (/auth/login, /auth/callback, /auth/logout) are
+//                   mounted next to the API.
 //
 // Request flow for company routes:
 //   1. resolveSession    -> 401 if not signed in
@@ -48,7 +51,7 @@ async function jsonBody(c) {
   throw new HttpError(400, 'invalid_json', 'Request body must be a JSON object.');
 }
 
-export function createApp({ db, resolveSession }) {
+export function createApp({ db, resolveSession, auth }) {
   const app = new Hono();
 
   app.onError((err, c) => {
@@ -56,6 +59,10 @@ export function createApp({ db, resolveSession }) {
     console.error(err);
     return c.json({ error: 'internal_error', message: 'Something went wrong.' }, 500);
   });
+
+  // Sign-in routes live outside /api because they must work before a session
+  // exists. They enforce the two-factor rule themselves before creating one.
+  auth?.mount(app);
 
   app.use('/api/*', async (c, next) => {
     // Cross-site request forgery guard. Browsers send Origin on cross-site

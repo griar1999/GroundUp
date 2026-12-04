@@ -6,3 +6,4 @@ dist/
 *.dump
 *.sql.gz
 uploads/
+.wrangler/

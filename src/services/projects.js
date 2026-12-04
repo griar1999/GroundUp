@@ -2,7 +2,7 @@
 // Jobs and their checklist items: the job board. Serves /api/projects and
 // /api/tasks in src/app.js, shown by the Jobs screens in public/app.js.
 // Reads/writes: projects, project_tasks, status_options (labels and starter
-// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010, 0012, 0013.
+// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010, 0012, 0013, 0015.
 //
 // Business rules:
 //   * Everyone in the company can see jobs (crew need them on site). Changing
@@ -36,6 +36,9 @@ const TEXT_FIELDS = [
   ['zip', 'zip', 12],
   ['clientPm', 'client_pm', 120],
   ['clientPmPhone', 'client_pm_phone', 40],
+  ['clientPhone', 'client_phone', 40],
+  ['clientEmail', 'client_email', 200],
+  ['clientPmEmail', 'client_pm_email', 200],
   ['notes', 'notes', 4000],
 ];
 
@@ -50,7 +53,7 @@ const LABEL_FIELDS = [
 
 const PROJECT_COLUMNS = `
   p.id, p.job_number AS "jobNumber", p.name, p.client_name AS "clientName", p.address,
-  p.city, p.state, p.zip, p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
+  p.city, p.state, p.zip, p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone", p.client_phone AS "clientPhone", p.client_email AS "clientEmail", p.client_pm_email AS "clientPmEmail", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
   p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
   p.notes, p.archived_at IS NOT NULL AS archived`;
@@ -103,6 +106,8 @@ async function cleanProject(tx, input) {
     const value = (raw ?? '').trim();
     if (value.length > max) throw invalid('One of the job details is too long. Shorten it and try again.');
     if (key === 'name' && value.length < 1) throw invalid('Enter a job name.');
+    // Emails are optional; a filled one must at least look like an address so a typo is caught here.
+    if (key.endsWith('Email') && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw invalid('Enter a valid email address, like name@example.com.');
     out[column] = value;
   }
   const start = cleanDay(input.startDate, 'Start date');

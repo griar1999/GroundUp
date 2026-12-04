@@ -36,6 +36,11 @@ test('a job can be created, edited, given checklist items and archived', async (
   });
   assert.equal(made.status, 200);
   assert.equal(made.body.name, 'Maple St. Remodel');
+  // Contact details for the client and their project manager.
+  const contact = await call('alice', 'PATCH', `/api/projects/${made.body.id}`, { clientPhone: '(661) 555-0100', clientEmail: 'g@example.com', clientPmEmail: 'pm@example.com' });
+  assert.deepEqual([contact.body.clientPhone, contact.body.clientEmail, contact.body.clientPmEmail], ['(661) 555-0100', 'g@example.com', 'pm@example.com']);
+  assert.equal((await call('alice', 'PATCH', `/api/projects/${made.body.id}`, { clientEmail: 'not an email' })).status, 400);
+  assert.equal((await call('alice', 'PATCH', `/api/projects/${made.body.id}`, { clientEmail: '' })).body.clientEmail, '');
   // Spaces inside a name are kept; only the ends are trimmed.
   assert.deepEqual([made.body.clientName, made.body.state, made.body.zip], ['G Riar', 'CA', '93311']);
   // Dates come back exactly as entered, with no time-zone shift.

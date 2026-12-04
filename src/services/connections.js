@@ -71,6 +71,37 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       // Best effort: the stored tokens are deleted whether or not this answers.
       revoke: (tokens) => fetchFn('https://api.dropboxapi.com/2/auth/token/revoke', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}` } }),
     },
+    // QuickBooks Online (Intuit). Sign-in comes back with the code and a
+    // realmId, which names the set of books that was picked; every later
+    // request needs it, so it is stored with the tokens. QUICKBOOKS_ENV
+    // "sandbox" points at Intuit's practice companies (development keys work
+    // only there); anything else means the real books.
+    quickbooks: env.QUICKBOOKS_CLIENT_ID && env.QUICKBOOKS_CLIENT_SECRET && {
+      authorize: (state, redirect) =>
+        `https://appcenter.intuit.com/connect/oauth2?${new URLSearchParams({ client_id: env.QUICKBOOKS_CLIENT_ID, response_type: 'code', scope: 'com.intuit.quickbooks.accounting', redirect_uri: redirect, state })}`,
+      async exchange(code, redirect, query = {}) {
+        const realmId = String(query.realmId ?? '');
+        // Digits only: it becomes part of a request address below.
+        if (!/^\d{1,30}$/.test(realmId)) throw new HttpError(502, 'connection_failed', 'QuickBooks did not say which company was picked. Try again.');
+        const res = await fetchFn('https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer', {
+          method: 'POST',
+          headers: { authorization: `Basic ${btoa(`${env.QUICKBOOKS_CLIENT_ID}:${env.QUICKBOOKS_CLIENT_SECRET}`)}`, accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ code, grant_type: 'authorization_code', redirect_uri: redirect }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'QuickBooks did not accept the sign-in. Try again.');
+        const tokens = await res.json();
+        const host = env.QUICKBOOKS_ENV === 'sandbox' ? 'sandbox-quickbooks.api.intuit.com' : 'quickbooks.api.intuit.com';
+        const who = await fetchFn(`https://${host}/v3/company/${realmId}/companyinfo/${realmId}`, { headers: { authorization: `Bearer ${tokens.access_token}`, accept: 'application/json' } });
+        const info = who.ok ? await who.json() : {};
+        return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, realmId }, accountLabel: info.CompanyInfo?.CompanyName || 'QuickBooks company' };
+      },
+      revoke: (tokens) =>
+        fetchFn('https://developer.api.intuit.com/v2/oauth2/tokens/revoke', {
+          method: 'POST',
+          headers: { authorization: `Basic ${btoa(`${env.QUICKBOOKS_CLIENT_ID}:${env.QUICKBOOKS_CLIENT_SECRET}`)}`, accept: 'application/json', 'content-type': 'application/json' },
+          body: JSON.stringify({ token: tokens.refreshToken }),
+        }),
+    },
   };
   const key = env.CONNECTIONS_KEY ? crypto.subtle.importKey('raw', unb64(env.CONNECTIONS_KEY), 'AES-GCM', false, ['encrypt', 'decrypt']) : null;
   return {
@@ -155,7 +186,7 @@ export async function startConnect(sys, ctx, provider, connectors, origin) {
  * person started within the last ten minutes; it works once.
  * @returns the provider, to show its screen again
  */
-export async function finishConnect(withSys, userId, { state, code }, connectors, origin) {
+export async function finishConnect(withSys, userId, { state, code, ...query }, connectors, origin) {
   // The state is used up in its own transaction, so a refused attempt cannot be retried with it.
   const stateHash = await sha256(String(state ?? ''));
   const found = (await withSys((sys) => sys.query('DELETE FROM connection_states WHERE state_hash = $1 AND expires_at > now() RETURNING company_id, user_id, provider', [stateHash]))).rows[0];
@@ -169,7 +200,7 @@ export async function finishConnect(withSys, userId, { state, code }, connectors
   if (!allowed) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
   const app = connectors.app(found.provider);
   if (!app) throw new HttpError(409, 'connection_unavailable', `${p.label} cannot be connected yet.`);
-  const { tokens, accountLabel } = await app.exchange(String(code), `${origin}/api/connections/callback`);
+  const { tokens, accountLabel } = await app.exchange(String(code), `${origin}/api/connections/callback`, query);
   const person = p.personal ? userId : null;
   const cipher = await connectors.seal(tokens);
   const label = String(accountLabel).slice(0, 200);

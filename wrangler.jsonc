@@ -3,5 +3,6 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  "vars": { "WORKOS_CLIENT_ID": "client_01M8Z3N4J2DEPGYFK3KFH29CPG" }
 }

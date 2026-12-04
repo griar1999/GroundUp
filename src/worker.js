@@ -7,7 +7,7 @@
 // Configuration, set on the Worker (never committed):
 //   DATABASE_URL       secret  Neon connection string for the table-owning role
 //   WORKOS_API_KEY     secret  WorkOS API key
-//   WORKOS_CLIENT_ID   var     WorkOS client id (not secret)
+//   WORKOS_CLIENT_ID   var     WorkOS client id (not secret; set in wrangler.jsonc)
 //
 // A database pool is opened per request and closed after the response,
 // because a Worker cannot keep a connection alive between requests.

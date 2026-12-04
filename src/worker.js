@@ -35,6 +35,7 @@ import { poolDb } from './db/postgres.js';
 import { createConnectors } from './services/connections.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
+import { syncAll } from './services/quickbooks.js';
 import { r2Storage } from './services/storage.js';
 
 export default {
@@ -58,6 +59,8 @@ export default {
       const reminded = await runReminders({ db, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) });
       // A count only: never names, amounts or addresses in the logs.
       console.log(`Milestone reminders sent: ${reminded}`);
+      // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.
+      console.log(`QuickBooks companies synced: ${await syncAll({ db, connectors: createConnectors(env) })}`);
     } finally {
       ctx.waitUntil(db.end());
     }

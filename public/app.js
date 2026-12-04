@@ -822,6 +822,7 @@ const ICONS = {
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
   up: 'M12 19V5M6 11l6-6 6 6',
   down: 'M12 5v14M6 13l6 6 6-6',
+  refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
   restore: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
   check: 'M5 12.5l4.5 4.5L19 7.5',
@@ -1581,9 +1582,49 @@ const checkTitle = (c) => (c.checkNumber ? `#${c.checkNumber} · ${c.payee}` : c
 
 /** What the job has made so far: the contract (signed change orders are
     already added into it) less everything spent, costs and checks alike. */
-function profitCard(money, costs, checks) {
+/**
+ * A job's numbers as QuickBooks holds them (read-only, GET /api/projects/:id/quickbooks):
+ * its invoices with what is still owed, and cost lines by the account they were booked to.
+ */
+function quickbooksCards(books) {
+  const mark = () => el('span', { class: 'service-mark quickbooks small', 'aria-hidden': 'true' }, 'Q');
+  const state = (inv) => (inv.balanceCents <= 0 ? ['Paid', 'chip ok'] : inv.dueDate && inv.dueDate < today() ? ['Overdue', 'chip off'] : inv.balanceCents < inv.totalCents ? ['Part paid', 'chip'] : ['Open', 'chip tint']);
+  const billed = books.invoices.reduce((sum, i) => sum + i.totalCents, 0);
+  const owed = books.invoices.reduce((sum, i) => sum + i.balanceCents, 0);
+  return [
+    el(
+      'section',
+      { class: 'card', 'aria-label': 'QuickBooks invoices' },
+      el('div', { class: 'row' }, mark(), el('h2', {}, 'Invoices'), el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(billed))),
+      books.invoices.length > 0 && el('span', { class: 'pay' }, el('span', {}, `Paid ${dollars(billed - owed)}`), bar(billed - owed, billed)),
+      books.invoices.length === 0
+        ? el('span', { class: 'meta' }, 'None')
+        : el('ul', { class: 'lines' }, books.invoices.map((inv) => {
+          const [label, cls] = state(inv);
+          return el(
+            'li',
+            { class: 'line' },
+            el('span', { class: 'what' }, el('b', {}, [inv.docNumber && `#${inv.docNumber}`, inv.memo].filter(Boolean).join(' · ') || 'Invoice'), el('span', {}, [inv.txnDate && day(inv.txnDate), inv.balanceCents > 0 && inv.dueDate && `due ${day(inv.dueDate)}`].filter(Boolean).join(' · '))),
+            el('span', { class: cls }, label),
+            el('span', { class: 'when amount' }, dollars(inv.totalCents)),
+          );
+        })),
+    ),
+    books.costs.length > 0 && el(
+      'section',
+      { class: 'card', 'aria-label': 'QuickBooks costs' },
+      el('div', { class: 'row' }, mark(), el('h2', {}, 'Costs'), el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(books.costs.reduce((sum, c) => sum + c.amountCents, 0)))),
+      el('ul', { class: 'lines' }, books.costs.map((c) => el('li', { class: 'line' }, el('span', { class: 'what' }, el('b', {}, c.category), el('span', {}, `${c.lines} ${c.lines === 1 ? 'line' : 'lines'}`)), el('span', { class: 'when amount' }, dollars(c.amountCents))))),
+    ),
+  ];
+}
+
+/** booksSpent: cost lines QuickBooks holds for the job, counted with the costs entered here. */
+function profitCard(money, costs, checks, booksSpent = 0) {
   const contract = money.contractAmountCents;
-  const spent = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0);
+  const spent = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0) + booksSpent;
+
+
   if (contract === null) return null;
   const left = contract - spent;
   const line = (label, value, cls = '') => el('div', { class: `sum ${cls}`.trim() }, el('span', {}, label), el('b', {}, value));
@@ -1634,13 +1675,14 @@ const PAID_BY = { check: 'Check', ach: 'ACH', card: 'Card', cash: 'Cash', other:
 const receiving = new Map();
 
 // invoices: the job's invoices, or null when the Invoicing module is off.
-function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices) {
+function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices, booksReceived = 0) {
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
   const isEditing = canEdit && (editing.has(key) || contract === null);
   // Part payments count, so this adds what has come in, not just finished lines.
-  const received = payments.reduce((sum, p) => sum + p.paidCents, 0);
+  // booksReceived: what QuickBooks shows as paid on this job's invoices, so the total agrees with the Jobs card.
+  const received = payments.reduce((sum, p) => sum + p.paidCents, 0) + booksReceived;
   const owed = payments.reduce((sum, p) => sum + (p.amountCents - p.paidCents), 0);
   const problem = el('div', {});
   const act = async (work) => {
@@ -1946,7 +1988,7 @@ async function jobScreen(me, id, message) {
   // Money is not even requested for people who may not see it.
   // The same goes for a module that is switched off: its cards are left out.
   const moneyCall = (path, module) => (canSeeMoney && has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, files, folderFiles, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate] = await Promise.all([
+  const [job, statuses, crew, files, folderFiles, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
@@ -1964,6 +2006,8 @@ async function jobScreen(me, id, message) {
     moneyCall('invoices', 'invoicing'),
     // The estimate is money too, but belongs to no module: it is the start of every job.
     canSeeMoney ? api('GET', `/api/projects/${id}/estimate`) : null,
+    // What QuickBooks holds for this job (null until the job is linked there). The page still opens if this fails.
+    canSeeMoney ? api('GET', `/api/projects/${id}/quickbooks`).catch(() => null) : null,
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1984,10 +2028,11 @@ async function jobScreen(me, id, message) {
     estimate && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
     ['schedule', 'Schedule', [schedule(job, canEdit, reload, files)]],
     (money || documents) && ['money', 'Money', [
-      money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices),
+      money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
-      money && profitCard(money, costs, checks ?? []),
+      ...(books ? quickbooksCards(books) : []),
+      money && profitCard(money, costs, checks ?? [], books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0),
     ]],
     ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, reload)]],
   ].filter(Boolean));
@@ -3906,6 +3951,61 @@ function connectionsPanel(linked, base = '#/settings/connections') {
 }
 
 /** One connection: what it is used for, Connect, and Disconnect once connected. */
+/**
+ * The QuickBooks part of its connection screen (GET /api/quickbooks): when it
+ * last synced, sync now, and which QuickBooks customer or project each job is.
+ * Metivo matches jobs by project number; a person can change any of them.
+ */
+async function quickbooksLinks(redraw) {
+  const data = await api('GET', '/api/quickbooks');
+  const problem = el('div', {}, data.syncError && notice(data.syncError, 'error'));
+  const sync = async (button) => {
+    button.disabled = true;
+    try {
+      const done = await api('POST', '/api/quickbooks/sync');
+      toast(`${done.invoices} invoices · ${done.costs} cost lines`);
+      await redraw();
+    } catch (err) {
+      button.disabled = false;
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  };
+  const syncButton = iconButton('refresh', 'Sync now', { onclick: () => sync(syncButton) });
+  const when = data.syncedAt ? `Synced ${new Date(data.syncedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Not synced yet';
+  const linkedCount = data.jobs.filter((j) => j.customerId).length;
+  return [
+    el('section', { class: 'card', 'aria-label': 'Sync' }, el('div', { class: 'row' }, el('span', { class: 'meta' }, when), el('span', { class: 'spacer' }), syncButton), problem),
+    data.customers.length > 0 && el(
+      'section',
+      { class: 'card', 'aria-label': 'Jobs linked' },
+      el('div', { class: 'row' }, el('h2', {}, 'Jobs linked'), el('span', { class: 'spacer' }), el('span', { class: 'chip' }, `${linkedCount} of ${data.jobs.length}`)),
+      el('ul', { class: 'lines' }, data.jobs.map((job) => {
+        const pick = el(
+          'select',
+          {
+            class: job.customerId ? 'qb-pick' : 'qb-pick unset',
+            'aria-label': `QuickBooks project for ${job.name}`,
+            onchange: async () => {
+              try {
+                await api('PUT', `/api/quickbooks/links/${job.id}`, { customerId: pick.value || null });
+                // The new link's numbers come in with a sync, so one follows straight away.
+                await api('POST', '/api/quickbooks/sync');
+                toast('Linked');
+                await redraw();
+              } catch (err) {
+                problem.replaceChildren(notice(err.message, 'error'));
+              }
+            },
+          },
+          el('option', { value: '' }, 'Not linked'),
+          data.customers.map((c) => el('option', { value: c.id, selected: c.id === job.customerId }, c.name)),
+        );
+        return el('li', { class: 'line qb-link' }, el('span', { class: 'what' }, el('b', {}, job.name)), pick);
+      })),
+    ),
+  ];
+}
+
 async function connectionScreen(me, provider) {
   const linked = await api('GET', '/api/connections');
   const manages = me.current.permissions.includes('settings.manage');
@@ -3976,6 +4076,7 @@ async function connectionScreen(me, provider) {
         problem,
         form,
       ),
+      ...(provider === 'quickbooks' && c.connected && manages ? await quickbooksLinks(() => connectionScreen(me, provider)) : []),
     ),
   );
 }

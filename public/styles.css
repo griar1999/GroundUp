@@ -605,3 +605,10 @@ button.danger { color: var(--danger); }
 .est-line .icon-btn { grid-column: 2; justify-self: end; }
 .est-cat summary .amount, .card > .row > .amount { white-space: nowrap; flex: 0 0 auto; }
 .est-cat .est-name { overflow-wrap: break-word; }
+
+/* QuickBooks: the small mark on a job's cards, and the job-to-project pickers on its connection screen. */
+.service-mark.small { width: 24px; height: 24px; border-radius: 6px; font-size: 13px; }
+.qb-link { flex-wrap: nowrap; }
+.qb-link .what { flex: 0 1 40%; overflow-wrap: anywhere; }
+select.qb-pick { flex: 1 1 0; min-width: 0; width: auto; min-height: 40px; text-overflow: ellipsis; }
+select.qb-pick.unset { color: var(--danger); border-color: var(--danger); }

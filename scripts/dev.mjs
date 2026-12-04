@@ -46,10 +46,32 @@ await db.query("INSERT INTO users (auth_subject, email, full_name, is_platform_a
 const auth = createAuth({ db, workos: devWorkos });
 // Connections: a throwaway key and a stand-in for Dropbox, so the connect
 // round trip can be tried locally without a real Dropbox app. Nothing here
-// talks to Dropbox; the other services stay "cannot be connected yet".
+// talks to Dropbox or Intuit; the other services stay "cannot be connected yet".
+// A stand-in for QuickBooks as well: a few made-up projects, invoices and cost lines.
+const DEV_BOOKS = {
+  Customer: [{ Id: '11', FullyQualifiedName: 'UPS Store:UPS 2318' }, { Id: '12', FullyQualifiedName: 'UPS Store:UPS 2179' }, { Id: '13', FullyQualifiedName: 'Riar, G:Stockdale remodel' }],
+  Invoice: [
+    { Id: '501', DocNumber: '1042', CustomerRef: { value: '11' }, TxnDate: '2026-11-18', DueDate: '2026-12-03', TotalAmt: 55000, Balance: 0, PrivateNote: 'Deposit' },
+    { Id: '502', DocNumber: '1050', CustomerRef: { value: '11' }, TxnDate: '2026-12-02', DueDate: '2030-12-17', TotalAmt: 27500, Balance: 27500, PrivateNote: 'Progress 1' },
+    { Id: '503', DocNumber: '1038', CustomerRef: { value: '11' }, TxnDate: '2026-11-03', DueDate: '2026-11-18', TotalAmt: 1850, Balance: 1850, PrivateNote: 'Permit fees' },
+  ],
+  Bill: [{ Id: '70', VendorRef: { name: 'Supply house' }, TxnDate: '2026-11-20', Line: [{ Id: '1', Amount: 9410.15, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Materials' } } }] }],
+  Purchase: [{ Id: '80', PaymentType: 'Check', TxnDate: '2026-11-25', Line: [{ Id: '1', Amount: 7600, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Subcontractors' } } }] }],
+};
+const devFetch = async (address) => {
+  const url = String(address);
+  if (url.includes('/query?')) {
+    const sql = new URL(url).searchParams.get('query');
+    const entity = sql.match(/from (\w+)/)[1];
+    const ids = sql.match(/CustomerRef in \(([^)]*)\)/)?.[1];
+    return new Response(JSON.stringify({ QueryResponse: { [entity]: DEV_BOOKS[entity].filter((r) => !ids || ids.includes(`'${r.CustomerRef.value}'`)) } }), { status: 200 });
+  }
+  if (url.includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Dev Books, Inc' } }), { status: 200 });
+  return new Response(JSON.stringify(url.includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev' }), { status: 200 });
+};
 const connectors = createConnectors(
-  { CONNECTIONS_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'), DROPBOX_CLIENT_ID: 'dev', DROPBOX_CLIENT_SECRET: 'dev' },
-  async (url) => new Response(JSON.stringify(String(url).includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev' }), { status: 200 }),
+  { CONNECTIONS_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'), DROPBOX_CLIENT_ID: 'dev', DROPBOX_CLIENT_SECRET: 'dev', QUICKBOOKS_CLIENT_ID: 'dev', QUICKBOOKS_CLIENT_SECRET: 'dev' },
+  devFetch,
 );
 const app = createApp({ db, resolveSession: auth.resolveSession, auth, connectors });
 

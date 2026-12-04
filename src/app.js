@@ -41,6 +41,7 @@ import * as plans from './services/plans.js';
 import * as templates from './services/templates.js';
 import * as invoices from './services/invoices.js';
 import * as clients from './services/clients.js';
+import * as folders from './services/files.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -643,6 +644,46 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
   app.post('/api/clients/:id/contacts', tenant('projects.edit', async (c, tx, ctx) => clients.addContact(tx, ctx, idParam(c, 'client_not_found'), contactInput(await jsonBody(c)))));
   app.patch('/api/client-contacts/:id', tenant('projects.edit', async (c, tx) => clients.updateContact(tx, idParam(c, 'contact_not_found'), contactInput(await jsonBody(c)))));
   app.delete('/api/client-contacts/:id', tenant('projects.edit', async (c, tx) => { await clients.deleteContact(tx, idParam(c, 'contact_not_found')); }));
+
+  // --- Folders of files on a job or a client (src/services/files.js) --------------
+  // Uploads arrive as the file's raw bytes with the folder and name in the
+  // address, so a large photo is never wrapped in JSON. Which folders a person
+  // may see, add to or remove from is decided by the service and, again, by
+  // row-level security (0026); projects.view is only the way in.
+  const sendFile = (c, file) => c.body(file.bytes, 200, {
+    'Content-Type': file.mime,
+    // Only PDFs and pictures are shown in the browser; spreadsheets download.
+    'Content-Disposition': `${attachments.INLINE_TYPES.includes(file.mime) ? 'inline' : 'attachment'}; filename="${file.fileName.replace(/[^\w. -]/g, '_')}"`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  const upload = (kind, notFoundCode) => tenant('projects.view', async (c, tx, ctx) => {
+    // Refuse an oversize upload from its declared length before reading it.
+    if (Number(c.req.header('content-length') ?? 0) > folders.MAX_FILE_BYTES) throw new HttpError(400, 'invalid_file', 'Files can be up to 25 MB.');
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    return folders.addFile(tx, ctx, { kind, id: idParam(c, notFoundCode) }, { folder: c.req.query('folder'), fileName: c.req.query('name'), bytes }, files);
+  });
+
+  app.get('/api/projects/:id/files', tenant('projects.view', (c, tx) => folders.listJobFiles(tx, idParam(c, 'project_not_found'))));
+  app.post('/api/projects/:id/files', upload('job', 'project_not_found'));
+  // Open to everyone who runs jobs: row-level security leaves out what each may not see.
+  app.get('/api/clients/:id/files', tenant('projects.edit', (c, tx) => folders.listClientFiles(tx, idParam(c, 'client_not_found'))));
+  app.post('/api/clients/:id/files', upload('client', 'client_not_found'));
+
+  app.get('/api/files/:id/file', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return sendFile(c, await withTenant(db, ctx, (tx) => folders.getFile(tx, idParam(c, 'file_not_found'), files)));
+  });
+
+  // The bytes are removed from storage only after the row is gone for good.
+  app.delete('/api/files/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const key = await withTenant(db, ctx, (tx) => folders.deleteFile(tx, ctx, idParam(c, 'file_not_found')));
+    await files.delete(key).catch(() => console.error('Stored file not removed'));
+    return c.body(null, 204);
+  });
 
   // --- Invoicing (its own module; needs Payments and milestones) ----------------
   // Invoices are written by the server, not by the signed-in person's own

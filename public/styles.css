@@ -7,13 +7,17 @@
    and only widens on larger screens. */
 
 :root {
-  --bg: #f5f6f4;
+  /* Brand: charcoal with hi-vis amber. Amber marks the one main action on a
+     screen and always carries dark text (white on amber is unreadable). */
+  --bg: #f4f5f5;
   --surface: #ffffff;
-  --border: #dfe5df;
-  --text: #1c2420;
-  --muted: #5b665f;
-  --accent: #1f6f4a;
+  --border: #dde1e3;
+  --text: #181c1f;
+  --muted: #5a6368;
+  --accent: #22272b;
   --accent-text: #ffffff;
+  --action: #f5a623;
+  --action-text: #181c1f;
   --danger: #a4262c;
   --focus: #0b57d0;
 }
@@ -41,15 +45,17 @@ body {
   align-items: center;
   gap: 10px;
   padding: 10px 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  background: var(--accent);
+  color: var(--accent-text);
 }
-.brand { font-weight: 700; color: var(--accent); }
+/* The blue focus ring disappears on charcoal, so the header uses amber. */
+.header :focus-visible { outline-color: var(--action); }
+.brand { font-weight: 700; }
 .page-name { font-weight: 600; margin: 0; font-size: 16px; }
 .header .spacer { flex: 1 1 0; min-width: 0; }
 .header > * { flex: 0 0 auto; }
 .header .who {
-  color: var(--muted);
+  color: #c9cfd3;
   font-size: 14px;
   flex: 0 1 auto;
   min-width: 0;
@@ -112,7 +118,7 @@ button, .button {
   justify-content: center;
   font-weight: 600;
 }
-button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.primary, .button.primary { background: var(--action); border-color: var(--action); color: var(--action-text); font-weight: 700; }
 button.quiet { font-weight: 500; }
 button:disabled { opacity: 0.6; cursor: default; }
 
@@ -120,10 +126,70 @@ button:disabled { opacity: 0.6; cursor: default; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .actions > * { flex: 1 1 140px; }
 
-.notice { border-left: 4px solid var(--accent); padding: 8px 12px; background: var(--bg); border-radius: 4px; font-size: 14px; }
+.notice { border-left: 4px solid var(--action); padding: 8px 12px; background: var(--bg); border-radius: 4px; font-size: 14px; }
 .notice.error { border-left-color: var(--danger); color: var(--danger); }
 .link-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 
 @media (min-width: 560px) {
   .form.inline { grid-template-columns: 1fr 160px auto; align-items: end; }
+}
+
+/* The hidden attribute must win over the display rules above (buttons are
+   inline-flex), or "hidden" buttons would still show. */
+[hidden] { display: none !important; }
+
+.brand { display: inline-flex; align-items: center; gap: 8px; }
+.brand img { display: block; border-radius: 7px; }
+
+/* Welcome page: one centred card, no header bar. */
+.welcome { padding-top: 40px; }
+.hero { justify-items: center; text-align: center; padding: 28px 20px; gap: 14px; }
+.hero-mark { border-radius: 14px; }
+.hero-title { margin: 0; font-size: 26px; line-height: 1.2; }
+.hero-lead { font-size: 17px; }
+.hero .actions { width: 100%; }
+.points { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; text-align: left; font-size: 15px; }
+.points li { padding-left: 26px; position: relative; }
+.points li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  width: 12px;
+  height: 7px;
+  border-left: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  transform: rotate(-45deg);
+}
+
+/* Set-up steps: "1 Company  2 Team". */
+.steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 10px; font-size: 14px; color: var(--muted); }
+.steps li { display: flex; align-items: center; gap: 6px; flex: 1 1 0; padding-bottom: 8px; border-bottom: 3px solid var(--border); }
+.steps .num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 13px;
+}
+.steps .current, .steps .done { border-bottom-color: var(--accent); }
+.steps .current { color: var(--text); font-weight: 600; }
+.steps .current .num, .steps .done .num { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+
+.optional { font-size: 13px; color: var(--muted); opacity: 0.85; }
+.center { text-align: center; }
+.row h2 { flex: 0 1 auto; }
+.row .spacer { flex: 1 1 0; }
+
+/* Small but still a 40px touch target, per the UI standard. */
+button.small { padding: 4px 12px; font-size: 14px; }
+
+/* City / State / ZIP share a row once there is room; stacked on narrow phones. */
+.grid-3 { display: grid; gap: 10px; }
+@media (min-width: 360px) {
+  .grid-3 { grid-template-columns: 2fr 1fr 1fr; }
 }

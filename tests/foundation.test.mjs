@@ -266,3 +266,41 @@ test('money is owner-only until an owner grants it to a specific person', async 
   assert.equal((await call('dana', 'GET', '/api/audit')).status, 403);
   await assert.rejects(withTenant(db, { ...ctx, permissions: ['not.real'] }, async () => {}), /invalid tenant context/);
 });
+
+test('signup stores optional company details and refuses bad ones', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { dana: person('dana') });
+  const full = await call('dana', 'POST', '/api/signup', {
+    companyName: 'Delta Interiors',
+    phone: ' 559-555-0100 ',
+    addressLine: '12 Main St',
+    city: 'Visalia',
+    region: 'CA',
+    postalCode: '93291',
+    licenseNumber: '1234567',
+    trade: 'Tenant improvement',
+    // Fields the API does not name must not reach the database.
+    name: 'ignored',
+    id: '00000000-0000-4000-8000-000000000000',
+  });
+  assert.equal(full.status, 201);
+  const row = (await db.query('SELECT * FROM companies WHERE id = $1', [full.body.company.id])).rows[0];
+  assert.equal(row.name, 'Delta Interiors');
+  assert.equal(row.phone, '559-555-0100', 'details are trimmed');
+  assert.deepEqual(
+    [row.address_line, row.city, row.region, row.postal_code, row.license_number, row.trade],
+    ['12 Main St', 'Visalia', 'CA', '93291', '1234567', 'Tenant improvement'],
+  );
+
+  // The name alone is still enough.
+  const minimal = await call('dana', 'POST', '/api/signup', { companyName: 'Echo Builders' });
+  assert.equal(minimal.status, 201);
+  assert.equal((await db.query('SELECT phone FROM companies WHERE id = $1', [minimal.body.company.id])).rows[0].phone, '');
+
+  for (const bad of [{ phone: 'x'.repeat(31) }, { trade: 'x'.repeat(61) }, { city: 42 }, { postalCode: { a: 1 } }]) {
+    const res = await call('dana', 'POST', '/api/signup', { companyName: 'Bad Co', ...bad });
+    assert.equal(res.status, 400, JSON.stringify(bad));
+    assert.equal(res.body.error, 'invalid_company_details');
+  }
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM companies WHERE name = 'Bad Co'")).rows[0].n, 0);
+});

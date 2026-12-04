@@ -23,18 +23,59 @@ export async function upsertUser(tx, session) {
   return rows[0];
 }
 
+// Optional company details: [API field, longest text allowed], in the column
+// order of the INSERT in signUpCompany. Keep the lengths in step with the
+// CHECK constraints in db/migrations/0005_company_profile.sql.
+const PROFILE_FIELDS = [
+  ['phone', 30],
+  ['addressLine', 120],
+  ['city', 80],
+  ['region', 40],
+  ['postalCode', 12],
+  ['licenseNumber', 40],
+  ['trade', 60],
+];
+
+/**
+ * Cleans the optional company details from the set-up screen. Missing fields
+ * become empty text; anything that is not text, or is too long, is refused
+ * rather than silently cut, so the person sees what needs fixing.
+ * @returns {string[]} values in PROFILE_FIELDS order
+ */
+function cleanProfile(input) {
+  return PROFILE_FIELDS.map(([key, max]) => {
+    const raw = input?.[key];
+    if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+      throw new HttpError(400, 'invalid_company_details', 'Company details must be text.');
+    }
+    const value = (raw ?? '').trim();
+    if (value.length > max) {
+      throw new HttpError(400, 'invalid_company_details', 'One of the company details is too long. Shorten it and try again.');
+    }
+    return value;
+  });
+}
+
 /**
  * Creates a company with the signed-in person as its first owner and copies in
- * the starter board labels.
+ * the starter board labels. Only the name is required; the other details
+ * (phone, address, license number, trade) are optional.
  */
-export async function signUpCompany(db, session, { companyName }) {
+export async function signUpCompany(db, session, { companyName, ...details }) {
   const name = String(companyName ?? '').trim();
   if (name.length < 1 || name.length > 120) {
     throw new HttpError(400, 'invalid_company_name', 'Company name must be 1 to 120 characters.');
   }
+  const profile = cleanProfile(details);
   return withSystem(db, async (tx) => {
     const user = await upsertUser(tx, session);
-    const company = (await tx.query('INSERT INTO companies (name) VALUES ($1) RETURNING id, name', [name])).rows[0];
+    const company = (
+      await tx.query(
+        `INSERT INTO companies (name, phone, address_line, city, region, postal_code, license_number, trade)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, name`,
+        [name, ...profile],
+      )
+    ).rows[0];
     await tx.query("INSERT INTO memberships (company_id, user_id, role) VALUES ($1, $2, 'owner')", [company.id, user.id]);
     let order = 0;
     for (const opt of DEFAULT_STATUS_OPTIONS) {

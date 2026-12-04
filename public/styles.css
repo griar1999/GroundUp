@@ -132,7 +132,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .link-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 
 @media (min-width: 560px) {
-  .form.inline { grid-template-columns: 1fr 160px auto; align-items: end; }
+  .form.inline { grid-template-columns: 1fr 160px auto auto; align-items: end; }
 }
 
 /* The hidden attribute must win over the display rules above (buttons are
@@ -200,7 +200,15 @@ label.check { display: flex; align-items: center; gap: 10px; min-height: 40px; t
 label.check input { width: 22px; height: 22px; min-height: 0; padding: 0; flex: 0 0 auto; accent-color: var(--accent); }
 
 /* Section tabs under the header (Jobs, Team). Always visible: no menu to open. */
-.tabs { display: flex; gap: 4px; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+/* Five tabs must stay on one line on a phone: names never break, the strip
+   tightens on narrow screens and, as a last resort, slides sideways by itself
+   without making the page scroll. */
+.tabs { display: flex; gap: 4px; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.tab { white-space: nowrap; flex: 0 0 auto; }
+@media (max-width: 420px) {
+  .tabs { gap: 0; padding: 0 2px; }
+  .tabs .tab { padding: 0 6px; font-size: 14px; }
+}
 .tab {
   display: inline-flex;
   align-items: center;
@@ -372,3 +380,14 @@ button.link { border: 0; background: transparent; color: var(--focus); font-weig
 .pad { width: 100%; aspect-ratio: 10 / 3; border: 1px dashed var(--muted); border-radius: 8px; background: var(--surface); touch-action: none; cursor: crosshair; }
 a.button svg { margin-right: 6px; }
 input[type="file"] { padding: 6px; }
+
+/* My work: the address box that opens Maps and the site contact row. */
+.over { font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 4px 2px 0; }
+.place { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; color: inherit; text-decoration: none; }
+.place span { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.place svg { flex: 0 0 auto; color: var(--muted); }
+.contact { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.card h2 a { color: inherit; text-decoration: none; }
+label.sees { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); margin-top: 4px; }
+label.sees select { flex: 0 1 220px; min-width: 0; }
+[hidden] { display: none !important; }

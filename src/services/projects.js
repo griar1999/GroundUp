@@ -22,6 +22,7 @@ import { recordAudit } from './audit.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 // [API field, column, longest text allowed]. Lengths match the CHECK
 // constraints in 0007_projects.sql.
@@ -32,6 +33,7 @@ const TEXT_FIELDS = [
   ['address', 'address', 200],
   ['city', 'city', 80],
   ['clientPm', 'client_pm', 120],
+  ['clientPmPhone', 'client_pm_phone', 40],
   ['notes', 'notes', 4000],
 ];
 
@@ -46,12 +48,12 @@ const LABEL_FIELDS = [
 
 const PROJECT_COLUMNS = `
   p.id, p.job_number AS "jobNumber", p.name, p.client_name AS "clientName", p.address,
-  p.city, p.client_pm AS "clientPm", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
+  p.city, p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
   p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
   p.notes, p.archived_at IS NOT NULL AS archived`;
 
-const TASK_COLUMNS = `id, title, is_done AS "isDone", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", sort_order AS "sortOrder"`;
+const TASK_COLUMNS = `id, title, is_done AS "isDone", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", to_char(due_time, 'HH24:MI') AS "dueTime", sort_order AS "sortOrder"`;
 
 function invalid(message) {
   return new HttpError(400, 'invalid_project', message);
@@ -66,6 +68,23 @@ function cleanDay(value, label) {
     throw invalid(`${label} must be a valid date.`);
   }
   return value;
+}
+
+/**
+ * When a step happens: a day and a time of day, set together or cleared
+ * together. A time is required with a day because crew plan around it ("the
+ * floor arrives at 7:00 AM"); both are wall-clock at the job site.
+ * @returns {{ date: string|null, time: string|null } | undefined} undefined when not sent
+ */
+function cleanWhen(dueDate, dueTime) {
+  const date = cleanDay(dueDate, 'Date');
+  if (date === undefined) {
+    if (dueTime !== undefined) throw new HttpError(400, 'invalid_task', 'Send the date with the time.');
+    return undefined;
+  }
+  if (date === null) return { date: null, time: null };
+  if (typeof dueTime !== 'string' || !TIME.test(dueTime)) throw new HttpError(400, 'time_required', 'Add a time of day for this step.');
+  return { date, time: dueTime };
 }
 
 /**
@@ -131,14 +150,14 @@ export async function listProjects(tx, { archived = false } = {}) {
     `SELECT ${PROJECT_COLUMNS},
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS "taskCount",
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND t.is_done) AS "doneCount",
-            n.title AS "nextTitle", to_char(n.due_date, 'YYYY-MM-DD') AS "nextDue"
+            n.title AS "nextTitle", to_char(n.due_date, 'YYYY-MM-DD') AS "nextDue", to_char(n.due_time, 'HH24:MI') AS "nextTime"
        FROM projects p
        -- The earliest dated step not yet done: the card's "Next" line, or its
        -- "Late" line when that day has passed (the screen compares with today).
        LEFT JOIN LATERAL (
-         SELECT t.title, t.due_date FROM project_tasks t
+         SELECT t.title, t.due_date, t.due_time FROM project_tasks t
           WHERE t.project_id = p.id AND NOT t.is_done AND t.due_date IS NOT NULL
-          ORDER BY t.due_date, t.sort_order LIMIT 1) n ON true
+          ORDER BY t.due_date, t.due_time NULLS LAST, t.sort_order LIMIT 1) n ON true
       WHERE (p.archived_at IS NOT NULL) = $1
       ORDER BY p.start_date NULLS LAST, lower(p.name)`,
     [Boolean(archived)],
@@ -152,10 +171,13 @@ export async function listProjects(tx, { archived = false } = {}) {
  */
 export async function listSchedule(tx) {
   const { rows } = await tx.query(
-    `SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", p.id AS "projectId", p.name AS "projectName", p.city
+    `SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", to_char(t.due_time, 'HH24:MI') AS "dueTime",
+            p.id AS "projectId", p.name AS "projectName", p.address, p.city, p.phase_id AS "phaseId",
+            p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone",
+            EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine
        FROM project_tasks t JOIN projects p ON p.id = t.project_id
       WHERE NOT t.is_done AND t.due_date IS NOT NULL AND p.archived_at IS NULL
-      ORDER BY t.due_date, lower(p.name), t.sort_order`,
+      ORDER BY t.due_date, t.due_time NULLS LAST, lower(p.name), t.sort_order`,
   );
   return rows;
 }
@@ -218,32 +240,33 @@ function cleanTitle(title) {
   return value;
 }
 
-export async function addTask(tx, ctx, projectId, { title, dueDate }) {
+export async function addTask(tx, ctx, projectId, { title, dueDate, dueTime }) {
   const clean = cleanTitle(title);
-  const due = cleanDay(dueDate, 'Due date') ?? null;
+  const when = cleanWhen(dueDate ?? null, dueTime) ?? { date: null, time: null };
   // The job must be visible to this company before anything is attached to it.
   if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0) {
     throw new HttpError(404, 'project_not_found');
   }
   // New items go to the end of the list.
   const { rows } = await tx.query(
-    `INSERT INTO project_tasks (company_id, project_id, title, due_date, sort_order)
-     VALUES ($1, $2, $3, $4, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_tasks WHERE project_id = $2))
+    `INSERT INTO project_tasks (company_id, project_id, title, due_date, due_time, sort_order)
+     VALUES ($1, $2, $3, $4, $5::time, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_tasks WHERE project_id = $2))
      RETURNING ${TASK_COLUMNS}`,
-    [ctx.companyId, projectId, clean, due],
+    [ctx.companyId, projectId, clean, when.date, when.time],
   );
   return rows[0];
 }
 
-export async function updateTask(tx, id, { title, isDone, dueDate }) {
+export async function updateTask(tx, id, { title, isDone, dueDate, dueTime }) {
   if (isDone !== undefined && typeof isDone !== 'boolean') throw new HttpError(400, 'invalid_task', 'Done must be true or false.');
-  const due = cleanDay(dueDate, 'Due date');
+  const when = cleanWhen(dueDate, dueTime);
   const { rows } = await tx.query(
     `UPDATE project_tasks SET
         title = COALESCE($2, title), is_done = COALESCE($3, is_done),
-        due_date = CASE WHEN $4 THEN $5::date ELSE due_date END
+        due_date = CASE WHEN $4 THEN $5::date ELSE due_date END,
+        due_time = CASE WHEN $4 THEN $6::time ELSE due_time END
       WHERE id = $1 RETURNING ${TASK_COLUMNS}`,
-    [id, title === undefined ? null : cleanTitle(title), isDone ?? null, due !== undefined, due ?? null],
+    [id, title === undefined ? null : cleanTitle(title), isDone ?? null, when !== undefined, when?.date ?? null, when?.time ?? null],
   );
   if (rows.length === 0) throw new HttpError(404, 'task_not_found');
   return rows[0];
@@ -252,4 +275,42 @@ export async function updateTask(tx, id, { title, isDone, dueDate }) {
 export async function deleteTask(tx, id) {
   const { rows } = await tx.query('DELETE FROM project_tasks WHERE id = $1 RETURNING id', [id]);
   if (rows.length === 0) throw new HttpError(404, 'task_not_found');
+}
+
+// --- Who is on a job -------------------------------------------------------------
+// Used two ways: the job page shows the crew, and a crew member whose scope
+// is "assigned jobs only" sees just the jobs listed here for them (enforced
+// by row-level security in 0012, not by these functions).
+
+/** Active members of the company, each marked on or off this job. */
+export async function listCrew(tx, projectId) {
+  if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0) throw new HttpError(404, 'project_not_found');
+  const { rows } = await tx.query(
+    `SELECT u.id AS "userId", COALESCE(NULLIF(u.full_name, ''), u.email) AS name, m.role, m.job_scope AS "jobScope",
+            EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = $1 AND a.user_id = u.id) AS assigned
+       FROM memberships m JOIN users u ON u.id = m.user_id
+      WHERE m.status = 'active'
+      ORDER BY lower(COALESCE(NULLIF(u.full_name, ''), u.email))`,
+    [projectId],
+  );
+  return rows;
+}
+
+export async function assign(tx, ctx, projectId, userId) {
+  const project = (await tx.query('SELECT name FROM projects WHERE id = $1', [projectId])).rows[0];
+  if (!project) throw new HttpError(404, 'project_not_found');
+  // Only an active member of this company; another company's person is simply not found.
+  if ((await tx.query("SELECT 1 FROM memberships WHERE user_id = $1 AND status = 'active'", [userId])).rows.length === 0) {
+    throw new HttpError(404, 'member_not_found');
+  }
+  await tx.query('INSERT INTO project_assignments (company_id, project_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [ctx.companyId, projectId, userId]);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'project.crew_added', target: project.name, detail: { userId } });
+}
+
+export async function unassign(tx, ctx, projectId, userId) {
+  const { rows } = await tx.query(
+    'DELETE FROM project_assignments a USING projects p WHERE p.id = a.project_id AND a.project_id = $1 AND a.user_id = $2 RETURNING p.name',
+    [projectId, userId],
+  );
+  if (rows.length > 0) await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'project.crew_removed', target: rows[0].name, detail: { userId } });
 }

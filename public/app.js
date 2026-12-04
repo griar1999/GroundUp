@@ -22,6 +22,11 @@
 //                            (/api/projects/:id/documents, /api/documents/:id)
 //   /sign#secret          -> the client's signing page, no login
 //                            (/api/public/sign/:token)
+//   #/mywork              -> My work, the crew's first screen: today's job and
+//                            what is next, with address and site contact
+//                            (GET /api/schedule)
+//   job page, Crew card   -> who is on the job (GET /api/projects/:id/crew,
+//                            PUT/DELETE /api/projects/:id/crew/:userId)
 //   #/schedule            -> Schedule: every dated open step across jobs
 //                            (GET /api/schedule)
 //   #/team                -> Team: members, and for owners the invite form
@@ -358,6 +363,11 @@ function inviteForm(onCreated) {
   // Crew is the default because most people a contractor invites are crew,
   // and it is the role that can see the least.
   const role = el('select', { name: 'role' }, ['crew', 'pm', 'office', 'owner'].map((r) => el('option', { value: r }, ROLE_LABELS[r])));
+  // Only crew can be limited to their own jobs; everyone else runs the
+  // company's work and needs all of it, so the choice hides for other roles.
+  const scope = scopeSelect('all');
+  const scopeLabel = el('label', {}, 'Sees', scope);
+  role.addEventListener('change', () => { scopeLabel.hidden = role.value !== 'crew'; });
   const form = el(
     'form',
     {
@@ -365,16 +375,24 @@ function inviteForm(onCreated) {
       onsubmit: (e) => {
         e.preventDefault();
         submitting(form, async () => {
-          const created = await api('POST', '/api/invitations', { email: email.value, role: role.value });
+          const created = await api('POST', '/api/invitations', { email: email.value, role: role.value, jobScope: role.value === 'crew' ? scope.value : 'all' });
           await onCreated(`${location.origin}/invite?token=${created.token}`, created.email);
         });
       },
     },
     el('label', {}, 'Email', email),
     el('label', {}, 'Role', role),
+    scopeLabel,
     el('button', { type: 'submit', class: 'primary' }, 'Invite'),
   );
   return form;
+}
+
+const SCOPE_LABELS = { all: 'All jobs', assigned: 'Only assigned jobs' };
+
+/** The "which jobs does this crew member see" choice. */
+function scopeSelect(value, attrs = {}) {
+  return el('select', { name: 'jobScope', ...attrs }, Object.entries(SCOPE_LABELS).map(([v, label]) => el('option', { value: v, selected: v === value }, label)));
 }
 
 /** The one-time link for an invitation just created, with a Copy button. */
@@ -465,7 +483,7 @@ function nav(active) {
   const tab = (key, label) => el('a', { class: 'tab', href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, label);
   // Settings is shown only to people who can use it (owner and office).
   const settings = session?.current?.permissions.includes('settings.manage');
-  return el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('jobs', 'Jobs'), tab('schedule', 'Schedule'), tab('team', 'Team'), settings && tab('settings', 'Settings'));
+  return el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), tab('schedule', 'Schedule'), tab('team', 'Team'), settings && tab('settings', 'Settings'));
 }
 
 /** Goes to a screen, optionally with a message to show there. */
@@ -483,6 +501,9 @@ async function route() {
   const [, section, id, action, sub] = location.hash.split('/');
   try {
     if (section === 'team') return await teamScreen(me, message);
+    if (section === 'mywork') return await myWorkScreen(me, message);
+    // Crew open the app to find out where to be, so that is their first screen.
+    if (!section && me.current.role === 'crew') return await myWorkScreen(me, message);
     if (section === 'schedule') return await scheduleScreen(me);
     if (section === 'settings') return await settingsScreen(me, message);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
@@ -518,6 +539,13 @@ function day(text) {
   const options = { month: 'short', day: 'numeric' };
   if (y !== new Date().getFullYear()) options.year = 'numeric';
   return new Date(y, m - 1, d).toLocaleDateString(undefined, options);
+}
+
+/** "07:00" -> "7:00 AM". Step times are wall-clock times at the job site,
+    stored without a time zone, so they are shown exactly as entered. */
+function clock(time) {
+  const [h, m] = time.split(':').map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
 /** Today as "2026-03-03" where the reader is. Job dates are plain calendar
@@ -568,6 +596,9 @@ const ICONS = {
   share: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6',
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
   copy: 'M9 9h10v11H9zM5 15V4h10',
+  pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
+  external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
+  phone: 'M6 3h3l2 5-2.5 1.5a11 11 0 0 0 5 5L15 12l5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 4 5a2 2 0 0 1 2-2z',
 };
 
 function icon(name) {
@@ -780,7 +811,7 @@ function jobForm(job, labels, submitLabel, onSave, extra) {
     el('div', { class: 'grid-2' }, el('label', {}, 'Group', pick('groupId', 'group', 'No group')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Client', input('clientName', { maxlength: 120 })), el('label', {}, 'Client PM', input('clientPm', { maxlength: 120 }))),
-    el('label', {}, 'Job address', input('address', { maxlength: 200 })),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Client PM phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'Job address', input('address', { maxlength: 200 }))),
     el('div', { class: 'grid-2' }, el('label', {}, 'City', input('city', { maxlength: 80 })), el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
     el('label', {}, 'Walk-through date', input('walkthroughDate', { type: 'date' })),
@@ -836,6 +867,9 @@ async function editJobScreen(me, id) {
 }
 
 /** The job at a glance. Everyone sees this; people who can change jobs get a pencil. */
+/** A phone number as a link the phone can dial: digits and a leading + only. */
+const telHref = (phone) => `tel:${phone.replace(/(?!^\+)[^0-9]/g, '')}`;
+
 function jobSummary(job, labels, canEdit) {
   const fact = (label, value) => value && el('div', {}, el('span', {}, label), value);
   return el(
@@ -852,6 +886,7 @@ function jobSummary(job, labels, canEdit) {
       { class: 'facts' },
       fact('Client', job.clientName),
       fact('Client PM', job.clientPm),
+      fact('Client PM phone', job.clientPmPhone && el('a', { href: telHref(job.clientPmPhone) }, job.clientPmPhone)),
       fact('City', job.city),
       fact('Type', labelById(labels, job.typeId)?.label),
       fact('Address', job.address),
@@ -885,12 +920,23 @@ function tick(state, label, onclick) {
 }
 
 /**
- * A date shown as words ("Jan 7") that opens the date picker when tapped,
- * with no edit step in between. The real date box sits invisibly behind the
- * words so the phone's own picker is used.
+ * A step's day shown as words ("Jan 7") that opens the phone's own date and
+ * time picker when tapped, with no edit step in between. The real box sits
+ * invisibly behind the words. A step always gets a day and a time together
+ * (crew plan their morning around the time), so one picker sets both.
  */
-function dateButton(value, label, onPick) {
-  const input = el('input', { type: 'date', class: 'picker', value: value ?? '', tabindex: '-1', 'aria-label': label, onchange: () => onPick(input.value || null) });
+function dateButton(date, time, label, onPick) {
+  const input = el('input', {
+    type: 'datetime-local',
+    class: 'picker',
+    value: date ? `${date}T${time ?? '07:00'}` : '',
+    tabindex: '-1',
+    'aria-label': label,
+    onchange: () => {
+      const [d, t] = input.value.split('T');
+      onPick(d ? { dueDate: d, dueTime: t.slice(0, 5) } : { dueDate: null });
+    },
+  });
   const open = () => {
     // showPicker is missing on older phones; focusing the box opens it there.
     try {
@@ -899,7 +945,7 @@ function dateButton(value, label, onPick) {
       input.focus();
     }
   };
-  return el('span', { class: 'date-wrap' }, el('button', { type: 'button', class: 'date-btn', 'aria-label': `${label}: ${value ? day(value) : 'not set'}. Change`, onclick: open }, value ? day(value) : '—'), input);
+  return el('span', { class: 'date-wrap' }, el('button', { type: 'button', class: 'date-btn', 'aria-label': `${label}: ${date ? day(date) : 'not set'}. Change`, onclick: open }, date ? day(date) : '—'), input);
 }
 
 /** The heading row of a job card: title, extras, then the add and edit icons. */
@@ -965,7 +1011,8 @@ function schedule(job, canEdit, reload) {
 
   const item = (task) => {
     const late = !task.isDone && task.dueDate && task.dueDate < today();
-    const state = task.isDone ? 'Done' : late ? 'Late' : task.dueDate ? 'Scheduled' : 'Not scheduled';
+    const word = task.isDone ? 'Done' : late ? 'Late' : task.dueDate === today() ? 'Today' : task.dueDate ? 'Scheduled' : 'Not scheduled';
+    const state = task.dueTime && !task.isDone ? `${word} · ${clock(task.dueTime)}` : word;
     return el(
       'li',
       { class: 'line' },
@@ -982,7 +1029,7 @@ function schedule(job, canEdit, reload) {
           : el('b', {}, task.title),
         el('span', { class: late ? 'flag' : '' }, state),
       ),
-      canEdit ? dateButton(task.dueDate, `Date for ${task.title}`, (value) => patch(task, { dueDate: value })) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
+      canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
       isEditing && iconButton('trash', `Remove ${task.title}`, { onclick: () => act(() => api('DELETE', `/api/tasks/${task.id}`)) }),
     );
   };
@@ -997,15 +1044,53 @@ function schedule(job, canEdit, reload) {
     canEdit && adding.has(key) &&
       addForm(
         key,
-        el(
-          'div',
-          { class: 'grid-2' },
+        [
           el('label', {}, 'Step', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' })),
-          el('label', {}, 'Date', el('input', { name: 'dueDate', type: 'date' })),
-        ),
+          // Optional, but a day always comes with its time of day.
+          el('label', {}, 'Date and time', el('input', { name: 'when', type: 'datetime-local' })),
+        ],
         async (form) => {
-          await api('POST', `/api/projects/${job.id}/tasks`, { title: form.title.value, dueDate: form.dueDate.value || null });
+          const [d, t] = form.when.value.split('T');
+          await api('POST', `/api/projects/${job.id}/tasks`, { title: form.title.value, dueDate: d || null, dueTime: d ? t.slice(0, 5) : null });
         },
+      ),
+  );
+}
+
+/** Who is on the job. Crew limited to "only assigned jobs" see a job only
+    when they are listed here; the pencil opens the whole team to tick. */
+function crewCard(job, crew, canEdit, reload) {
+  const key = `${job.id}:crew`;
+  const isEditing = canEdit && editing.has(key);
+  const problem = el('div', {});
+  const toggle = async (person) => {
+    try {
+      await api(person.assigned ? 'DELETE' : 'PUT', `/api/projects/${job.id}/crew/${person.userId}`);
+      await reload();
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  };
+  const on = crew.filter((c) => c.assigned);
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Crew' },
+    cardHead('Crew', key, canEdit),
+    problem,
+    !isEditing && on.length === 0 && el('p', { class: 'meta' }, canEdit ? 'Nobody is on this job yet. Tap the pencil to pick people.' : 'Nobody is on this job yet.'),
+    !isEditing && on.length > 0 && el('div', { class: 'row' }, on.map((c) => el('span', { class: 'chip' }, c.name))),
+    isEditing &&
+      el(
+        'ul',
+        { class: 'lines', 'aria-label': 'Team' },
+        crew.map((c) =>
+          el(
+            'li',
+            { class: 'line' },
+            tick(c.assigned ? 'done' : '', c.assigned ? `Take ${c.name} off this job` : `Put ${c.name} on this job`, () => toggle(c)),
+            el('div', { class: 'what' }, el('b', {}, c.name), el('span', {}, c.role === 'crew' ? `Crew · sees ${SCOPE_LABELS[c.jobScope].toLowerCase()}` : ROLE_LABELS[c.role] ?? c.role)),
+          ),
+        ),
       ),
   );
 }
@@ -1189,9 +1274,10 @@ async function jobScreen(me, id, message) {
   const canSeeMoney = me.current.permissions.includes('financials.view');
   // Money is not even requested for people who may not see it.
   const moneyCall = (path) => (canSeeMoney ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, money, payments, costs, documents] = await Promise.all([
+  const [job, statuses, crew, money, payments, costs, documents] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
+    api('GET', `/api/projects/${id}/crew`),
     moneyCall('money'),
     moneyCall('payments'),
     moneyCall('costs'),
@@ -1216,6 +1302,7 @@ async function jobScreen(me, id, message) {
       job.archived && notice('This job is archived.'),
       jobSummary(job, statuses, canEdit),
       schedule(job, canEdit, reload),
+      crewCard(job, crew, canEdit, reload),
       money && paymentsCard(job, money, payments, canEditMoney, reload),
       money && documentsCard(job, documents, canEditMoney),
       money && costsCard(job, costs, canEditMoney, reload),
@@ -1557,7 +1644,7 @@ async function scheduleScreen(me) {
     el(
       'li',
       {},
-      el('a', { class: 'line', href: `#/jobs/${s.projectId}` }, el('div', { class: 'what' }, el('b', {}, s.title), el('span', {}, [s.projectName, s.city].filter(Boolean).join(' · '))), el('span', { class: s.dueDate < now ? 'when flag' : 'when' }, day(s.dueDate))),
+      el('a', { class: 'line', href: `#/jobs/${s.projectId}` }, el('div', { class: 'what' }, el('b', {}, s.title), el('span', {}, [s.projectName, s.city].filter(Boolean).join(' · '))), el('span', { class: s.dueDate < now ? 'when flag' : 'when' }, s.dueDate < now ? day(s.dueDate) : s.dueTime ? clock(s.dueTime) : '')),
     );
   const block = (title, list, flag) =>
     list.length > 0 && el('section', { class: 'card', 'aria-label': title }, el('h2', { class: flag ? 'flag' : '' }, title), el('ul', { class: 'lines' }, list.map(line)));
@@ -1571,6 +1658,82 @@ async function scheduleScreen(me) {
       steps.length === 0 && el('p', { class: 'card meta center' }, 'Nothing is scheduled. Put dates on a job’s steps and they show here.'),
       block('Late', late, true),
       days.map((d) => block(heading(d), steps.filter((s) => s.dueDate === d))),
+    ),
+  );
+}
+
+// --- My work ------------------------------------------------------------------
+// The crew's first screen: today's job, then what is next. One card per job
+// with the step and its time, the address (opens Maps) and the site contact
+// (dials). Reads the same /api/schedule as the Schedule tab, which the
+// database already limits to the jobs this person may see. No money here.
+
+const weekday = (d) => new Date(...d.split('-').map((n, i) => (i === 1 ? n - 1 : Number(n)))).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+
+async function myWorkScreen(me, message) {
+  const [all, labels] = await Promise.all([api('GET', '/api/schedule'), api('GET', '/api/settings/statuses')]);
+  // Jobs this person is put on come first. Someone on no job at all who may
+  // see every job (owner, office, crew set to "all jobs") gets everything.
+  const mine = all.filter((s) => s.mine);
+  const steps = mine.length > 0 || me.current.jobScope === 'assigned' ? mine : all;
+  const now = today();
+
+  // One card per job: every step due today or overdue, or else its next step.
+  const byJob = new Map();
+  for (const s of steps) byJob.set(s.projectId, [...(byJob.get(s.projectId) ?? []), s]);
+  const todayCards = [];
+  const nextCards = [];
+  for (const list of byJob.values()) {
+    const due = list.filter((s) => s.dueDate <= now);
+    if (due.length > 0) todayCards.push(due);
+    else nextCards.push([list[0]]);
+  }
+
+  const banner = (s) => {
+    const time = s.dueTime ? ` · ${clock(s.dueTime)}` : '';
+    if (s.dueDate < now) return el('p', { class: 'banner late' }, `Late: ${s.title} · was ${day(s.dueDate)}`);
+    if (s.dueDate === now) return el('p', { class: 'banner ok' }, `Today: ${s.title}${time}`);
+    return el('p', { class: 'banner' }, `${weekday(s.dueDate)} · ${s.title}${time}`);
+  };
+  const card = (list) => {
+    const job = list[0];
+    const place = [job.address, job.city].filter(Boolean).join(', ');
+    return el(
+      'section',
+      { class: 'card', 'aria-label': job.projectName },
+      el('div', { class: 'row' }, el('h2', {}, el('a', { href: `#/jobs/${job.projectId}` }, job.projectName)), tintChip(labelById(labels, job.phaseId))),
+      list.map(banner),
+      place &&
+        el(
+          'a',
+          { class: 'place', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener', 'aria-label': `Open ${place} in Maps` },
+          icon('pin'),
+          el('span', {}, place),
+          icon('external'),
+        ),
+      job.clientPm &&
+        el(
+          'div',
+          { class: 'contact' },
+          el('span', { class: 'meta' }, `Site contact: ${job.clientPm}`),
+          job.clientPmPhone && iconButton('phone', `Call ${job.clientPm}`, { href: telHref(job.clientPmPhone) }),
+        ),
+    );
+  };
+  const heading = (text) => el('h2', { class: 'over' }, text);
+
+  show(
+    header('My work', me),
+    nav('mywork'),
+    el(
+      'main',
+      { class: 'main' },
+      message,
+      heading(`Today · ${weekday(now)}`),
+      todayCards.length === 0 && el('p', { class: 'card meta center' }, 'Nothing is scheduled for you today.'),
+      todayCards.map(card),
+      nextCards.length > 0 && heading('Next up'),
+      nextCards.map(card),
     ),
   );
 }
@@ -1803,8 +1966,9 @@ async function settingsScreen(me, message) {
 
 // --- Team -------------------------------------------------------------------
 
-function memberItem(member, me) {
+function memberItem(member, me, canManage, reload) {
   const isYou = member.userId === me.user.id;
+  const isCrew = member.role === 'crew';
   return el(
     'li',
     {},
@@ -1815,8 +1979,24 @@ function memberItem(member, me) {
       isYou && el('span', { class: 'chip you' }, 'You'),
       el('span', { class: 'chip' }, ROLE_LABELS[member.role] ?? member.role),
       member.status !== 'active' && el('span', { class: 'chip off' }, 'Disabled'),
+      isCrew && !canManage && el('span', { class: 'chip' }, SCOPE_LABELS[member.jobScope]),
     ),
     el('span', { class: 'meta' }, [member.title, member.email].filter(Boolean).join(' · ')),
+    // Which jobs a crew member sees, changed right here by the people who manage the team.
+    isCrew &&
+      canManage &&
+      el(
+        'label',
+        { class: 'sees' },
+        'Sees',
+        scopeSelect(member.jobScope, {
+          'aria-label': `Jobs ${member.fullName || member.email} sees`,
+          onchange: async (e) => {
+            await api('PATCH', `/api/members/${member.id}`, { jobScope: e.target.value }).catch(() => {});
+            await reload();
+          },
+        }),
+      ),
   );
 }
 
@@ -1840,6 +2020,7 @@ function inviteSection(reload, invitations, created) {
               { class: 'row' },
               el('span', { class: 'name' }, inv.email),
               el('span', { class: 'chip' }, ROLE_LABELS[inv.role] ?? inv.role),
+              inv.role === 'crew' && el('span', { class: 'chip' }, SCOPE_LABELS[inv.jobScope]),
               el('span', { class: 'spacer' }),
               el(
                 'button',
@@ -1881,7 +2062,7 @@ async function teamScreen(me, message, created) {
         'section',
         { class: 'card' },
         el('h2', {}, 'Members'),
-        el('ul', { class: 'list', 'aria-label': 'Members' }, members.map((m) => memberItem(m, me))),
+        el('ul', { class: 'list', 'aria-label': 'Members' }, members.map((m) => memberItem(m, me, canManage, reload))),
       ),
       canManage && inviteSection(reload, invitations, created),
     ),

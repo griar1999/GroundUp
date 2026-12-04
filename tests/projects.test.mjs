@@ -42,14 +42,18 @@ test('a job can be created, edited, given checklist items and archived', async (
   assert.equal(made.body.archived, false);
   const id = made.body.id;
 
-  const t1 = (await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'Order cabinets', dueDate: '2026-03-10' })).body;
+  const t1 = (await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'Order cabinets', dueDate: '2026-03-10', dueTime: '07:00' })).body;
   const t2 = (await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'Rough plumbing' })).body;
   assert.equal(t1.dueDate, '2026-03-10');
+  assert.equal(t1.dueTime, '07:00');
+  // A day needs a time of day: crew plan around it.
+  assert.equal((await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'No time', dueDate: '2026-03-10' })).body.error, 'time_required');
+  assert.equal((await call('alice', 'PATCH', `/api/tasks/${t1.id}`, { dueDate: '2026-03-11', dueTime: '25:00' })).status, 400);
   assert.equal(t2.sortOrder, t1.sortOrder + 1);
   assert.equal((await call('alice', 'PATCH', `/api/tasks/${t1.id}`, { isDone: true })).body.isDone, true);
   // Ticking an item must not wipe its due date; null clears it on purpose.
   assert.equal((await call('alice', 'GET', `/api/projects/${id}`)).body.tasks.find((t) => t.id === t1.id).dueDate, '2026-03-10');
-  assert.equal((await call('alice', 'PATCH', `/api/tasks/${t1.id}`, { dueDate: null })).body.dueDate, null);
+  assert.equal((await call('alice', 'PATCH', `/api/tasks/${t1.id}`, { dueDate: null })).body.dueTime, null);
 
   const moved = await call('alice', 'PATCH', `/api/projects/${id}`, { phaseId: construction.id });
   assert.equal(moved.body.phaseId, construction.id);
@@ -282,10 +286,10 @@ test('a new job starts with the company\'s starter steps, and the board says wha
 
   // "Next" is the earliest dated step that is not done.
   assert.equal((await call('alice', 'GET', '/api/projects')).body[0].nextTitle, null);
-  await call('alice', 'PATCH', `/api/tasks/${job.tasks[1].id}`, { dueDate: '2027-01-07' });
-  await call('alice', 'PATCH', `/api/tasks/${job.tasks[0].id}`, { dueDate: '2026-12-01' });
+  await call('alice', 'PATCH', `/api/tasks/${job.tasks[1].id}`, { dueDate: '2027-01-07', dueTime: '06:00' });
+  await call('alice', 'PATCH', `/api/tasks/${job.tasks[0].id}`, { dueDate: '2026-12-01', dueTime: '13:30' });
   let card = (await call('alice', 'GET', '/api/projects')).body[0];
-  assert.deepEqual([card.nextTitle, card.nextDue], [job.tasks[0].title, '2026-12-01']);
+  assert.deepEqual([card.nextTitle, card.nextDue, card.nextTime], [job.tasks[0].title, '2026-12-01', '13:30']);
   await call('alice', 'PATCH', `/api/tasks/${job.tasks[0].id}`, { isDone: true });
   card = (await call('alice', 'GET', '/api/projects')).body[0];
   assert.deepEqual([card.nextTitle, card.nextDue], [job.tasks[1].title, '2027-01-07']);
@@ -373,4 +377,66 @@ test('payment milestones are each company\'s own, and fill in a job\'s payments 
   assert.equal((await call('alice', 'DELETE', `/api/costs/${cost.id}`)).status, 204);
   const log = JSON.stringify((await call('alice', 'GET', '/api/audit')).body);
   assert.ok(log.includes('project.cost_added') && !log.includes('55983'), 'amounts are not copied into the audit log');
+});
+
+test('a crew member can be limited to assigned jobs, in the API and in the database', async () => {
+  const { db, call, ctxFor } = await setup();
+  const one = (await call('alice', 'POST', '/api/projects', { name: 'Job one', address: '1 First St', clientPm: 'Sam', clientPmPhone: '555-0100' })).body;
+  const two = (await call('alice', 'POST', '/api/projects', { name: 'Job two' })).body;
+  await call('alice', 'PATCH', `/api/tasks/${one.tasks[0].id}`, { dueDate: '2027-01-07', dueTime: '07:00' });
+  await call('alice', 'PATCH', `/api/tasks/${two.tasks[0].id}`, { dueDate: '2027-01-08', dueTime: '06:00' });
+
+  // By default crew see every job.
+  assert.equal((await call('dana', 'GET', '/api/projects')).body.length, 2);
+
+  // The owner limits Dana to her own jobs: she now sees none until assigned.
+  const dana = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'dana@example.com');
+  assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { jobScope: 'everything' })).status, 400);
+  assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { jobScope: 'assigned' })).body.jobScope, 'assigned');
+  assert.deepEqual((await call('dana', 'GET', '/api/projects')).body, []);
+  assert.deepEqual((await call('dana', 'GET', '/api/schedule')).body, []);
+  assert.equal((await call('dana', 'GET', `/api/projects/${one.id}`)).status, 404);
+
+  assert.equal((await call('alice', 'PUT', `/api/projects/${one.id}/crew/${dana.userId}`)).status, 204);
+  assert.deepEqual((await call('dana', 'GET', '/api/projects')).body.map((j) => j.name), ['Job one']);
+  const schedule = (await call('dana', 'GET', '/api/schedule')).body;
+  assert.deepEqual(schedule.map((s) => [s.projectName, s.dueDate, s.dueTime, s.address, s.clientPmPhone]), [['Job one', '2027-01-07', '07:00', '1 First St', '555-0100']]);
+  assert.equal((await call('dana', 'GET', `/api/projects/${two.id}`)).status, 404);
+  assert.equal((await call('dana', 'GET', `/api/projects/${two.id}/crew`)).status, 404);
+
+  // The database holds the line by itself.
+  const ctx = { ...(await ctxFor('dana')), jobScope: 'assigned' };
+  await withTenant(db, ctx, async (tx) => {
+    assert.deepEqual((await tx.query('SELECT name FROM projects')).rows, [{ name: 'Job one' }]);
+    assert.equal((await tx.query('SELECT DISTINCT project_id FROM project_tasks')).rows.length, 1);
+    assert.equal((await tx.query('SELECT * FROM project_assignments')).rows.length, 1);
+  });
+  // Crew cannot put themselves on a job.
+  assert.equal((await call('dana', 'PUT', `/api/projects/${two.id}/crew/${dana.userId}`)).status, 403);
+  await assert.rejects(
+    withTenant(db, ctx, (tx) => tx.query('INSERT INTO project_assignments (company_id, project_id, user_id) VALUES ($1, $2, $3)', [ctx.companyId, two.id, ctx.userId])),
+    /row-level security/,
+  );
+
+  // The crew list shows who is on the job; another company's person cannot be added.
+  const crew = (await call('alice', 'GET', `/api/projects/${one.id}/crew`)).body;
+  assert.deepEqual(crew.filter((c) => c.assigned).map((c) => c.userId), [dana.userId]);
+  const bobId = (await call('bob', 'GET', '/api/me')).body.user.id;
+  assert.equal((await call('alice', 'PUT', `/api/projects/${one.id}/crew/${bobId}`)).status, 404);
+  assert.equal((await call('bob', 'PUT', `/api/projects/${one.id}/crew/${bobId}`)).status, 404);
+
+  // Taking her off hides the job again; switching back to all jobs shows both.
+  assert.equal((await call('alice', 'DELETE', `/api/projects/${one.id}/crew/${dana.userId}`)).status, 204);
+  assert.deepEqual((await call('dana', 'GET', '/api/projects')).body, []);
+  await call('alice', 'PATCH', `/api/members/${dana.id}`, { jobScope: 'all' });
+  assert.equal((await call('dana', 'GET', '/api/projects')).body.length, 2);
+
+  // The choice is made when inviting, and only ever limits crew.
+  const sessions = (await call('alice', 'POST', '/api/invitations', { email: 'eve@example.com', role: 'crew', jobScope: 'assigned' })).body;
+  assert.equal(sessions.jobScope, 'assigned');
+  assert.equal((await call('alice', 'POST', '/api/invitations', { email: 'pm@example.com', role: 'pm', jobScope: 'assigned' })).body.jobScope, 'all');
+  // An owner marked "assigned" by mistake still sees everything.
+  const aliceMember = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'alice@example.com');
+  await call('alice', 'PATCH', `/api/members/${aliceMember.id}`, { jobScope: 'assigned' });
+  assert.equal((await call('alice', 'GET', '/api/projects')).body.length, 2);
 });

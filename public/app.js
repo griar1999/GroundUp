@@ -202,7 +202,7 @@ function header(pageName, me) {
         me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current?.companyId }, m.companyName)),
       ),
     me && !many && me.current && el('span', { class: 'who', title: me.current.companyName }, me.current.companyName),
-    me && el('button', { type: 'button', class: 'quiet', onclick: signOut }, 'Sign out'),
+    me && iconButton('signout', 'Sign out', { onclick: signOut }),
   );
 }
 
@@ -349,7 +349,7 @@ function companyStep(me, message) {
       },
     },
     fields.nodes,
-    el('button', { type: 'submit', class: 'primary' }, 'Continue'),
+    el('button', { type: 'submit', class: 'primary' }, 'Save'),
   );
   show(
     header('Set up', me),
@@ -399,7 +399,7 @@ function inviteForm(onCreated) {
     el('label', {}, 'Email', email),
     el('label', {}, 'Role', role),
     scopeLabel,
-    el('button', { type: 'submit', class: 'primary' }, 'Invite'),
+    iconButton('plus', 'Invite', { type: 'submit', class: 'primary' }),
   );
   return form;
 }
@@ -425,10 +425,7 @@ function inviteLink(link, email) {
     el(
       'div',
       { class: 'row' },
-      el(
-        'button',
-        {
-          type: 'button',
+      iconButton('copy', 'Copy link', {
           onclick: async () => {
             try {
               await navigator.clipboard.writeText(link);
@@ -438,9 +435,7 @@ function inviteLink(link, email) {
               copied.textContent = 'Press and hold the link to copy it.';
             }
           },
-        },
-        'Copy link',
-      ),
+      }),
       copied,
     ),
   );
@@ -455,8 +450,8 @@ function inviteStep(me) {
     // Set-up ends on the board, where the next thing to do is add a job.
     return go('#/jobs', notice(message));
   };
-  const skip = el('button', { type: 'button', class: 'quiet small', onclick: () => finish(`${me.current.companyName} is set up. You can invite people any time from Team.`) }, 'Skip');
-  const done = el('button', { type: 'button', class: 'primary', hidden: true, onclick: () => finish(`${me.current.companyName} is set up.`) }, 'Done');
+  const skip = iconButton('right', 'Skip for now', { onclick: () => finish(`${me.current.companyName} is set up. You can invite people any time from Team.`) });
+  const done = iconButton('check', 'Done', { class: 'primary', hidden: true, onclick: () => finish(`${me.current.companyName} is set up.`) });
   const form = inviteForm((link, email) => {
     links.prepend(inviteLink(link, email));
     form.reset();
@@ -694,6 +689,8 @@ const ICONS = {
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
   copy: 'M9 9h10v11H9zM5 15V4h10',
   clip: 'M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5',
+  signout: 'M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10',
+  right: 'M5 12h14M13 6l6 6-6 6',
   pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
   phone: 'M6 3h3l2 5-2.5 1.5a11 11 0 0 0 5 5L15 12l5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 4 5a2 2 0 0 1 2-2z',
@@ -882,7 +879,7 @@ async function jobsScreen(me, message) {
 }
 
 /** The job details form, used for a new job and for editing one. */
-function jobForm(job, labels, submitLabel, onSave, extra) {
+function jobForm(job, labels, onSave, extra) {
   const input = (name, attrs = {}) => el('input', { name, value: job[name] ?? '', autocomplete: 'off', ...attrs });
   // A drop-down of the company's own labels of one kind.
   const pick = (name, kind, none) =>
@@ -919,7 +916,7 @@ function jobForm(job, labels, submitLabel, onSave, extra) {
     el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
     el('label', {}, 'Walk-through date', input('walkthroughDate', { type: 'date' })),
     el('label', {}, 'Notes', notes),
-    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, submitLabel), extra),
+    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), extra),
   );
   return form;
 }
@@ -928,7 +925,7 @@ async function newJobScreen(me) {
   if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
   const labels = await api('GET', '/api/settings/statuses');
   // A new job starts in the first board group, so it never lands under "No group" by accident.
-  const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, 'Create job', async (body) => {
+  const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, async (body) => {
     const job = await api('POST', '/api/projects', body);
     go(`#/jobs/${job.id}`);
   }, el('a', { class: 'button', href: '#/jobs' }, 'Cancel'));
@@ -946,7 +943,7 @@ async function editJobScreen(me, id) {
     jobsView.archived = false;
     go('#/jobs', notice(archived ? `${job.name} was archived.` : `${job.name} is back on the board.`));
   };
-  const form = jobForm(job, labels, 'Save', async (body) => {
+  const form = jobForm(job, labels, async (body) => {
     await api('PATCH', `/api/projects/${job.id}`, body);
     go(`#/jobs/${job.id}`, notice('Saved.'));
   }, el('a', { class: 'button', href: `#/jobs/${job.id}` }, 'Cancel'));
@@ -2184,7 +2181,7 @@ async function settingsScreen(me, message, jumpTo) {
       },
     },
     fields.nodes,
-    el('button', { type: 'submit', class: 'primary' }, 'Save company details'),
+    el('button', { type: 'submit', class: 'primary' }, 'Save'),
   );
   // Office staff can see the details but only an owner can change them.
   if (!isOwner) for (const control of companyForm.querySelectorAll('input, button')) control.disabled = true;
@@ -2270,20 +2267,13 @@ function inviteSection(reload, invitations, created) {
               el('span', { class: 'chip' }, ROLE_LABELS[inv.role] ?? inv.role),
               inv.role === 'crew' && el('span', { class: 'chip' }, SCOPE_LABELS[inv.jobScope]),
               el('span', { class: 'spacer' }),
-              el(
-                'button',
-                {
-                  type: 'button',
-                  class: 'quiet',
-                  'aria-label': `Cancel invitation for ${inv.email}`,
+              iconButton('trash', `Cancel invitation for ${inv.email}`, {
                   onclick: async (e) => {
-                    e.target.disabled = true;
+                    e.currentTarget.disabled = true;
                     await api('DELETE', `/api/invitations/${inv.id}`).catch(() => {});
                     await reload();
                   },
-                },
-                'Cancel',
-              ),
+              }),
             ),
             el('span', { class: 'meta' }, `Pending · expires ${new Date(inv.expiresAt).toLocaleDateString()}`),
           ),

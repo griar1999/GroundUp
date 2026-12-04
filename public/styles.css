@@ -430,3 +430,7 @@ html { overscroll-behavior-y: contain; }
 .puller.spin svg { animation: puller-spin 0.7s linear infinite; }
 @keyframes puller-spin { to { transform: rotate(-360deg); } }
 @media (prefers-reduced-motion: reduce) { .puller.spin svg { animation: none; } }
+
+/* Sign out in the dark header: a light icon, no box. */
+.header .icon-btn { color: #fff; border-color: transparent; background: transparent; flex: 0 0 auto; }
+.header .icon-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }

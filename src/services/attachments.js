@@ -19,9 +19,13 @@
 //     downloaded (INLINE_TYPES below), so their contents never run or render
 //     inside the Metivo site.
 //   * Files are added and removed, never edited.
+//   * The bytes are kept in object storage (src/services/storage.js); this
+//     table holds the rest. Files from before 0025 may still carry their
+//     bytes in file_base64, so reading handles both.
 
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
+import { fileKey } from './storage.js';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 // Which table each kind of line lives in, and the attachments column pointing at it.
@@ -91,8 +95,9 @@ export async function listCheckAttachments(tx) {
  * Clips a file to a step, payment or cost of this job, or to a check.
  * @param projectId the job; null only for ownerKind 'check', whose job (if any) is read from the check
  * @param input { ownerKind: 'task'|'payment'|'cost'|'check', ownerId, fileName, fileBase64 }
+ * @param files where the bytes go (src/services/storage.js)
  */
-export async function addAttachment(tx, ctx, projectId, input) {
+export async function addAttachment(tx, ctx, projectId, input, files) {
   const owner = OWNERS[input.ownerKind];
   if (!owner || (input.ownerKind === 'check') !== (projectId === null) || typeof input.ownerId !== 'string' || !UUID.test(input.ownerId)) {
     throw invalid('Choose the line to attach the file to.');
@@ -115,26 +120,43 @@ export async function addAttachment(tx, ctx, projectId, input) {
   const mime = sniff(bytes, fileName);
   if (!mime) throw invalid('Attach a PDF, a photo (JPEG or PNG), an Excel file or a CSV file.');
 
-  const { rows } = await tx.query(
-    `INSERT INTO attachments (company_id, project_id, ${owner.column}, file_name, mime, size_bytes, file_base64, uploaded_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING ${LIST_COLUMNS}`,
-    [ctx.companyId, line.project_id, input.ownerId, fileName, mime, bytes.length, input.fileBase64, ctx.userId],
-  );
+  // The bytes are stored first, under a key made from checked ids. If the
+  // row then fails to save, the stray object is removed again.
+  const id = crypto.randomUUID();
+  const key = fileKey(ctx.companyId, line.project_id, id);
+  await files.put(key, bytes, mime);
+  let rows;
+  try {
+    ({ rows } = await tx.query(
+      `INSERT INTO attachments (id, company_id, project_id, ${owner.column}, file_name, mime, size_bytes, storage_key, uploaded_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING ${LIST_COLUMNS}`,
+      [id, ctx.companyId, line.project_id, input.ownerId, fileName, mime, bytes.length, key, ctx.userId],
+    ));
+  } catch (err) {
+    await files.delete(key).catch(() => {});
+    throw err;
+  }
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'attachment.added', target: `${line.label}: ${fileName}` });
   return rows[0];
 }
 
 /** The file itself, for someone who may see its line. */
-export async function getAttachmentFile(tx, id) {
-  const row = (await tx.query('SELECT file_name, mime, file_base64 FROM attachments WHERE id = $1', [id])).rows[0];
+export async function getAttachmentFile(tx, id, files) {
+  // The database decides whether this person may have the file; only then
+  // are its bytes fetched from storage.
+  const row = (await tx.query('SELECT file_name, mime, file_base64, storage_key FROM attachments WHERE id = $1', [id])).rows[0];
   if (!row) throw notFound();
-  return { fileName: row.file_name, mime: row.mime, bytes: bytesOf(row.file_base64) };
+  const bytes = row.storage_key ? await files.get(row.storage_key) : bytesOf(row.file_base64);
+  if (!bytes) throw notFound();
+  return { fileName: row.file_name, mime: row.mime, bytes };
 }
 
+/** @returns the storage key to remove once the change is saved, or null */
 export async function deleteAttachment(tx, ctx, id) {
-  const { rows } = await tx.query('DELETE FROM attachments WHERE id = $1 RETURNING file_name', [id]);
+  const { rows } = await tx.query('DELETE FROM attachments WHERE id = $1 RETURNING file_name, storage_key', [id]);
   // Not found covers "not yours to remove" too: row-level security hides the row.
   if (rows.length === 0) throw notFound();
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'attachment.removed', target: rows[0].file_name });
+  return rows[0].storage_key;
 }

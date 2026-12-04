@@ -44,6 +44,7 @@ import * as clients from './services/clients.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
+import { memoryStorage } from './services/storage.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -64,7 +65,8 @@ async function jsonBody(c) {
   throw new HttpError(400, 'invalid_json', 'Request body must be a JSON object.');
 }
 
-export function createApp({ db, resolveSession, auth, mailer = createMailer() }) {
+// files: where file contents are kept (src/services/storage.js); memory unless given.
+export function createApp({ db, resolveSession, auth, mailer = createMailer(), files = memoryStorage() }) {
   const app = new Hono();
   // Links in emails point back at the address this request came in on.
   const originOf = (c) => new URL(c.req.url).origin;
@@ -545,7 +547,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
 
   app.post('/api/checks/:id/attachments', tenant('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return attachments.addAttachment(tx, ctx, null, { ownerKind: 'check', ownerId: idParam(c, 'check_not_found'), fileName: body.fileName, fileBase64: body.fileBase64 });
+    return attachments.addAttachment(tx, ctx, null, { ownerKind: 'check', ownerId: idParam(c, 'check_not_found'), fileName: body.fileName, fileBase64: body.fileBase64 }, files);
   }));
 
   app.get('/api/projects/:id/checks', tenant('financials.view', (c, tx) => checks.listChecks(tx, { projectId: idParam(c, 'project_not_found') })));
@@ -568,7 +570,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
       ownerId: body.ownerId,
       fileName: body.fileName,
       fileBase64: body.fileBase64,
-    });
+    }, files);
   }));
 
   // Bytes, not JSON, so this route does the tenant steps itself. The type sent
@@ -577,7 +579,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
   app.get('/api/attachments/:id/file', async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
-    const file = await withTenant(db, ctx, (tx) => attachments.getAttachmentFile(tx, idParam(c, 'attachment_not_found')));
+    const file = await withTenant(db, ctx, (tx) => attachments.getAttachmentFile(tx, idParam(c, 'attachment_not_found'), files));
     return c.body(file.bytes, 200, {
       'Content-Type': file.mime,
       // Only PDFs and pictures are shown in the browser; spreadsheets download.
@@ -589,9 +591,14 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
 
   // Removing needs the same permission as attaching; without it the database
   // hides the row from the delete and the answer is "not found".
-  app.delete('/api/attachments/:id', tenant('projects.view', async (c, tx, ctx) => {
-    await attachments.deleteAttachment(tx, ctx, idParam(c, 'attachment_not_found'));
-  }));
+  // The bytes are removed from storage only after the row is gone for good.
+  app.delete('/api/attachments/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const key = await withTenant(db, ctx, (tx) => attachments.deleteAttachment(tx, ctx, idParam(c, 'attachment_not_found')));
+    if (key) await files.delete(key).catch(() => console.error('Stored file not removed'));
+    return c.body(null, 204);
+  });
 
   // A new link is emailed again when the document has a client email.
   app.post('/api/documents/:id/link', tenantThen('financials.edit', async (c, tx, ctx) => withWording(tx, await documents.renewLink(tx, ctx, idParam(c, 'document_not_found'))), emailSigningLink));

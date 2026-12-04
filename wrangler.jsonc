@@ -3,7 +3,7 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  "routes": [{ "pattern": "app.heygroundup.com", "custom_domain": true }],
+  "routes": [{ "pattern": "app.metivo.io", "custom_domain": true }, { "pattern": "app.heygroundup.com", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
   "assets": {
@@ -11,6 +11,7 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/auth/*"]
   },
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "groundup-files" }],
   "triggers": { "crons": ["0 16 * * *"] },
   "observability": { "enabled": true },
   "vars": { "WORKOS_CLIENT_ID": "client_01M8Z3N4J2DEPGYFK3KFH29CPG" }

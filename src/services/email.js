@@ -1,12 +1,12 @@
 // src/services/email.js
-// Sends GroundUp's own emails through Resend (https://resend.com): team
+// Sends Metivo's own emails through Resend (https://resend.com): team
 // invitations, signing links for contracts and change orders, the "it has
 // been signed" note back to the sender, invoices and milestone reminders. Called from the routes in
 // src/app.js after the database work has been saved. Reads/writes no tables.
 //
 // Configuration, set on the Worker (src/worker.js):
 //   RESEND_API_KEY  secret  the Resend API key
-//   EMAIL_FROM      var     optional sender, e.g. "GroundUp <noreply@heygroundup.com>"
+//   EMAIL_FROM      var     optional sender, e.g. "Metivo <noreply@heygroundup.com>"
 //
 // Rules:
 //   * Email is a convenience, never the record. A message that fails to send
@@ -18,14 +18,16 @@
 //     into the HTML part, and line breaks are stripped from subjects, so no
 //     one can inject markup or extra headers into a message.
 //   * Messages sent on a company's behalf show that company as the sender's
-//     name ("Elite Construction via GroundUp") while the address stays
-//     GroundUp's, the only one verified for sending. Sending from a company's
+//     name ("Elite Construction via Metivo") while the address stays
+//     Metivo's, the only one verified for sending. Sending from a company's
 //     own address needs that company's domain verified with Resend first;
 //     that is planned for when outside companies join, not built yet.
 //   * The links in these emails are the same one-time or secret links the app
 //     shows; they are sent only to the address the sender chose.
 
-const DEFAULT_FROM = 'GroundUp <noreply@heygroundup.com>';
+// The product is named Metivo; the address is still on heygroundup.com, the
+// only domain set up for sending, until a Metivo domain is bought and verified.
+const DEFAULT_FROM = 'Metivo <noreply@heygroundup.com>';
 
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const oneLine = (value) => String(value).replace(/[\r\n]+/g, ' ').trim();
@@ -51,7 +53,7 @@ export function createMailer({ apiKey, from, fetchImpl = fetch } = {}) {
         const res = await fetchImpl('https://api.resend.com/emails', {
           method: 'POST',
           headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ from: shownAs ? `${shownAs} via GroundUp <${address}>` : sender, to: [to], subject: oneLine(subject).slice(0, 200), text, html, reply_to: replyTo || undefined }),
+          body: JSON.stringify({ from: shownAs ? `${shownAs} via Metivo <${address}>` : sender, to: [to], subject: oneLine(subject).slice(0, 200), text, html, reply_to: replyTo || undefined }),
         });
         // The status is logged, never the message: it contains a private link.
         if (!res.ok) console.error(`Email not sent: Resend answered ${res.status}`);
@@ -83,8 +85,8 @@ export function invitationEmail({ to, companyName, inviterName, link, days }) {
     to,
     fromName: companyName,
     ...message(
-      `Join ${oneLine(companyName)} on GroundUp`,
-      [`${oneLine(inviterName) || 'Your company'} invited you to join ${oneLine(companyName)} on GroundUp.`],
+      `Join ${oneLine(companyName)} on Metivo`,
+      [`${oneLine(inviterName) || 'Your company'} invited you to join ${oneLine(companyName)} on Metivo.`],
       link,
       'Accept the invitation',
       `This link works once, only for ${to}, for ${days} days. If you were not expecting it, you can ignore this email.`,

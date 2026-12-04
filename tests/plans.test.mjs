@@ -1,4 +1,4 @@
-// Plans, modules and the GroundUp admin (src/services/plans.js, src/modules.js).
+// Plans, modules and the Metivo admin (src/services/plans.js, src/modules.js).
 // A plan decides which modules a company may use, the owner may switch
 // included ones off, and only the platform admin may change plans.
 
@@ -15,8 +15,8 @@ async function setup() {
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'office' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
-  // gus is the GroundUp admin: flagged by hand, exactly as in production.
-  await call('gus', 'POST', '/api/signup', { companyName: 'GroundUp HQ' });
+  // gus is the Metivo admin: flagged by hand, exactly as in production.
+  await call('gus', 'POST', '/api/signup', { companyName: 'Metivo HQ' });
   await db.query("UPDATE users SET is_platform_admin = true WHERE email = 'gus@example.com'");
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626' })).body;
   return { db, call, job };
@@ -44,7 +44,7 @@ test('new companies start on the starting plan with everything on', async () => 
   assert.equal(me.current.planModules, undefined);
 });
 
-test('only the GroundUp admin reaches the admin routes, and sees no client data', async () => {
+test('only the Metivo admin reaches the admin routes, and sees no client data', async () => {
   const { call } = await setup();
   for (const who of ['alice', 'dana']) {
     assert.equal((await call(who, 'GET', '/api/admin/companies')).status, 404);
@@ -52,7 +52,7 @@ test('only the GroundUp admin reaches the admin routes, and sees no client data'
   }
   assert.equal((await call('gus', 'GET', '/api/me')).body.admin, true);
   const list = (await call('gus', 'GET', '/api/admin/companies')).body;
-  assert.deepEqual(list.map((c) => [c.name, c.people, c.jobs]), [['Alpha Builders', 2, 1], ['Beta Construction', 1, 0], ['GroundUp HQ', 1, 0]]);
+  assert.deepEqual(list.map((c) => [c.name, c.people, c.jobs]), [['Alpha Builders', 2, 1], ['Beta Construction', 1, 0], ['Metivo HQ', 1, 0]]);
   assert.deepEqual(Object.keys(list[0]).sort(), ['createdAt', 'id', 'jobs', 'name', 'people', 'planId']);
   // Being the admin gives no way into another company's records.
   assert.equal((await call('gus', 'GET', '/api/projects', undefined, { 'x-company-id': list[0].id })).status, 403);

@@ -118,7 +118,7 @@ export async function createDocument(tx, ctx, projectId, input) {
   const title = text(input.title, 120, 'Enter a title of 1 to 120 characters.', { required: true });
   const body = text(input.body, 8000, 'The description can be up to 8,000 characters.');
   const recipient = text(input.recipientName, 120, 'The client name can be up to 120 characters.');
-  // Optional: where GroundUp emails the signing link (src/services/email.js).
+  // Optional: where Metivo emails the signing link (src/services/email.js).
   const recipientEmail = text(input.recipientEmail, 254, 'The client email is too long.').toLowerCase();
   if (recipientEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) throw invalid('Enter a valid client email, like name@example.com.');
 
@@ -286,7 +286,7 @@ export async function publicSign(db, token, { name, strokes, agree }, from) {
         [d.project_id, d.company_id],
       );
     }
-    // No actor: the signer is the client, who is not a GroundUp user.
+    // No actor: the signer is the client, who is not a Metivo user.
     await recordAudit(tx, { companyId: d.company_id, actorUserId: null, action: 'document.signed', target: `${d.project_name}: ${d.title}`, detail: { signedName } });
     // Who to tell: the person who sent it. Kept apart from `view` so their
     // address never reaches the client's browser.

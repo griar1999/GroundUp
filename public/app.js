@@ -1,5 +1,5 @@
 // public/app.js
-// All GroundUp screens so far, drawn in the browser from the API:
+// All Metivo screens so far, drawn in the browser from the API:
 //   signed out            -> Welcome: Sign in / Create account (links to
 //                            /auth/login and /auth/signup)
 //   signed in, no company -> Set up, step 1: company details (POST /api/signup)
@@ -37,7 +37,7 @@
 //                            POST/DELETE /api/invitations)
 //   job page, paper clips -> files on a step, payment or cost
 //                            (/api/projects/:id/attachments, /api/attachments/:id)
-//   #/admin, #/admin/plans -> GroundUp admin (platform admin only): companies
+//   #/admin, #/admin/plans -> Metivo admin (platform admin only): companies
 //                            and plans (/api/admin/*)
 //   #/settings/templates  -> Templates: the company's wording for documents
 //                            and emails (/api/templates)
@@ -143,7 +143,7 @@ async function api(method, path, body) {
     try {
       res = await send();
     } catch {
-      throw new ApiError(0, 'offline', 'GroundUp could not be reached. Check your connection and try again.');
+      throw new ApiError(0, 'offline', 'Metivo could not be reached. Check your connection and try again.');
     }
   }
   if (res.status === 204) return null;
@@ -187,7 +187,7 @@ async function signOut() {
 }
 
 function brand() {
-  return el('span', { class: 'brand' }, el('img', { src: '/logo-dark.svg', alt: 'GroundUp', width: 28, height: 28 }), el('span', { class: 'brand-name', 'aria-hidden': 'true' }, 'GroundUp'));
+  return el('span', { class: 'brand' }, el('img', { src: '/logo-dark.svg', alt: 'Metivo', width: 28, height: 28 }), el('span', { class: 'brand-name', 'aria-hidden': 'true' }, 'Metivo'));
 }
 
 /** True when the company can use a module right now (its plan includes it
@@ -217,8 +217,8 @@ function header(pageName, me) {
         me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current?.companyId }, m.companyName)),
       ),
     me && !many && me.current && el('span', { class: 'who', title: me.current.companyName }, me.current.companyName),
-    // Only the GroundUp admin has this; the server checks again on every admin route.
-    me?.admin && el('a', { class: 'icon-btn', href: '#/admin', 'aria-label': 'GroundUp admin', title: 'GroundUp admin' }, icon('shield')),
+    // Only the Metivo admin has this; the server checks again on every admin route.
+    me?.admin && el('a', { class: 'icon-btn', href: '#/admin', 'aria-label': 'Metivo admin', title: 'Metivo admin' }, icon('shield')),
     me && iconButton('signout', 'Sign out', { onclick: signOut }),
   );
 }
@@ -256,7 +256,7 @@ function welcomeScreen(hasInvite) {
         'section',
         { class: 'card hero' },
         el('img', { class: 'hero-mark', src: '/logo.svg', alt: '', width: 56, height: 56 }),
-        el('h1', { class: 'hero-title' }, hasInvite ? 'You have been invited to GroundUp' : 'GroundUp'),
+        el('h1', { class: 'hero-title' }, hasInvite ? 'You have been invited to Metivo' : 'Metivo'),
         el(
           'p',
           { class: 'hero-lead' },
@@ -382,7 +382,7 @@ function companyStep(me, message) {
         el('p', { class: 'meta' }, `Signed in as ${me.signedInAs.email}. You will be the owner.`),
         form,
       ),
-      el('p', { class: 'meta center' }, 'Joining a company that already uses GroundUp? Open the invitation link you were sent instead.'),
+      el('p', { class: 'meta center' }, 'Joining a company that already uses Metivo? Open the invitation link you were sent instead.'),
     ),
   );
   fields.first.focus();
@@ -591,7 +591,7 @@ window.addEventListener('hashchange', () => route());
 // --- Pull down to refresh ------------------------------------------------------
 // Like a phone app: at the top of a screen, pull down (finger) or keep
 // scrolling up (trackpad or wheel) and the screen loads its data again. This
-// matters most when GroundUp is opened from the home screen, where the
+// matters most when Metivo is opened from the home screen, where the
 // browser's own refresh is not available.
 
 const PULL_NEEDED = 70; // how far the marker must come down, in pixels
@@ -1916,7 +1916,7 @@ function documentsCard(job, documents, canEdit, templates, money) {
           el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
           el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
           el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
-          // Filled in from the job; with an address GroundUp emails the signing link itself.
+          // Filled in from the job; with an address Metivo emails the signing link itself.
           el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '' })),
           el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
           el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 6, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
@@ -2498,7 +2498,7 @@ async function checksScreen(me, message) {
 
 // --- Templates (Settings > Templates) -------------------------------------------
 // A company's own wording: documents it sends for signature, and the emails
-// GroundUp sends for it. Fields are written {{Like this}}. Document fields are
+// Metivo sends for it. Fields are written {{Like this}}. Document fields are
 // filled in here when a template is picked on a job; message fields are
 // filled in by the server when the email goes out (src/services/templates.js,
 // which also holds the same two field lists). Reads/writes /api/templates.
@@ -2651,8 +2651,8 @@ async function templatesScreen(me, which, message) {
   );
 }
 
-// --- Modules (Settings) and the GroundUp admin --------------------------------
-// Three levels (db/migrations/0018_plans_and_modules.sql): GroundUp sets what
+// --- Modules (Settings) and the Metivo admin --------------------------------
+// Three levels (db/migrations/0018_plans_and_modules.sql): Metivo sets what
 // each plan includes, a company's owner switches included modules on or off,
 // and crew access stays with the company. The server enforces all of it
 // (src/modules.js, src/services/plans.js); these screens only show it.
@@ -2705,7 +2705,7 @@ function modulesCard(data, isOwner) {
 const adminView = { query: '', plan: null };
 
 /**
- * The GroundUp admin: every client company with its plan, and what each plan
+ * The Metivo admin: every client company with its plan, and what each plan
  * includes. Only for the person flagged as platform admin; everyone else gets
  * "not found" from the server. Shows names, plans and counts only, never a
  * client's jobs, money or documents.
@@ -2717,7 +2717,7 @@ async function adminScreen(me, tab) {
   const problem = el('div', {});
   const fail = (err) => problem.replaceChildren(notice(err.message, 'error'));
   const top = [
-    el('header', { class: 'header' }, brand(), el('h1', { class: 'page-name' }, onPlans ? 'Plans' : 'Companies'), el('span', { class: 'spacer' }), el('span', { class: 'who' }, 'GroundUp admin'), iconButton('signout', 'Sign out', { onclick: signOut })),
+    el('header', { class: 'header' }, brand(), el('h1', { class: 'page-name' }, onPlans ? 'Plans' : 'Companies'), el('span', { class: 'spacer' }), el('span', { class: 'who' }, 'Metivo admin'), iconButton('signout', 'Sign out', { onclick: signOut })),
     el(
       'nav',
       { class: 'tabs', 'aria-label': 'Admin sections' },
@@ -3133,7 +3133,7 @@ async function settingsScreen(me, message, jumpTo) {
         'section',
         { class: 'card', 'aria-label': 'Check register' },
         el('h2', {}, 'Check register'),
-        el('div', { class: 'opt on', role: 'img', 'aria-label': 'Kept in GroundUp: selected' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Kept in GroundUp'))),
+        el('div', { class: 'opt on', role: 'img', 'aria-label': 'Kept in Metivo: selected' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Kept in Metivo'))),
         el('div', { class: 'opt', role: 'img', 'aria-label': 'Synced from a Google Sheet: not connected yet' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Synced from a Google Sheet'), el('span', { class: 'meta' }, 'Not connected'))),
       ),
       el(
@@ -3530,4 +3530,4 @@ async function start() {
   return route();
 }
 
-start().catch(() => show(header('', null), el('main', { class: 'main narrow' }, notice('GroundUp could not load. Check your connection and refresh the page.', 'error'))));
+start().catch(() => show(header('', null), el('main', { class: 'main narrow' }, notice('Metivo could not load. Check your connection and refresh the page.', 'error'))));

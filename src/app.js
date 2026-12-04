@@ -1,5 +1,5 @@
 // src/app.js
-// The GroundUp HTTP API. Builds a Hono app from two injected pieces:
+// The Metivo HTTP API. Builds a Hono app from two injected pieces:
 //   db              database handle (see src/db/tenant.js for its shape)
 //   resolveSession  async (Request) => { subject, email, name, mfa } | null
 //                   Verifies the login provider's session. Tests pass a fake;
@@ -15,7 +15,7 @@
 //   4. permission check  -> 403 unless the role or an owner's grant allows it
 //   5. withTenant        -> runs the handler locked to that company
 // Step 3 also refuses routes of a module the company's plan lacks or its
-// owner switched off (src/modules.js). /api/admin is the GroundUp admin's.
+// owner switched off (src/modules.js). /api/admin is the Metivo admin's.
 //
 // Security decisions:
 //   * Identity, company and role never come from request headers or bodies.
@@ -81,7 +81,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
 
   // --- Signing links (the client; no login) -----------------------------------
   // Registered before the sign-in check below on purpose: the client who signs
-  // a contract has no GroundUp account. The 64-character secret in the link is
+  // a contract has no Metivo account. The 64-character secret in the link is
   // the only key, and each handler can reach only the one document it names
   // (src/services/documents.js). Nothing here trusts a cookie, so there is no
   // session for another site to ride on; answers are never cached.
@@ -219,14 +219,14 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
       // in even before the person has a company (user is null until then).
       signedInAs: { email: session.email, name: session.name ?? '' },
       user: user ? { id: user.id, email: user.email, fullName: user.full_name } : null,
-      // True only for the GroundUp admin; the admin routes check it again.
+      // True only for the Metivo admin; the admin routes check it again.
       admin: user?.isPlatformAdmin === true,
       memberships,
       current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants) } : null,
     });
   });
 
-  // --- GroundUp admin (plans and companies) -------------------------------------
+  // --- Metivo admin (plans and companies) -------------------------------------
   // Not a company role: users.is_platform_admin, set by hand in the database.
   // Everyone else gets 404 so the routes do not even confirm they exist.
   // These cross companies, so they run with withSystem; src/services/plans.js

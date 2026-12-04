@@ -1,5 +1,5 @@
 // scripts/dev.mjs
-// Runs GroundUp on this computer for trying the screens: `npm run dev`, then
+// Runs Metivo on this computer for trying the screens: `npm run dev`, then
 // open http://localhost:8787. Nothing here is deployed; production wiring is
 // src/worker.js.
 //
@@ -39,7 +39,7 @@ const devWorkos = {
 
 const db = new PGlite();
 await migrate(db);
-// Olivia doubles as the GroundUp admin here so the admin screens can be
+// Olivia doubles as the Metivo admin here so the admin screens can be
 // tried. In production the flag is set by hand in the database.
 await db.query("INSERT INTO users (auth_subject, email, full_name, is_platform_admin) VALUES ('dev_olivia', 'olivia.owner@example.com', 'Olivia Owner', true)");
 const auth = createAuth({ db, workos: devWorkos });
@@ -61,4 +61,4 @@ app.use('/*', serveStatic({ root: './public' }));
 // /invite get the app shell.
 app.get('*', serveStatic({ path: './public/index.html' }));
 
-serve({ fetch: app.fetch, port: PORT }, () => console.log(`GroundUp dev server: http://localhost:${PORT}`));
+serve({ fetch: app.fetch, port: PORT }, () => console.log(`Metivo dev server: http://localhost:${PORT}`));

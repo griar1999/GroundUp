@@ -2,8 +2,8 @@
 // Plans and modules. Serves three callers in src/app.js:
 //   * /api/modules            the Modules card in a company's Settings: what
 //                             the plan includes, and the owner's switches.
-//   * /api/admin/companies    the GroundUp admin: every company and its plan.
-//   * /api/admin/plans        the GroundUp admin: what each plan includes.
+//   * /api/admin/companies    the Metivo admin: every company and its plan.
+//   * /api/admin/plans        the Metivo admin: what each plan includes.
 // Reads/writes: plans, companies (plan_id, modules_off), audit_log; counts
 // memberships and projects for the admin's company list.
 //
@@ -70,7 +70,7 @@ export async function setModule(tx, ctx, key, on) {
   return companyModules(tx);
 }
 
-// --- GroundUp admin (withSystem; caller already verified as platform admin) ---
+// --- Metivo admin (withSystem; caller already verified as platform admin) ---
 
 /** Every company with its plan and head counts. No client data beyond that. */
 export async function adminListCompanies(tx) {

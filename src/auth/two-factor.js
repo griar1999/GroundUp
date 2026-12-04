@@ -1,0 +1,37 @@
+// src/auth/two-factor.js
+// Decides whether a completed WorkOS sign-in satisfied GroundUp's rule that
+// every user, crew included, signs in with two factors. Called once per
+// sign-in by src/auth/routes.js; the answer is stored on the session row.
+//
+// Why this exists: WorkOS does not put a "passed two-factor" marker in what it
+// returns to us, so we work it out from two facts it does give us: how the
+// person signed in, and which second factors they have set up.
+//
+// The rule, deliberately fail-closed (anything not listed is refused):
+//   * Passkey: accepted on its own. A passkey is something you have (the
+//     device) unlocked by something you are or know (fingerprint, face, PIN),
+//     and cannot be phished. The build plan makes passkeys the default.
+//   * Password or emailed code: accepted only if the person has an
+//     authenticator app set up with WorkOS. WorkOS challenges an enrolled
+//     person for their code before it completes the sign-in, and "Require MFA"
+//     in the WorkOS dashboard forces everyone else to enrol first.
+//   * Everything else (Google and other social sign-in, company SSO, support
+//     impersonation, migrated sessions): refused until someone has confirmed
+//     how WorkOS applies two-factor to that method and added it here on
+//     purpose. Do not add an opt-out.
+
+const FIRST_FACTOR_METHODS = new Set(['Password', 'MagicAuth']);
+
+/**
+ * @param {{ method: string|null, impersonated: boolean, factors: Array<{ type?: string }> }} signIn
+ * @returns {{ ok: true } | { ok: false, reason: string }}
+ */
+export function checkTwoFactor({ method, impersonated, factors }) {
+  if (impersonated || method === 'Impersonation') return { ok: false, reason: 'impersonation_not_allowed' };
+  if (method === 'Passkey') return { ok: true };
+  if (FIRST_FACTOR_METHODS.has(method)) {
+    const hasAuthenticator = Array.isArray(factors) && factors.some((f) => f?.type === 'totp');
+    return hasAuthenticator ? { ok: true } : { ok: false, reason: 'no_second_factor' };
+  }
+  return { ok: false, reason: 'sign_in_method_not_allowed' };
+}

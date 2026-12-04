@@ -99,7 +99,7 @@ body {
 .chip.off { color: var(--danger); border-color: var(--danger); background: var(--surface); }
 
 label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
-input, select, button, .button {
+input, select, textarea, button, .button {
   font: inherit;
   min-height: 40px;
   border-radius: 8px;
@@ -109,7 +109,8 @@ input, select, button, .button {
   color: var(--text);
   max-width: 100%;
 }
-input, select { width: 100%; }
+input, select, textarea { width: 100%; }
+textarea { resize: vertical; line-height: 1.4; }
 button, .button {
   cursor: pointer;
   text-decoration: none;
@@ -197,3 +198,45 @@ button.small { padding: 4px 12px; font-size: 14px; }
 /* Tick box with its label beside it. The whole row is the 40px touch target. */
 label.check { display: flex; align-items: center; gap: 10px; min-height: 40px; text-align: left; color: var(--text); font-size: 15px; cursor: pointer; }
 label.check input { width: 22px; height: 22px; min-height: 0; padding: 0; flex: 0 0 auto; accent-color: var(--accent); }
+
+/* Section tabs under the header (Jobs, Team). Always visible: no menu to open. */
+.tabs { display: flex; gap: 4px; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.tab {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--muted);
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+.tab[aria-current="page"] { color: var(--text); border-bottom-color: var(--action); }
+
+/* A long job name in the header shortens instead of pushing Sign out away. */
+/* min-width keeps short names (Jobs, Team) whole; only long job names shorten. */
+.page-name { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* On a narrow phone the company name gives way before the page name does. */
+.header .who { flex-shrink: 1000; }
+
+/* Job board. */
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; }
+.toolbar input { flex: 1 1 180px; width: auto; }
+.groups, .group { display: grid; gap: 10px; }
+.group-title { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; font-size: 15px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; background: var(--border); flex: 0 0 auto; }
+a.card.job { color: inherit; text-decoration: none; gap: 2px; }
+a.card.job:hover { border-color: var(--muted); }
+.center-self { justify-self: center; }
+a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height: 40px; display: inline-flex; align-items: center; justify-self: start; }
+
+/* One job. */
+.grid-2 { display: grid; gap: 10px; }
+@media (min-width: 360px) {
+  .grid-2 { grid-template-columns: 1fr 1fr; }
+}
+.notes { white-space: pre-wrap; }
+.tasks .task { display: flex; align-items: center; gap: 10px; }
+.tasks .task .check { flex: 1 1 auto; min-width: 0; }
+.task-title.done { text-decoration: line-through; color: var(--muted); }
+.due { display: block; }

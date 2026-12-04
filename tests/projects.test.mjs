@@ -1,0 +1,177 @@
+// tests/projects.test.mjs
+// Phase 2 checks for the job board (src/services/projects.js, /api/projects,
+// db/migrations/0007_projects.sql): creating and editing jobs and checklist
+// items, who may change them, and that one company can never see, change or
+// point at another company's jobs, tasks or phase labels. Run with `npm test`.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb, testApp, person } from './helpers.mjs';
+import { withTenant } from '../src/db/tenant.js';
+
+async function setup() {
+  const db = await freshDb();
+  const sessions = { alice: person('alice'), bob: person('bob'), dana: person('dana') };
+  const { call } = testApp(db, sessions);
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  // Dana is crew at Alpha.
+  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' })).body;
+  await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
+  const phases = async (user) => (await call(user, 'GET', '/api/settings/statuses')).body.filter((s) => s.kind === 'phase');
+  const ctxFor = async (user) => {
+    const me = (await call(user, 'GET', '/api/me')).body;
+    return { companyId: me.current.companyId, userId: me.user.id, role: me.current.role, permissions: me.current.permissions };
+  };
+  return { db, call, phases, ctxFor };
+}
+
+test('a job can be created, edited, given checklist items and archived', async () => {
+  const { call, phases } = await setup();
+  const [permits, , construction] = await phases('alice');
+
+  const made = await call('alice', 'POST', '/api/projects', {
+    name: '  Maple St. Remodel ', jobNumber: '24-017', clientName: 'J. Ortiz', address: '12 Maple St',
+    phaseId: permits.id, startDate: '2026-03-03', endDate: '2026-05-15', notes: 'Kitchen and bath',
+  });
+  assert.equal(made.status, 200);
+  assert.equal(made.body.name, 'Maple St. Remodel');
+  // Dates come back exactly as entered, with no time-zone shift.
+  assert.equal(made.body.startDate, '2026-03-03');
+  assert.equal(made.body.endDate, '2026-05-15');
+  assert.equal(made.body.archived, false);
+  const id = made.body.id;
+
+  const t1 = (await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'Order cabinets', dueDate: '2026-03-10' })).body;
+  const t2 = (await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'Rough plumbing' })).body;
+  assert.equal(t1.dueDate, '2026-03-10');
+  assert.equal(t2.sortOrder, t1.sortOrder + 1);
+  assert.equal((await call('alice', 'PATCH', `/api/tasks/${t1.id}`, { isDone: true })).body.isDone, true);
+  // Ticking an item must not wipe its due date; null clears it on purpose.
+  assert.equal((await call('alice', 'GET', `/api/projects/${id}`)).body.tasks[0].dueDate, '2026-03-10');
+  assert.equal((await call('alice', 'PATCH', `/api/tasks/${t1.id}`, { dueDate: null })).body.dueDate, null);
+
+  const moved = await call('alice', 'PATCH', `/api/projects/${id}`, { phaseId: construction.id });
+  assert.equal(moved.body.phaseId, construction.id);
+  assert.equal(moved.body.name, 'Maple St. Remodel', 'fields that were not sent are left alone');
+
+  const board = (await call('alice', 'GET', '/api/projects')).body;
+  assert.equal(board.length, 1);
+  assert.equal(board[0].taskCount, 2);
+  assert.equal(board[0].doneCount, 1);
+
+  assert.equal((await call('alice', 'DELETE', `/api/tasks/${t2.id}`)).status, 204);
+  assert.equal((await call('alice', 'PATCH', `/api/projects/${id}`, { archived: true })).body.archived, true);
+  assert.equal((await call('alice', 'GET', '/api/projects')).body.length, 0, 'archived jobs leave the board');
+  assert.equal((await call('alice', 'GET', '/api/projects?archived=1')).body.length, 1);
+  assert.equal((await call('alice', 'PATCH', `/api/projects/${id}`, { archived: false })).body.archived, false);
+
+  const actions = (await call('alice', 'GET', '/api/audit')).body.map((a) => a.action);
+  for (const action of ['project.created', 'project.updated', 'project.archived', 'project.restored']) assert.ok(actions.includes(action), action);
+});
+
+test('bad job details are refused with a clear reason', async () => {
+  const { call, phases } = await setup();
+  const post = (body) => call('alice', 'POST', '/api/projects', body);
+  assert.equal((await post({ name: '   ' })).status, 400);
+  assert.equal((await post({})).status, 400);
+  assert.equal((await post({ name: 'x'.repeat(121) })).status, 400);
+  assert.equal((await post({ name: 'A', startDate: '03/03/2026' })).status, 400);
+  assert.equal((await post({ name: 'A', startDate: '2026-02-31' })).status, 400, 'not a real day');
+  assert.equal((await post({ name: 'A', startDate: '2026-05-01', endDate: '2026-04-01' })).status, 400);
+  assert.equal((await post({ name: 'A', notes: 42 })).status, 400);
+  // A payment label is not a phase.
+  const payment = (await call('alice', 'GET', '/api/settings/statuses')).body.find((s) => s.kind === 'payment');
+  assert.equal((await post({ name: 'A', phaseId: payment.id })).status, 400);
+  assert.equal((await post({ name: 'A', phaseId: 'nope' })).status, 400);
+
+  assert.equal((await post({ name: 'First', jobNumber: '24-001' })).status, 200);
+  const dup = await post({ name: 'Second', jobNumber: '24-001' });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.body.error, 'job_number_exists');
+  // Jobs without a number never clash with each other.
+  assert.equal((await post({ name: 'Third' })).status, 200);
+  assert.equal((await post({ name: 'Fourth' })).status, 200);
+
+  const id = (await call('alice', 'GET', '/api/projects')).body[0].id;
+  assert.equal((await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: '' })).status, 400);
+  assert.equal((await call('alice', 'PATCH', `/api/projects/${id}`, { name: '' })).status, 400);
+  assert.equal((await call('alice', 'GET', '/api/projects/not-an-id')).status, 404);
+  assert.equal((await phases('alice')).length, 5);
+});
+
+test('crew can see jobs but cannot change them, in the API or in the database', async () => {
+  const { db, call, ctxFor } = await setup();
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Oak Ave TI' })).body;
+  const task = (await call('alice', 'POST', `/api/projects/${job.id}/tasks`, { title: 'Demo' })).body;
+
+  assert.equal((await call('dana', 'GET', '/api/projects')).body.length, 1);
+  assert.equal((await call('dana', 'GET', `/api/projects/${job.id}`)).body.tasks.length, 1);
+  assert.equal((await call('dana', 'POST', '/api/projects', { name: 'Mine' })).status, 403);
+  assert.equal((await call('dana', 'PATCH', `/api/projects/${job.id}`, { name: 'Changed' })).status, 403);
+  assert.equal((await call('dana', 'POST', `/api/projects/${job.id}/tasks`, { title: 'X' })).status, 403);
+  assert.equal((await call('dana', 'PATCH', `/api/tasks/${task.id}`, { isDone: true })).status, 403);
+  assert.equal((await call('dana', 'DELETE', `/api/tasks/${task.id}`)).status, 403);
+
+  // Even if the API check were missing, the database refuses.
+  const ctx = await ctxFor('dana');
+  await withTenant(db, ctx, async (tx) => {
+    assert.equal((await tx.query("UPDATE projects SET name = 'Changed'")).affectedRows, 0);
+    assert.equal((await tx.query('DELETE FROM project_tasks')).affectedRows, 0);
+  });
+  await assert.rejects(
+    withTenant(db, ctx, (tx) => tx.query("INSERT INTO projects (company_id, name) VALUES ($1, 'Planted')", [ctx.companyId])),
+    /row-level security/,
+  );
+  // Nobody can delete a job outright: it can only be archived.
+  await assert.rejects(withTenant(db, await ctxFor('alice'), (tx) => tx.query('DELETE FROM projects')), /permission denied/);
+
+  // An owner can grant one person the right to edit jobs.
+  const dana = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'dana@example.com');
+  assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: ['projects.edit'] })).status, 200);
+  assert.equal((await call('dana', 'PATCH', `/api/tasks/${task.id}`, { isDone: true })).status, 200);
+});
+
+test('one company cannot see, change or point at another company\'s jobs', async () => {
+  const { db, call, phases, ctxFor } = await setup();
+  const alphaJob = (await call('alice', 'POST', '/api/projects', { name: 'Alpha job', jobNumber: '1' })).body;
+  const alphaTask = (await call('alice', 'POST', `/api/projects/${alphaJob.id}/tasks`, { title: 'Alpha task' })).body;
+  const [alphaPhase] = await phases('alice');
+
+  assert.deepEqual((await call('bob', 'GET', '/api/projects')).body, []);
+  assert.equal((await call('bob', 'GET', `/api/projects/${alphaJob.id}`)).status, 404);
+  assert.equal((await call('bob', 'PATCH', `/api/projects/${alphaJob.id}`, { name: 'Hacked' })).status, 404);
+  assert.equal((await call('bob', 'POST', `/api/projects/${alphaJob.id}/tasks`, { title: 'Planted' })).status, 404);
+  assert.equal((await call('bob', 'PATCH', `/api/tasks/${alphaTask.id}`, { isDone: true })).status, 404);
+  assert.equal((await call('bob', 'DELETE', `/api/tasks/${alphaTask.id}`)).status, 404);
+  // Bob cannot use Alpha's phase label on his own job, and the same job
+  // number in two companies is fine.
+  assert.equal((await call('bob', 'POST', '/api/projects', { name: 'Beta job', phaseId: alphaPhase.id })).status, 400);
+  assert.equal((await call('bob', 'POST', '/api/projects', { name: 'Beta job', jobNumber: '1' })).status, 200);
+
+  // The database refuses the same things even with the service bypassed.
+  const bob = await ctxFor('bob');
+  await withTenant(db, bob, async (tx) => {
+    assert.equal((await tx.query('SELECT * FROM projects')).rows.length, 1);
+    assert.equal((await tx.query('SELECT * FROM project_tasks')).rows.length, 0);
+  });
+  await assert.rejects(
+    withTenant(db, bob, (tx) => tx.query('INSERT INTO project_tasks (company_id, project_id, title) VALUES ($1, $2, $3)', [bob.companyId, alphaJob.id, 'Planted'])),
+    /foreign key/,
+  );
+  await assert.rejects(
+    withTenant(db, bob, (tx) => tx.query('UPDATE projects SET phase_id = $1', [alphaPhase.id])),
+    /foreign key/,
+  );
+  assert.equal((await call('alice', 'GET', `/api/projects/${alphaJob.id}`)).body.name, 'Alpha job');
+});
+
+test('deleting a phase label leaves its jobs on the board with no phase', async () => {
+  const { call, phases } = await setup();
+  const [phase] = await phases('alice');
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Keeps going', phaseId: phase.id })).body;
+  assert.equal((await call('alice', 'DELETE', `/api/settings/statuses/${phase.id}`)).status, 204);
+  const after = (await call('alice', 'GET', `/api/projects/${job.id}`)).body;
+  assert.equal(after.phaseId, null);
+  assert.equal(after.name, 'Keeps going');
+});

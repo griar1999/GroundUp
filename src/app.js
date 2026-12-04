@@ -30,6 +30,7 @@ import { effectivePermissions } from './permissions.js';
 import { loadIdentity, signUpCompany } from './services/companies.js';
 import * as members from './services/members.js';
 import * as settings from './services/settings.js';
+import * as projects from './services/projects.js';
 import { listAudit } from './services/audit.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -178,6 +179,46 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.delete('/api/invitations/:id', tenant('members.manage', async (c, tx, ctx) => {
     await members.revokeInvitation(tx, ctx, idParam(c, 'invitation_not_found'));
+  }));
+
+  // --- Jobs (the board) --------------------------------------------------------
+  // Everyone in the company can read jobs; changing them needs projects.edit.
+  // Request bodies are passed to the service as named fields only.
+
+  app.get('/api/projects', tenant('projects.view', (c, tx) => projects.listProjects(tx, { archived: c.req.query('archived') === '1' })));
+
+  app.get('/api/projects/:id', tenant('projects.view', (c, tx) => projects.getProject(tx, idParam(c, 'project_not_found'))));
+
+  const projectFields = (body) => ({
+    jobNumber: body.jobNumber,
+    name: body.name,
+    clientName: body.clientName,
+    address: body.address,
+    phaseId: body.phaseId,
+    startDate: body.startDate,
+    endDate: body.endDate,
+    notes: body.notes,
+    archived: body.archived,
+  });
+
+  app.post('/api/projects', tenant('projects.edit', async (c, tx, ctx) =>
+    projects.createProject(tx, ctx, projectFields(await jsonBody(c)))));
+
+  app.patch('/api/projects/:id', tenant('projects.edit', async (c, tx, ctx) =>
+    projects.updateProject(tx, ctx, idParam(c, 'project_not_found'), projectFields(await jsonBody(c)))));
+
+  app.post('/api/projects/:id/tasks', tenant('projects.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return projects.addTask(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, dueDate: body.dueDate });
+  }));
+
+  app.patch('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
+    const body = await jsonBody(c);
+    return projects.updateTask(tx, idParam(c, 'task_not_found'), { title: body.title, isDone: body.isDone, dueDate: body.dueDate });
+  }));
+
+  app.delete('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
+    await projects.deleteTask(tx, idParam(c, 'task_not_found'));
   }));
 
   // --- Board labels ----------------------------------------------------------

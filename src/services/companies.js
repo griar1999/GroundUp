@@ -13,6 +13,7 @@ import { withSystem } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
 import { DEFAULT_STATUS_OPTIONS } from './defaults.js';
 import { recordAudit } from './audit.js';
+import { enabledModules } from '../modules.js';
 
 /** Creates or refreshes our row for a signed-in person. */
 export async function upsertUser(tx, session) {
@@ -73,8 +74,9 @@ export async function signUpCompany(db, session, { companyName, ...details }) {
     const user = await upsertUser(tx, session);
     const company = (
       await tx.query(
-        `INSERT INTO companies (name, phone, address_line, city, region, postal_code, license_number, trade)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, name`,
+        // New companies start on the plan marked as the starting plan (0018).
+        `INSERT INTO companies (name, phone, address_line, city, region, postal_code, license_number, trade, plan_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (SELECT id FROM plans WHERE is_default)) RETURNING id, name`,
         [name, ...profile],
       )
     ).rows[0];
@@ -93,25 +95,27 @@ export async function signUpCompany(db, session, { companyName, ...details }) {
 
 /**
  * Looks up the signed-in person and their active memberships.
- * @returns {Promise<{ user: object|null, memberships: Array<{companyId, companyName, role, title, grants}> }>}
+ * @returns {Promise<{ user: object|null, memberships: Array<{companyId, companyName, role, title, grants, jobScope, plan, modules}> }>}
  *   user is null for someone who has logged in but not yet signed up a company
  *   or accepted an invitation.
  */
 export async function loadIdentity(db, session) {
   return withSystem(db, async (tx) => {
-    const user = (await tx.query('SELECT id, email, full_name FROM users WHERE auth_subject = $1', [session.subject])).rows[0];
+    const user = (await tx.query('SELECT id, email, full_name, is_platform_admin AS "isPlatformAdmin" FROM users WHERE auth_subject = $1', [session.subject])).rows[0];
     if (!user) return { user: null, memberships: [] };
     const { rows } = await tx.query(
       `SELECT m.company_id AS "companyId", c.name AS "companyName", m.role, m.title, m.granted_permissions AS grants,
               -- Only crew can be limited to their own jobs; anyone who runs
               -- jobs has to see them all, whatever an old setting says.
-              CASE WHEN m.role = 'crew' THEN m.job_scope ELSE 'all' END AS "jobScope"
-         FROM memberships m JOIN companies c ON c.id = m.company_id
+              CASE WHEN m.role = 'crew' THEN m.job_scope ELSE 'all' END AS "jobScope",
+              p.name AS plan, p.modules AS "planModules", c.modules_off AS "modulesOff"
+         FROM memberships m JOIN companies c ON c.id = m.company_id JOIN plans p ON p.id = c.plan_id
         WHERE m.user_id = $1 AND m.status = 'active'
         ORDER BY c.name`,
       [user.id],
     );
-    return { user, memberships: rows };
+    // modules: what the company can use right now (plan less owner switches).
+    return { user, memberships: rows.map(({ planModules, modulesOff, ...m }) => ({ ...m, modules: enabledModules(planModules, modulesOff) })) };
   });
 }
 

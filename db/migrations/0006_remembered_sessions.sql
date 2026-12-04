@@ -1,5 +1,5 @@
 -- 0006_remembered_sessions.sql
--- "Keep me signed in on this device" (the tick box on the welcome screen in
+-- "Remember me" (the tick box on the welcome screen in
 -- public/app.js; /auth/login?remember=1 in src/auth/routes.js; lifetimes in
 -- src/auth/sessions.js).
 --

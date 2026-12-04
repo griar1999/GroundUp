@@ -35,7 +35,7 @@ const INVITE_KEY = 'gu_invite';
 // skips the invite step, so a refresh returns to that step instead of losing
 // it. Tab-only on purpose: the step is never forced on a later visit.
 const SETUP_KEY = 'gu_setup';
-// localStorage: '1' when this device chose "Keep me signed in" on the welcome screen.
+// localStorage: '1' when this device chose "Remember me" on the welcome screen.
 const REMEMBER_KEY = 'gu_remember';
 
 const ROLE_LABELS = { owner: 'Owner', office: 'Office', pm: 'Project manager', crew: 'Crew' };
@@ -214,7 +214,7 @@ function welcomeScreen(hasInvite) {
           'label',
           { class: 'check' },
           el('input', { type: 'checkbox', id: 'remember', checked: remembered, onchange: (e) => setRemember(e.target.checked) }),
-          'Keep me signed in on this device for 30 days',
+          'Remember me',
         ),
         el('p', { class: 'meta' }, 'Every account is protected by two-factor sign-in: a passkey, or a password plus an authenticator app.'),
       ),

@@ -94,7 +94,7 @@ export function createAuth({ db, workos }) {
   const start = (screenHint) => async (c) => {
     const state = randomToken();
     const verifier = randomToken();
-    // "Keep me signed in on this device" travels in our own HttpOnly cookie,
+    // "Remember me" travels in our own HttpOnly cookie,
     // not through WorkOS, so nothing on the way back can switch it on. It only
     // lengthens the session; two-factor is still required to get one.
     const remember = c.req.query('remember') === '1' ? '1' : '0';

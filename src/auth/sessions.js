@@ -17,7 +17,7 @@ import { withSystem } from '../db/tenant.js';
 export const IDLE_TIMEOUT_SECONDS = 8 * 60 * 60;
 export const MAX_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
 
-// "Keep me signed in on this device": the person ticked the box on the welcome
+// "Remember me": the person ticked the box on the welcome
 // screen, so this browser stays signed in for 30 days, used or not, and then
 // must sign in with two-factor again. The trade-off is a lost, unlocked phone:
 // an owner closes that door at once by deactivating the member (membership is

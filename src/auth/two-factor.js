@@ -14,7 +14,11 @@
 //   * Password or emailed code: accepted only if the person has an
 //     authenticator app set up with WorkOS. WorkOS challenges an enrolled
 //     person for their code before it completes the sign-in, and "Require MFA"
-//     in the WorkOS dashboard forces everyone else to enrol first.
+//     in the WorkOS dashboard forces everyone else to enrol first. WorkOS
+//     lists a factor only after the person has proved it with a first code
+//     (checked against the live API on 2026-12-04: a factor that was started
+//     but never confirmed is not listed), so a half-finished setup does not
+//     count.
 //   * Everything else (Google and other social sign-in, company SSO, support
 //     impersonation, migrated sessions): refused until someone has confirmed
 //     how WorkOS applies two-factor to that method and added it here on

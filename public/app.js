@@ -36,6 +36,8 @@
 //                            (/api/projects/:id/attachments, /api/attachments/:id)
 //   #/admin, #/admin/plans -> GroundUp admin (platform admin only): companies
 //                            and plans (/api/admin/*)
+//   #/settings/templates  -> Templates: the company's wording for documents
+//                            and emails (/api/templates)
 //   #/checks              -> Checks: the check register, owners only
 //                            (/api/checks, /api/checks/attachments)
 //   #/settings            -> Settings: the company's lists (owner, office) and company
@@ -541,6 +543,7 @@ async function route() {
     // Crew open the app to find out where to be, so that is their first screen.
     if (!section && me.current.role === 'crew') return await myWorkScreen(me, message);
     if (section === 'schedule') return await scheduleScreen(me);
+    if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
@@ -1580,7 +1583,7 @@ async function jobScreen(me, id, message) {
   // Money is not even requested for people who may not see it.
   // The same goes for a module that is switched off: its cards are left out.
   const moneyCall = (path, module) => (canSeeMoney && has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks] = await Promise.all([
+  const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks, templates] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
@@ -1591,6 +1594,8 @@ async function jobScreen(me, id, message) {
     moneyCall('documents', 'documents'),
     canSeeMoney && has('payments') ? api('GET', '/api/settings/milestones') : null,
     moneyCall('checks', 'checks'),
+    // Only people who can send documents need the templates.
+    me.current.permissions.includes('financials.edit') && has('documents') ? api('GET', '/api/templates') : [],
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1613,7 +1618,7 @@ async function jobScreen(me, id, message) {
       schedule(job, canEdit, reload, files),
       crewCard(job, crew, canEdit, reload),
       money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones),
-      documents && documentsCard(job, documents, canEditMoney),
+      documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
       money && profitCard(money, costs, checks ?? []),
     ),
@@ -1624,7 +1629,7 @@ async function jobScreen(me, id, message) {
 // Sent to the client as a private signing link; the signed record comes back
 // to the job. See src/services/documents.js for the rules.
 
-const KIND_WORDS = { contract: 'Contract', change_order: 'Change order' };
+const KIND_WORDS = { contract: 'Contract', change_order: 'Change order', other: 'Document' };
 // 5 MB, the same limit the server applies.
 const MAX_PDF_BYTES = 5 * 1024 * 1024;
 
@@ -1657,7 +1662,7 @@ async function fileBase64(file) {
 }
 
 /** The Documents card on a job. */
-function documentsCard(job, documents, canEdit) {
+function documentsCard(job, documents, canEdit, templates, money) {
   const key = `${job.id}:documents`;
   const row = (d) =>
     el(
@@ -1672,7 +1677,26 @@ function documentsCard(job, documents, canEdit) {
       ),
     );
   const amountField = el('label', { hidden: true }, 'Amount ($)', el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '1500 or -250' }));
-  const kind = el('select', { name: 'kind', onchange: () => (amountField.hidden = kind.value !== 'change_order') }, el('option', { value: 'contract' }, 'Contract'), el('option', { value: 'change_order' }, 'Change order'));
+  const kind = el('select', { name: 'kind', onchange: () => (amountField.hidden = kind.value !== 'change_order') }, el('option', { value: 'contract' }, 'Contract'), el('option', { value: 'change_order' }, 'Change order'), el('option', { value: 'other' }, 'Other'));
+  // Picking a template sets the type and title and writes the text with the
+  // job's details filled in; the sender can still edit it before saving.
+  const template = el(
+    'select',
+    {
+      name: 'template',
+      onchange: () => {
+        const t = templates.find((x) => x.id === template.value);
+        if (!t) return;
+        const form = template.form;
+        kind.value = t.docKind;
+        amountField.hidden = t.docKind !== 'change_order';
+        form.title.value = t.name;
+        form.body.value = fillTemplate(t.body, job, money);
+      },
+    },
+    el('option', { value: '' }, 'None'),
+    templates.map((t) => el('option', { value: t.id }, t.name)),
+  );
   return el(
     'section',
     { class: 'card', 'aria-label': 'Documents' },
@@ -1683,13 +1707,14 @@ function documentsCard(job, documents, canEdit) {
       addForm(
         key,
         [
+          templates.length > 0 && el('label', {}, 'Template', template),
           el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
           el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
           el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
           // Filled in from the job; with an address GroundUp emails the signing link itself.
           el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '' })),
           el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
-          el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 3, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
+          el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 6, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
         ],
         async (form) => {
           const file = form.file.files[0];
@@ -1699,13 +1724,19 @@ function documentsCard(job, documents, canEdit) {
           const typed = form.amount.value.trim();
           const cents = isChange ? parseDollars(typed.replace(/^-/, '')) : null;
           if (isChange && cents == null) throw new Error('Enter the change order amount, for example 1500 or -250.');
+          // The amount is typed after the template is picked, so its fields are filled now.
+          const signed = isChange ? (typed.startsWith('-') ? -cents : cents) : null;
+          const body = fillAmounts(form.body.value, signed, money?.contractAmountCents ?? null);
+          // A field still in braces would reach the client unfilled.
+          const left = body.match(FIELD);
+          if (left) throw new Error(`Fill in ${left[0]} before sending.`);
           const sent = await api('POST', `/api/projects/${job.id}/documents`, {
             kind: form.kind.value,
             title: form.title.value,
             recipientName: form.recipientName.value,
             recipientEmail: form.recipientEmail.value,
-            body: form.body.value,
-            amountCents: isChange ? (typed.startsWith('-') ? -cents : cents) : undefined,
+            body,
+            amountCents: isChange ? signed : undefined,
             fileName: file?.name,
             fileBase64: file ? await fileBase64(file) : undefined,
           });
@@ -2226,6 +2257,157 @@ async function checksScreen(me, message) {
   );
 }
 
+// --- Templates (Settings > Templates) -------------------------------------------
+// A company's own wording: documents it sends for signature, and the emails
+// GroundUp sends for it. Fields are written {{Like this}}. Document fields are
+// filled in here when a template is picked on a job; message fields are
+// filled in by the server when the email goes out (src/services/templates.js,
+// which also holds the same two field lists). Reads/writes /api/templates.
+
+const DOCUMENT_FIELDS = ['Client', 'Client PM', 'Job name', 'Job number', 'Job address', 'Company', 'Today', 'Contract total', 'Amount', 'New contract total', 'Description'];
+const MESSAGE_FIELDS = ['Client', 'Company', 'Document'];
+const DOC_KIND_WORDS = { contract: 'Contract', change_order: 'Change order', other: 'Other document' };
+// One field in braces. Global, so always use it with replace/match, never test().
+const FIELD = /\{\{\s*([^{}]+?)\s*\}\}/g;
+
+/** Replaces the fields named in `values`; a field with no value stays as typed. */
+function fillFields(text, values) {
+  const lookup = new Map(Object.entries(values).map(([k, v]) => [k.toLowerCase(), v]));
+  return text.replace(FIELD, (whole, name) => lookup.get(name.toLowerCase()) || whole);
+}
+
+/** Fills a document template with what the job already knows. */
+function fillTemplate(text, job, money) {
+  const place = [job.address, job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  return fillFields(text, {
+    Client: job.clientName,
+    'Client PM': job.clientPm,
+    'Job name': job.name,
+    'Job number': job.jobNumber,
+    'Job address': place,
+    Company: session.current.companyName,
+    Today: new Date().toLocaleDateString(undefined, { dateStyle: 'long' }),
+    'Contract total': money?.contractAmountCents != null ? dollars(money.contractAmountCents) : '',
+  });
+}
+
+/** Fills {{Amount}} and {{New contract total}} once a change order amount is known. */
+function fillAmounts(text, amountCents, contractCents) {
+  if (amountCents == null) return text;
+  return fillFields(text, { Amount: dollars(amountCents), 'New contract total': dollars((contractCents ?? 0) + amountCents) });
+}
+
+// Which list the Templates screen shows.
+const templatesView = { tab: 'document' };
+
+async function templatesScreen(me, which, message) {
+  if (!me.current.permissions.includes('settings.manage') || !has('documents')) return go('#/settings');
+  const templates = await api('GET', '/api/templates');
+  const top = [header('Templates', me), nav('settings')];
+
+  if (which) {
+    const adding = which === 'new';
+    const t = adding ? { kind: 'document', name: '', docKind: 'other', body: '' } : templates.find((x) => x.id === which);
+    if (!t) return go('#/settings/templates');
+    const isMessage = t.kind === 'message';
+    const text = el('textarea', { name: 'body', rows: 14, required: true, maxlength: 8000, 'aria-label': 'Text' }, t.body);
+    // Puts the field where the cursor is, like typing it.
+    const insert = (field) => {
+      const at = text.selectionStart ?? text.value.length;
+      text.setRangeText(`{{${field}}}`, at, text.selectionEnd ?? at, 'end');
+      text.focus();
+    };
+    const preview = el('div', {});
+    const showPreview = async () => {
+      if (preview.firstChild) return preview.replaceChildren();
+      let filled;
+      if (isMessage) {
+        filled = fillFields(text.value, { Client: 'Pat Client', Company: me.current.companyName, Document: 'Change order 1' });
+      } else {
+        // A real job makes the preview honest: one with a client if there is one.
+        const jobs = await api('GET', '/api/projects');
+        const job = jobs.find((j) => j.clientName) ?? jobs[0];
+        const money = job && me.current.permissions.includes('financials.view') && has('payments') ? await api('GET', `/api/projects/${job.id}/money`) : null;
+        filled = job ? fillTemplate(text.value, job, money) : text.value;
+      }
+      preview.replaceChildren(el('section', { class: 'card', 'aria-label': 'Preview' }, el('h2', {}, 'Preview'), el('p', { class: 'notes' }, filled)));
+    };
+    const form = el(
+      'form',
+      {
+        class: 'form',
+        onsubmit: (e) => {
+          e.preventDefault();
+          submitting(form, async () => {
+            const body = { name: form.name.value, docKind: form.docKind?.value, subject: form.subject?.value, body: text.value };
+            if (adding) await api('POST', '/api/templates', body);
+            else await api('PATCH', `/api/templates/${t.id}`, body);
+            go('#/settings/templates');
+          });
+        },
+      },
+      el('label', {}, 'Name', el('input', { name: 'name', required: true, maxlength: 80, value: t.name, autocomplete: 'off' })),
+      isMessage
+        ? el('label', {}, 'Subject', el('input', { name: 'subject', required: true, maxlength: 150, value: t.subject, autocomplete: 'off' }))
+        : el('label', {}, 'Type', el('select', { name: 'docKind' }, Object.entries(DOC_KIND_WORDS).map(([value, words]) => el('option', { value, selected: value === t.docKind }, words)))),
+      el(
+        'div',
+        { class: 'filters', role: 'group', 'aria-label': 'Insert a field' },
+        (isMessage ? MESSAGE_FIELDS : DOCUMENT_FIELDS).map((field) => el('button', { type: 'button', class: 'filter', onclick: () => insert(field) }, field)),
+      ),
+      el('label', {}, 'Text', text),
+      el(
+        'div',
+        { class: 'actions' },
+        el('button', { type: 'submit', class: 'primary' }, 'Save'),
+        el('a', { class: 'button', href: '#/settings/templates' }, 'Cancel'),
+        iconButton('external', 'Preview', { onclick: showPreview }),
+        !adding && !isMessage &&
+          iconButton('trash', `Remove template ${t.name}`, {
+            onclick: async () => {
+              if (!confirm(`Remove the template "${t.name}"? Documents already sent keep their text.`)) return;
+              await api('DELETE', `/api/templates/${t.id}`);
+              go('#/settings/templates');
+            },
+          }),
+      ),
+    );
+    return show(...top, el('main', { class: 'main' }, el('a', { class: 'back', href: '#/settings/templates' }, '‹ Templates'), el('section', { class: 'card', 'aria-label': adding ? 'New template' : `Template ${t.name}` }, form), preview));
+  }
+
+  const tab = templatesView.tab;
+  const pill = (key, words) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String(tab === key), onclick: () => { templatesView.tab = key; redraw(); } }, words);
+  const row = (t) =>
+    el(
+      'li',
+      {},
+      el(
+        'a',
+        { class: 'line', href: `#/settings/templates/${t.id}`, 'aria-label': `Edit template ${t.name}` },
+        el('div', { class: 'what' }, el('b', {}, t.name), el('span', {}, t.kind === 'message' ? 'To client' : DOC_KIND_WORDS[t.docKind])),
+        t.isStarter && el('span', { class: 'chip' }, 'Starter'),
+        icon('pencil'),
+      ),
+    );
+  const shown = templates.filter((t) => t.kind === tab);
+  show(
+    ...top,
+    el(
+      'main',
+      { class: 'main' },
+      el('a', { class: 'back', href: '#/settings' }, '‹ Settings'),
+      message,
+      el('div', { class: 'filters', role: 'group', 'aria-label': 'Show' }, pill('document', 'Documents'), pill('message', 'Messages')),
+      el(
+        'section',
+        { class: 'card', 'aria-label': tab === 'message' ? 'Messages' : 'Documents' },
+        el('div', { class: 'row' }, el('h2', {}, tab === 'message' ? 'Messages' : 'Documents'), el('span', { class: 'spacer' }), tab === 'document' && el('a', { class: 'icon-btn', href: '#/settings/templates/new', 'aria-label': 'Add a template', title: 'Add a template' }, icon('plus'))),
+        el('ul', { class: 'lines', 'aria-label': 'Templates' }, shown.map(row)),
+      ),
+    ),
+  );
+}
+
 // --- Modules (Settings) and the GroundUp admin --------------------------------
 // Three levels (db/migrations/0018_plans_and_modules.sql): GroundUp sets what
 // each plan includes, a company's owner switches included modules on or off,
@@ -2632,6 +2814,7 @@ async function settingsScreen(me, message, jumpTo) {
       LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
       milestones && milestonesCard(milestones, reload),
       modulesCard(modules, isOwner),
+      has('documents') && el('section', { class: 'card', 'aria-label': 'Templates' }, el('a', { class: 'line', href: '#/settings/templates' }, el('div', { class: 'what' }, el('b', {}, 'Templates'), el('span', {}, 'Documents and messages')), icon('right'))),
       // Where the check register is kept. The Google Sheet choice is shown so
       // owners know it is coming; it cannot be picked until the Google
       // connection exists, and the server has no setting for it yet.

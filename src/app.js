@@ -38,6 +38,7 @@ import * as documents from './services/documents.js';
 import * as attachments from './services/attachments.js';
 import * as checks from './services/checks.js';
 import * as plans from './services/plans.js';
+import * as templates from './services/templates.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -167,9 +168,10 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
   }
 
   /** Wraps a handler with steps 3 to 5 of the request flow in the file header. */
+  // `permission` may be a list: any one of them is enough.
   const tenant = (permission, handler) => async (c) => {
     const ctx = await tenantContext(c);
-    if (!ctx.permissions.includes(permission)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    if (![permission].flat().some((p) => ctx.permissions.includes(p))) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const result = await withTenant(db, ctx, (tx) => handler(c, tx, ctx));
     return result === undefined ? c.body(null, 204) : c.json(result);
   };
@@ -428,8 +430,14 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
   // --- Contracts and change orders (same audience as the money) ----------------
   app.get('/api/projects/:id/documents', tenant('financials.view', (c, tx) => documents.listDocuments(tx, idParam(c, 'project_not_found'))));
 
+  // Adds the company's signature-request wording for emailSigningLink below.
+  // Not enumerable, so it is used for the email but never sent to the screen.
+  const withWording = async (tx, doc) => Object.defineProperty(doc, 'wording', { value: await templates.messageFor(tx, 'signature_request'), enumerable: false });
+
   const emailSigningLink = (c, ctx, doc) => (doc.recipientEmail
     ? mailer.send(signingEmail({
+      // The company's own wording, read while the document was being saved.
+      wording: doc.wording && templates.fillMessage(doc.wording, { Client: doc.recipientName, Company: ctx.companyName, Document: doc.title }),
       to: doc.recipientEmail,
       companyName: ctx.companyName,
       title: doc.title,
@@ -443,7 +451,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
 
   app.post('/api/projects/:id/documents', tenantThen('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return documents.createDocument(tx, ctx, idParam(c, 'project_not_found'), {
+    return withWording(tx, await documents.createDocument(tx, ctx, idParam(c, 'project_not_found'), {
       kind: body.kind,
       title: body.title,
       body: body.body,
@@ -452,7 +460,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
       recipientEmail: body.recipientEmail,
       fileName: body.fileName,
       fileBase64: body.fileBase64,
-    });
+    }));
   }, emailSigningLink));
 
   app.get('/api/documents/:id', tenant('financials.view', (c, tx) => documents.getDocument(tx, idParam(c, 'document_not_found'))));
@@ -541,7 +549,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
   }));
 
   // A new link is emailed again when the document has a client email.
-  app.post('/api/documents/:id/link', tenantThen('financials.edit', (c, tx, ctx) => documents.renewLink(tx, ctx, idParam(c, 'document_not_found')), emailSigningLink));
+  app.post('/api/documents/:id/link', tenantThen('financials.edit', async (c, tx, ctx) => withWording(tx, await documents.renewLink(tx, ctx, idParam(c, 'document_not_found'))), emailSigningLink));
 
   app.post('/api/documents/:id/void', tenant('financials.edit', (c, tx, ctx) => documents.voidDocument(tx, ctx, idParam(c, 'document_not_found'))));
 
@@ -562,6 +570,23 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
 
   app.delete('/api/settings/milestones/:id', tenant('settings.manage', async (c, tx, ctx) => {
     await money.deleteMilestone(tx, ctx, idParam(c, 'milestone_not_found'));
+  }));
+
+  // --- Templates (Settings > Templates; part of the documents module) -----------
+  // Read by people who set up the company or who send documents; changed only
+  // by people who manage settings. Row-level security repeats both rules.
+
+  app.get('/api/templates', tenant(['settings.manage', 'financials.view'], (c, tx) => templates.listTemplates(tx)));
+
+  const templateInput = (body) => ({ name: body.name, docKind: body.docKind, subject: body.subject, body: body.body });
+
+  app.post('/api/templates', tenant('settings.manage', async (c, tx, ctx) => templates.createTemplate(tx, ctx, templateInput(await jsonBody(c)))));
+
+  app.patch('/api/templates/:id', tenant('settings.manage', async (c, tx, ctx) =>
+    templates.updateTemplate(tx, ctx, idParam(c, 'template_not_found'), templateInput(await jsonBody(c)))));
+
+  app.delete('/api/templates/:id', tenant('settings.manage', async (c, tx, ctx) => {
+    await templates.deleteTemplate(tx, ctx, idParam(c, 'template_not_found'));
   }));
 
   // --- Company details (Settings) --------------------------------------------

@@ -34,7 +34,7 @@ export function enabledModules(planModules, modulesOff) {
 // Which module owns an API path. Paths not listed belong to the core.
 const ROUTES = [
   [/^\/api\/(checks(\/|$)|projects\/[^/]+\/checks$)/, 'checks'],
-  [/^\/api\/(documents(\/|$)|projects\/[^/]+\/documents$)/, 'documents'],
+  [/^\/api\/((documents|templates)(\/|$)|projects\/[^/]+\/documents$)/, 'documents'],
   [/^\/api\/(project-money$|payments\/|costs\/|settings\/milestones(\/|$)|projects\/[^/]+\/(money|payments|payments\/from-milestones|costs)$)/, 'payments'],
 ];
 

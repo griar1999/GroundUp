@@ -93,15 +93,18 @@ export function invitationEmail({ to, companyName, inviterName, link, days }) {
 }
 
 /** The signing link for a contract or change order, sent to the client. */
-export function signingEmail({ to, companyName, title, recipientName, link, days, replyTo }) {
+export function signingEmail({ to, companyName, title, recipientName, link, days, replyTo, wording }) {
   const hello = oneLine(recipientName) ? `Hello ${oneLine(recipientName)},` : 'Hello,';
   return {
     to,
     replyTo,
     fromName: companyName,
     ...message(
-      `${oneLine(companyName)} sent you “${oneLine(title)}” to sign`,
-      [hello, `${oneLine(companyName)} sent you “${oneLine(title)}” to review and sign.`],
+      // wording: the company's own subject and paragraphs, already filled in
+      // (src/services/templates.js). The link and the privacy line below are
+      // always added here, whatever the template says.
+      wording?.subject || `${oneLine(companyName)} sent you “${oneLine(title)}” to sign`,
+      wording?.paragraphs?.length ? wording.paragraphs : [hello, `${oneLine(companyName)} sent you “${oneLine(title)}” to review and sign.`],
       link,
       'Review and sign',
       `This private link is for you and works for ${days} days. Please do not forward it.`,

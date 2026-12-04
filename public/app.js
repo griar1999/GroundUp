@@ -923,7 +923,7 @@ function jobCard(job, money, labels, canEdit, redraw, estimate) {
   const tint = (node, label) => {
     // 8-digit hex = the color at low strength, so dark text stays readable on it.
     const on = PHASE_COLOR.test(label?.color ?? '');
-    node.style.background = on ? `${label.color}33` : '';
+    node.style.backgroundColor = on ? `${label.color}33` : '';
     node.style.borderColor = on ? `${label.color}66` : '';
   };
   const picker = (name, kind, field, empty) => {
@@ -934,7 +934,6 @@ function jobCard(job, money, labels, canEdit, redraw, estimate) {
     const pick = el(
       'select',
       {
-        class: 'pill',
         'aria-label': `${name} of ${job.name}`,
         onclick: (e) => e.stopPropagation(),
         onkeydown: (e) => e.stopPropagation(),
@@ -954,8 +953,10 @@ function jobCard(job, money, labels, canEdit, redraw, estimate) {
       el('option', { value: '' }, empty),
       options.map((o) => el('option', { value: o.id, selected: o.id === job[field] }, o.label)),
     );
-    if (kind === 'phase') tint(pick, current);
-    return pick;
+    // The pill shows only the chosen label, so it stays as narrow as its text; the real picker lies invisibly over it.
+    const pill = el('span', { class: 'pill pick-over' }, el('span', {}, current?.label ?? empty), pick);
+    if (kind === 'phase') tint(pill, current);
+    return pill;
   };
   const phasePick = picker('Phase', 'phase', 'phaseId', 'No phase');
   const statusPick = picker('Status', 'group', 'groupId', 'No status');
@@ -974,8 +975,8 @@ function jobCard(job, money, labels, canEdit, redraw, estimate) {
         }
       },
     },
-    el('div', { class: 'row' }, el('span', { class: 'name' }, job.name), job.clientName && el('span', { class: 'chip' }, job.clientName), phasePick),
-    (job.city || statusPick) && el('div', { class: 'row picks' }, job.city && el('span', { class: 'meta' }, job.city), statusPick),
+    el('div', { class: 'row picks' }, el('span', { class: 'name' }, job.name), phasePick, statusPick),
+    (job.clientName || job.city) && el('span', { class: 'meta' }, [job.clientName, job.city].filter(Boolean).join(' · ')),
     job.taskCount > 0 && stepStrip(job.doneCount, job.taskCount),
     job.nextDue && !late && el('span', { class: 'banner' }, `Next: ${job.nextTitle} · ${day(job.nextDue)}`),
     flags.map((text) => el('span', { class: 'banner late' }, text)),

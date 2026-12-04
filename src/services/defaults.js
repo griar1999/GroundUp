@@ -7,6 +7,8 @@
 export const DEFAULT_STATUS_OPTIONS = [
   // Board groups: where a job sits on the board. Keep in step with the seed
   // for existing companies in db/migrations/0009_board_groups_and_job_fields.sql.
+  // Bidding comes first: a job starts life as a bid (see db/migrations/0028_estimates.sql).
+  { kind: 'group', label: 'Bidding', color: '#579bfc' },
   { kind: 'group', label: 'Awarded / In Progress', color: '#ff642e' },
   { kind: 'group', label: 'Almost Done', color: '#fdab3d' },
   { kind: 'group', label: 'Completed', color: '#00c875', isClosed: true },

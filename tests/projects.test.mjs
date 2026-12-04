@@ -249,7 +249,7 @@ test('jobs sit in board groups and carry type, city, client PM, signature and wa
   const { call } = await setup();
   const labels = (await call('alice', 'GET', '/api/settings/statuses')).body;
   const of = (kind) => labels.filter((l) => l.kind === kind);
-  assert.deepEqual(of('group').map((g) => g.label), ['Awarded / In Progress', 'Almost Done', 'Completed']);
+  assert.deepEqual(of('group').map((g) => g.label), ['Bidding', 'Awarded / In Progress', 'Almost Done', 'Completed']);
   assert.ok(of('type').length >= 2);
 
   const job = await call('alice', 'POST', '/api/projects', {
@@ -277,7 +277,7 @@ test('jobs sit in board groups and carry type, city, client PM, signature and wa
   assert.equal((await call('alice', 'DELETE', `/api/settings/statuses/${of('group')[1].id}`)).status, 204);
   assert.equal((await call('alice', 'GET', `/api/projects/${job.body.id}`)).body.groupId, null);
   // Owners and office can add their own groups and job types.
-  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'group', label: 'Bidding' })).status, 200);
+  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'group', label: 'On Hold' })).status, 200);
   assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'type', label: 'Tenant Improvement' })).status, 200);
 });
 

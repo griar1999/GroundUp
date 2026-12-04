@@ -50,6 +50,10 @@ test('an estimate starts from the client form and is money: owner only, one comp
   assert.deepEqual([after.kind, after.sizeSf, after.dueDate, after.totalCents], ['firm', 1621, '2026-12-09', 380000]);
   assert.deepEqual(after.lines.slice(0, 4).map((l) => [l.item, l.bidCents, l.custom]), [['Dumpster Cost and Permit', 330000, false], ['Additional Demolition Requirements', 0, false], ['Asbestos survey', 50000, true], ['New Panel (if required per code/requirement)', 0, false]]);
   assert.equal(after.lines[0].comment, 'Dumpster and haul-off permit');
+  // The Jobs cards read one line per estimate; not for people without money, not across companies.
+  assert.deepEqual((await call('alice', 'GET', '/api/estimates')).body.map((r) => [r.kind, r.dueDate, r.totalCents]), [['firm', '2026-12-09', 380000]]);
+  assert.equal((await call('pam', 'GET', '/api/estimates')).status, 403);
+  assert.deepEqual((await call('bob', 'GET', '/api/estimates')).body, []);
   assert.equal((await call('alice', 'DELETE', `${at}/lines/${after.lines[0].id}`)).status, 409);
   assert.equal((await call('alice', 'DELETE', `${at}/lines/${after.lines[2].id}`)).status, 204);
   assert.equal((await call('pam', 'DELETE', at)).status, 403);

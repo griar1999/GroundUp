@@ -914,7 +914,7 @@ function attention(job, money) {
  * The card is a focusable block rather than a link, because a picker cannot
  * sit inside a link.
  */
-function jobCard(job, money, labels, canEdit, redraw) {
+function jobCard(job, money, labels, canEdit, redraw, estimate) {
   const flags = attention(job, money);
   const late = job.nextDue && job.nextDue < today();
   const contract = money?.contractAmountCents ?? null;
@@ -979,6 +979,9 @@ function jobCard(job, money, labels, canEdit, redraw) {
     job.taskCount > 0 && stepStrip(job.doneCount, job.taskCount),
     job.nextDue && !late && el('span', { class: 'banner' }, `Next: ${job.nextTitle} · ${day(job.nextDue)}`),
     flags.map((text) => el('span', { class: 'banner late' }, text)),
+    // Until there is a contract, the bid is the number that matters.
+    estimate && contract === null && estimate.dueDate && el('span', { class: estimate.dueDate < today() ? 'banner late' : 'banner' }, `Bid due ${day(estimate.dueDate)}`),
+    estimate && contract === null && el('span', { class: 'pay' }, el('span', {}, estimate.kind === 'firm' ? 'Firm bid' : 'Budget bid'), el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(estimate.totalCents))),
     contract !== null &&
       el('span', { class: 'pay' }, el('span', {}, money.receivedCents > 0 ? `Paid ${paid}%` : money.waitingCents > 0 ? 'Billed' : 'Not billed'), bar(money.receivedCents, contract), el('span', { class: 'amount' }, dollars(contract))),
   );
@@ -986,13 +989,16 @@ function jobCard(job, money, labels, canEdit, redraw) {
 
 async function jobsScreen(me, message) {
   const canEdit = me.current.permissions.includes('projects.edit');
-  const [jobs, labels, moneyRows] = await Promise.all([
+  const [jobs, labels, moneyRows, estimateRows] = await Promise.all([
     api('GET', `/api/projects${jobsView.archived ? '?archived=1' : ''}`),
     api('GET', '/api/settings/statuses'),
     me.current.permissions.includes('financials.view') && has('payments') ? api('GET', '/api/project-money') : [],
+    // A bid has no contract yet, so its card shows the estimate instead (owners only: it is money).
+    me.current.permissions.includes('financials.view') ? api('GET', '/api/estimates') : [],
   ]);
   const boardGroups = ofKind(labels, 'group');
   const moneyByJob = new Map(moneyRows.map((m) => [m.projectId, m]));
+  const estimateByJob = new Map(estimateRows.map((e) => [e.projectId, e]));
   const needsLook = (job) => attention(job, moneyByJob.get(job.id)).length > 0;
   const inGroup = (job) => boardGroups.some((g) => g.id === job.groupId);
   const board = el('div', { class: 'groups' });
@@ -1056,7 +1062,7 @@ async function jobsScreen(me, message) {
       board.replaceChildren(el('p', { class: 'card meta center' }, text));
       return;
     }
-    board.replaceChildren(...shown.map((job) => jobCard(job, moneyByJob.get(job.id), labels, canEdit, draw)));
+    board.replaceChildren(...shown.map((job) => jobCard(job, moneyByJob.get(job.id), labels, canEdit, draw, estimateByJob.get(job.id))));
   };
 
   const search = el('input', {

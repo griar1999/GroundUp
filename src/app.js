@@ -673,6 +673,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw new HttpError(404, 'estimate_line_not_found');
     return id;
   };
+  app.get('/api/estimates', tenant('financials.view', (c, tx) => estimates.listEstimates(tx)));
   app.get('/api/projects/:id/estimate', tenant('financials.view', (c, tx) => estimates.getEstimate(tx, idParam(c, 'project_not_found'))));
   app.post('/api/projects/:id/estimate', tenant('financials.edit', async (c, tx, ctx) => estimates.startEstimate(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
   app.put('/api/projects/:id/estimate', tenant('financials.edit', async (c, tx, ctx) => estimates.saveHeader(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));

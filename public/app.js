@@ -36,6 +36,8 @@
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
 //   #/more                -> More (phone): Checks, Team, Settings, company, Sign out
+//   #/reconcile           -> Reconcile: a month's statements against QuickBooks and the check register
+//   #/reconcile/<id>      -> one statement, line by line
 //   job page, paper clips -> files on a step, payment or cost
 //                            (/api/projects/:id/attachments, /api/attachments/:id)
 //   #/admin, #/admin/plans -> Metivo admin (platform admin only): companies
@@ -552,6 +554,8 @@ function moreSections() {
   return [
     // The check register is money: only people who may see money get it.
     can('financials.view') && has('checks') && ['checks', 'Checks', 'file'],
+    // Statements against the books: money, like the register.
+    can('financials.view') && ['reconcile', 'Reconcile', 'list'],
     can('members.view') && ['team', 'Team', 'people'],
     // Settings is shown only to people who can use it (owner and office).
     can('settings.manage') && ['settings', 'Settings', 'gear'],
@@ -654,6 +658,8 @@ async function route() {
     if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'checks') return await checksScreen(me, message);
+    if (section === 'reconcile' && id) return await statementScreen(me, id);
+    if (section === 'reconcile') return await reconcileScreen(me);
     if (section === 'clients' && id) return await clientScreen(me, id, action === 'edit');
     if (section === 'clients') return await clientsScreen(me);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
@@ -4081,6 +4087,319 @@ async function connectionScreen(me, provider) {
   );
 }
 
+
+// --- Reconcile ----------------------------------------------------------------
+// More -> Reconcile and one statement's screen (GET /api/reconcile,
+// /api/reconcile/statements/...; rules in src/services/reconcile.js). A bank
+// or card statement is read here in the browser (CSV or Excel) and only its
+// rows are sent. Each line then shows where else it was found: the check
+// register, QuickBooks, a job. For people who may see money only.
+
+/** What the Reconcile screens remember while the app is open. */
+const reconView = { month: null, adding: false, filter: 'open', editing: null };
+
+/** A CSV file as rows of cells; quoted cells may hold commas and line breaks. */
+function parseCsv(source) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quoted) {
+      if (ch === '"' && source[i + 1] === '"') { cell += '"'; i += 1; } else if (ch === '"') quoted = false; else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { row.push(cell); cell = ''; } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && source[i + 1] === '\n') i += 1;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else cell += ch;
+  }
+  if (cell !== '' || row.length > 0) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+/** The first sheet of an Excel workbook as rows of cells (text or numbers), by column position. */
+async function sheetRows(file) {
+  const parts = await unzipParts(await file.arrayBuffer(), (name) => /^xl\/(sharedStrings\.xml|worksheets\/sheet\d+\.xml)$/.test(name));
+  const xml = (source) => new DOMParser().parseFromString(source, 'application/xml');
+  const strings = parts.has('xl/sharedStrings.xml') ? [...xml(parts.get('xl/sharedStrings.xml')).getElementsByTagName('si')].map((si) => [...si.getElementsByTagName('t')].map((t) => t.textContent).join('')) : [];
+  const first = [...parts.keys()].filter((n) => n.includes('worksheets/')).sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
+  if (!first) throw new Error('That file has no sheet to read.');
+  const column = (ref) => [...ref.replace(/\d+/g, '')].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+  return [...xml(parts.get(first)).getElementsByTagName('row')].map((row) => {
+    const cells = [];
+    for (const c of row.getElementsByTagName('c')) {
+      const v = c.getElementsByTagName('v')[0]?.textContent;
+      const type = c.getAttribute('t');
+      cells[column(c.getAttribute('r'))] = type === 's' ? strings[Number(v)] : type === 'inlineStr' ? c.textContent : type === 'str' ? v : v === undefined ? '' : Number(v);
+    }
+    return Array.from(cells, (value) => value ?? '');
+  });
+}
+
+/**
+ * Reads a bank or card statement (CSV or Excel) into lines. Finds the heading
+ * row by its Date and Amount (or Debit/Credit) columns, whatever the bank
+ * calls them. Money out is made negative: a bank file already shows it that
+ * way or in a debit column; a card file lists charges as plain positive
+ * amounts, so when most amounts are positive on a card they are flipped.
+ * @returns {{ date, description, amountCents, checkNumber }[]}
+ */
+async function readStatement(file, kind) {
+  if (/\.pdf$/i.test(file.name)) throw new Error('PDF statements cannot be read yet. Download this statement as CSV or Excel instead.');
+  const table = /\.xlsx$/i.test(file.name) ? await sheetRows(file) : parseCsv(await file.text());
+  const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const find = (heads, ...patterns) => { for (const p of patterns) { const i = heads.findIndex((h) => p.test(h)); if (i >= 0) return i; } return -1; };
+  const top = table.slice(0, 40).findIndex((r) => r.some((c) => /date/i.test(clean(c))) && r.some((c) => /amount|debit|credit|withdrawal|deposit|charge/i.test(clean(c))));
+  if (top < 0) throw new Error('No Date and Amount columns were found in that file.');
+  const heads = table[top].map(clean);
+  const at = {
+    date: find(heads, /^(transaction |trans\.? |posting |posted |post )?date$/i, /date/i),
+    description: find(heads, /description/i, /payee|merchant|name/i, /memo|details/i),
+    amount: find(heads, /^amount/i, /amount/i),
+    debit: find(heads, /debit|withdrawal|charge/i),
+    credit: find(heads, /credit|deposit/i),
+    check: find(heads, /check|chk/i, /^(ref|reference)( number| no\.?| #)?$/i),
+  };
+  const money = (value) => {
+    if (typeof value === 'number') return Math.round(value * 100);
+    const raw = clean(value);
+    if (raw === '') return null;
+    const n = Number(raw.replace(/[$,\s()]/g, '').replace(/^-|-$|^\+/g, ''));
+    if (Number.isNaN(n)) return null;
+    return Math.round(n * 100) * (/^\(.*\)$|^-|-$/.test(raw.replace(/\$/g, '')) ? -1 : 1);
+  };
+  const pad = (n) => String(n).padStart(2, '0');
+  const date = (value) => {
+    // Excel keeps a date as a count of days since 1900.
+    if (typeof value === 'number' && value > 20000 && value < 80000) return new Date(Math.round((value - 25569) * 86400000)).toISOString().slice(0, 10);
+    const raw = clean(value);
+    let m = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
+    m = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$/);
+    if (m) return `${m[3].length === 2 ? `20${m[3]}` : m[3]}-${pad(m[1])}-${pad(m[2])}`;
+    return null;
+  };
+  const lines = [];
+  for (const r of table.slice(top + 1)) {
+    const day = date(r[at.date]);
+    let cents = at.amount >= 0 ? money(r[at.amount]) : null;
+    // Separate columns: what came in less what went out.
+    if (cents === null && (at.debit >= 0 || at.credit >= 0)) cents = Math.abs(money(r[at.credit]) ?? 0) - Math.abs(money(r[at.debit]) ?? 0);
+    if (!day || !cents) continue;
+    lines.push({ date: day, description: clean(r[at.description]).slice(0, 300), amountCents: cents, checkNumber: at.check >= 0 ? clean(r[at.check]).replace(/\.0+$/, '').slice(0, 20) : '' });
+  }
+  if (lines.length === 0) throw new Error('No transactions were found in that file.');
+  if (kind === 'card' && at.amount >= 0 && lines.filter((l) => l.amountCents > 0).length > lines.length / 2) for (const l of lines) l.amountCents = -l.amountCents;
+  return lines;
+}
+
+async function reconcileScreen(me) {
+  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  const canEdit = me.current.permissions.includes('financials.edit');
+  // Statements arrive after the month ends, so the screen opens on last month.
+  const now = new Date();
+  const months = Array.from({ length: 18 }, (_, i) => { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; });
+  if (!reconView.month) [, reconView.month] = months;
+  const data = await api('GET', `/api/reconcile?month=${reconView.month}`);
+  const redraw = () => reconcileScreen(me);
+  const problem = el('div', {});
+  const monthName = (m) => new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const tile = (value, label, bad) => el('div', { class: bad ? 'tile bad' : 'tile' }, el('b', {}, value), el('span', {}, label));
+  const t = data.totals;
+
+  const form = reconView.adding && el(
+    'form',
+    {
+      class: 'form',
+      'aria-label': 'Upload a statement',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          const isNew = form.elements.account.value === '';
+          const kind = isNew ? form.elements.kind.value : data.accounts.find((a) => a.id === form.elements.account.value).kind;
+          const file = form.elements.file.files[0];
+          if (!file) throw new Error('Choose the statement file.');
+          const rows = await readStatement(file, kind);
+          // The statement's month is the one most of its lines fall in.
+          const counts = {};
+          for (const r of rows) counts[r.date.slice(0, 7)] = (counts[r.date.slice(0, 7)] ?? 0) + 1;
+          const month = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
+          const balance = (field) => (form.elements[field].value.trim() === '' ? null : needDollars(form.elements[field].value, 'the balance'));
+          const accountId = isNew ? (await api('POST', '/api/reconcile/accounts', { name: form.elements.name.value, kind })).id : form.elements.account.value;
+          const made = await api('POST', '/api/reconcile/statements', { accountId, month, fileName: file.name, openingCents: balance('opening'), closingCents: balance('closing'), rows });
+          reconView.adding = false;
+          reconView.month = month;
+          reconView.filter = 'open';
+          toast(`${made.lines} lines · ${made.matched} matched`);
+          go(`#/reconcile/${made.id}`);
+        });
+      },
+    },
+    el('label', {}, 'Account', el('select', { name: 'account', onchange: () => { newAccount.hidden = form.elements.account.value !== ''; } }, data.accounts.map((a) => el('option', { value: a.id }, a.name)), el('option', { value: '' }, 'New account'))),
+  );
+  const newAccount = form && el('div', { class: 'form', hidden: data.accounts.length > 0 }, el('label', {}, 'Name', el('input', { name: 'name', maxlength: 60, autocomplete: 'off' })), el('label', {}, 'Type', el('select', { name: 'kind' }, el('option', { value: 'bank' }, 'Bank'), el('option', { value: 'card' }, 'Card'))));
+  if (form) {
+    form.append(
+      newAccount,
+      el('label', {}, 'Statement file', el('input', { name: 'file', type: 'file', accept: '.csv,.xlsx,.pdf', required: true })),
+      el('label', {}, 'Opening balance', el('input', { name: 'opening', inputmode: 'decimal', autocomplete: 'off' })),
+      el('label', {}, 'Closing balance', el('input', { name: 'closing', inputmode: 'decimal', autocomplete: 'off' })),
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => { reconView.adding = false; redraw(); } }, 'Cancel')),
+    );
+  }
+
+  show(
+    header('Reconcile', me),
+    nav('reconcile'),
+    el(
+      'main',
+      { class: 'main' },
+      el(
+        'div',
+        { class: 'row' },
+        el('select', { class: 'month-pick', 'aria-label': 'Month', onchange: (e) => { reconView.month = e.target.value; redraw(); } }, months.map((m) => el('option', { value: m, selected: m === reconView.month }, monthName(m)))),
+        el('span', { class: 'spacer' }),
+        canEdit && !reconView.adding && iconButton('up', 'Upload a statement', { onclick: () => { reconView.adding = true; redraw(); } }),
+      ),
+      problem,
+      form && el('section', { class: 'card', 'aria-label': 'Upload a statement' }, form),
+      el(
+        'div',
+        { class: 'tiles', role: 'group', 'aria-label': 'Totals' },
+        tile(`${t.matched} of ${t.lines}`, 'Lines matched'),
+        tile(String(t.open), 'Need review', t.open > 0),
+        tile(String(t.notInBooks), 'Not in QuickBooks', t.notInBooks > 0),
+        tile(dollars(t.outstandingCents), `${t.outstandingCount} ${t.outstandingCount === 1 ? 'check' : 'checks'} outstanding`),
+      ),
+      el(
+        'section',
+        { class: 'card', 'aria-label': 'Statements' },
+        el('h2', {}, 'Statements'),
+        data.statements.length === 0
+          ? el('span', { class: 'meta' }, 'None')
+          : el('ul', { class: 'lines' }, data.statements.map((s) => el('li', {}, el(
+            'a',
+            { class: 'line', href: `#/reconcile/${s.id}` },
+            el('span', { class: 'what' }, el('b', {}, s.accountName), el('span', {}, `${s.kind === 'card' ? 'Card' : 'Bank'} · ${s.lines} lines`)),
+            el('span', { class: s.closed ? 'chip ok' : s.open > 0 ? 'chip off' : 'chip' }, s.closed ? 'Closed' : s.open > 0 ? `${s.open} open` : 'Ready'),
+          )))),
+      ),
+      data.outstanding.length > 0 && el(
+        'section',
+        { class: 'card', 'aria-label': 'Checks outstanding' },
+        el('div', { class: 'row' }, el('h2', {}, 'Checks outstanding'), el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(t.outstandingCents))),
+        el('ul', { class: 'lines' }, data.outstanding.map((c) => el('li', { class: 'line' }, el('span', { class: 'what' }, el('b', {}, `#${c.checkNumber} · ${c.payee}`), el('span', {}, [day(c.checkDate), c.projectName].filter(Boolean).join(' · '))), el('span', { class: 'when amount' }, dollars(c.amountCents))))),
+      ),
+    ),
+  );
+}
+
+async function statementScreen(me, id) {
+  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  const canEdit = me.current.permissions.includes('financials.edit');
+  const [s, jobs] = await Promise.all([api('GET', `/api/reconcile/statements/${id}`), api('GET', '/api/projects')]);
+  const redraw = async () => { const y = window.scrollY; await statementScreen(me, id); window.scrollTo(0, y); };
+  const problem = el('div', {});
+  const attempt = async (work) => {
+    try {
+      await work();
+      await redraw();
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+      window.scrollTo(0, 0);
+    }
+  };
+  const settled = (l) => l.checkId || l.qbPaymentId || l.projectId || l.category || l.note;
+  const shown = { all: s.lines, open: s.lines.filter((l) => !settled(l)), matched: s.lines.filter((l) => l.checkId || l.qbPaymentId) };
+  const may = canEdit && !s.closed;
+  const categories = [...new Set(s.lines.flatMap((l) => [l.category, l.qbCategory]).filter(Boolean))].sort();
+
+  const lineCard = (l) => {
+    const job = l.projectName || l.qbProjectName;
+    const what = l.category || l.qbCategory;
+    const chips = el(
+      'div',
+      { class: 'trail' },
+      l.checkId && el('span', { class: 'src ok' }, `Check #${l.registerNumber}`),
+      el('span', { class: l.qbPaymentId ? 'src ok' : 'src no' }, l.qbPaymentId ? 'QuickBooks' : 'Not in QuickBooks'),
+      (job || what) && el('span', { class: 'src job' }, [job, what].filter(Boolean).join(' · ')),
+      l.note && el('span', { class: 'src' }, l.note),
+    );
+    const editing = may && (reconView.editing === l.id || !settled(l));
+    const editor = editing && el(
+      'form',
+      {
+        class: 'recon-edit',
+        'aria-label': `Settle ${l.description}`,
+        onsubmit: (e) => {
+          e.preventDefault();
+          attempt(async () => {
+            const f = e.target.elements;
+            await api('PUT', `/api/reconcile/lines/${l.id}`, { qbPaymentId: f.qb ? f.qb.value || null : undefined, projectId: f.job.value || null, category: f.category.value, note: f.note.value });
+            reconView.editing = null;
+          });
+        },
+      },
+      (l.qbPaymentId || l.candidates.length > 0) && el(
+        'select',
+        { name: 'qb', 'aria-label': 'In QuickBooks' },
+        el('option', { value: '' }, 'Not in QuickBooks'),
+        l.qbPaymentId && el('option', { value: l.qbPaymentId, selected: true }, [l.qbPayee || l.qbCategory, 'matched'].filter(Boolean).join(' · ')),
+        l.candidates.map((c) => el('option', { value: c.id }, [c.payee || c.category, day(c.txnDate), c.docNumber && `#${c.docNumber}`].filter(Boolean).join(' · '))),
+      ),
+      el('select', { name: 'job', 'aria-label': 'Job' }, el('option', { value: '' }, 'No job'), jobs.map((j) => el('option', { value: j.id, selected: j.id === l.projectId }, j.name))),
+      el('input', { name: 'category', 'aria-label': 'Category', placeholder: 'Category', maxlength: 80, list: 'recon-categories', value: l.category, autocomplete: 'off' }),
+      el('input', { name: 'note', 'aria-label': 'Note', placeholder: 'Note', maxlength: 200, value: l.note, autocomplete: 'off' }),
+      el('button', { type: 'submit', class: 'primary' }, 'Save'),
+    );
+    return el(
+      'li',
+      { class: 'tx' },
+      el(
+        'div',
+        { class: 'row' },
+        el('span', { class: 'what' }, el('b', {}, l.description), el('span', { class: 'meta' }, [day(l.txnDate), l.checkNumber && `check ${l.checkNumber}`].filter(Boolean).join(' · '))),
+        el('span', { class: l.amountCents > 0 ? 'amount in' : 'amount' }, dollars(l.amountCents)),
+        may && settled(l) && reconView.editing !== l.id && iconButton('pencil', `Change ${l.description}`, { onclick: () => { reconView.editing = l.id; redraw(); } }),
+      ),
+      chips,
+      editor,
+    );
+  };
+
+  const filter = (key, label) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String(reconView.filter === key), onclick: () => { reconView.filter = key; redraw(); } }, label, el('span', { class: 'count' }, String(shown[key].length)));
+  if (!shown[reconView.filter]) reconView.filter = 'open';
+  const list = shown[reconView.filter];
+  show(
+    header(s.accountName, me, { href: '#/reconcile', label: 'Reconcile' }),
+    nav('reconcile'),
+    el(
+      'main',
+      { class: 'main' },
+      el(
+        'div',
+        { class: 'row' },
+        el('div', { class: 'filters', role: 'group', 'aria-label': 'Show' }, filter('open', 'Open'), filter('matched', 'Matched'), filter('all', 'All')),
+        el('span', { class: 'spacer' }),
+        s.closed && el('span', { class: 'chip ok' }, 'Closed'),
+        canEdit && !s.closed && iconButton('check', 'Close statement', { onclick: () => attempt(() => api('POST', `/api/reconcile/statements/${id}/close`)) }),
+        canEdit && s.closed && iconButton('restore', 'Reopen statement', { onclick: () => attempt(() => api('POST', `/api/reconcile/statements/${id}/reopen`)) }),
+        may && iconButton('trash', 'Remove statement', { onclick: async () => {
+          if (!confirm('Remove this statement?')) return;
+          try { await api('DELETE', `/api/reconcile/statements/${id}`); go('#/reconcile'); } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+        } }),
+      ),
+      problem,
+      el('datalist', { id: 'recon-categories' }, categories.map((c) => el('option', { value: c }))),
+      el('section', { class: 'card', 'aria-label': 'Lines' }, list.length === 0 ? el('span', { class: 'meta' }, 'None') : el('ul', { class: 'lines' }, list.map(lineCard))),
+      el('span', { class: 'meta' }, [new Date(Number(s.month.slice(0, 4)), Number(s.month.slice(5)) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), s.openingCents !== null && `Opening ${dollars(s.openingCents)}`, s.closingCents !== null && `Closing ${dollars(s.closingCents)}`].filter(Boolean).join(' · ')),
+    ),
+  );
+}
 
 // --- Clients ------------------------------------------------------------------
 // The Clients tab and one client's profile, for the people who run jobs

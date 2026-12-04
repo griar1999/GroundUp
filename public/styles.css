@@ -612,3 +612,26 @@ button.danger { color: var(--danger); }
 .qb-link .what { flex: 0 1 40%; overflow-wrap: anywhere; }
 select.qb-pick { flex: 1 1 0; min-width: 0; width: auto; min-height: 40px; text-overflow: ellipsis; }
 select.qb-pick.unset { color: var(--danger); border-color: var(--danger); }
+
+/* Reconcile: the four totals, the month picker, and a statement line with the trail of where it was found. */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; min-width: 0; }
+.tile b { display: block; font-size: 19px; overflow-wrap: anywhere; }
+.tile span { color: var(--muted); font-size: 13px; }
+.tile.bad b { color: var(--danger); }
+select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
+.tx { padding: 10px 0; display: grid; gap: 6px; }
+.tx .row { align-items: flex-start; flex-wrap: nowrap; }
+.tx .what { flex: 1 1 0; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.tx .amount { white-space: nowrap; font-weight: 700; }
+.tx .amount.in { color: #17592f; }
+.trail { display: flex; flex-wrap: wrap; gap: 5px; }
+.src { font-size: 12px; font-weight: 700; border-radius: 6px; padding: 2px 7px; background: #eef1f6; color: var(--muted); overflow-wrap: anywhere; }
+.src.ok { background: #e6f4ea; color: #17592f; }
+.src.ok::after { content: " \2713"; }
+.src.no { background: #fdecea; color: var(--danger); }
+.src.job { background: var(--wash); color: var(--wash-text); }
+.recon-edit { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.recon-edit select[name="qb"], .recon-edit input[name="note"] { grid-column: 1 / -1; }
+.recon-edit > * { min-width: 0; }
+.recon-edit button { grid-column: 1 / -1; justify-self: start; }

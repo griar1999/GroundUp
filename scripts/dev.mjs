@@ -55,8 +55,9 @@ const DEV_BOOKS = {
     { Id: '502', DocNumber: '1050', CustomerRef: { value: '11' }, TxnDate: '2026-12-02', DueDate: '2030-12-17', TotalAmt: 27500, Balance: 27500, PrivateNote: 'Progress 1' },
     { Id: '503', DocNumber: '1038', CustomerRef: { value: '11' }, TxnDate: '2026-11-03', DueDate: '2026-11-18', TotalAmt: 1850, Balance: 1850, PrivateNote: 'Permit fees' },
   ],
+  Payment: [{ Id: '90', CustomerRef: { value: '11', name: 'UPS 2318' }, TxnDate: '2026-12-01', TotalAmt: 55000 }],
   Bill: [{ Id: '70', VendorRef: { name: 'Supply house' }, TxnDate: '2026-11-20', Line: [{ Id: '1', Amount: 9410.15, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Materials' } } }] }],
-  Purchase: [{ Id: '80', PaymentType: 'Check', TxnDate: '2026-11-25', Line: [{ Id: '1', Amount: 7600, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Subcontractors' } } }] }],
+  Purchase: [{ Id: '81', PaymentType: 'CreditCard', EntityRef: { name: 'Home Depot' }, TxnDate: '2026-11-20', TotalAmt: 1284.37, Line: [{ Id: '1', Amount: 1284.37, AccountBasedExpenseLineDetail: { AccountRef: { name: 'Materials' } } }] }, { Id: '80', PaymentType: 'Check', DocNumber: '2291', EntityRef: { name: 'Sparks Electric' }, TotalAmt: 7600, TxnDate: '2026-11-25', Line: [{ Id: '1', Amount: 7600, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Subcontractors' } } }] }],
 };
 const devFetch = async (address) => {
   const url = String(address);
@@ -64,7 +65,7 @@ const devFetch = async (address) => {
     const sql = new URL(url).searchParams.get('query');
     const entity = sql.match(/from (\w+)/)[1];
     const ids = sql.match(/CustomerRef in \(([^)]*)\)/)?.[1];
-    return new Response(JSON.stringify({ QueryResponse: { [entity]: DEV_BOOKS[entity].filter((r) => !ids || ids.includes(`'${r.CustomerRef.value}'`)) } }), { status: 200 });
+    return new Response(JSON.stringify({ QueryResponse: { [entity]: (DEV_BOOKS[entity] ?? []).filter((r) => !ids || ids.includes(`'${r.CustomerRef.value}'`)) } }), { status: 200 });
   }
   if (url.includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Dev Books, Inc' } }), { status: 200 });
   return new Response(JSON.stringify(url.includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev' }), { status: 200 });

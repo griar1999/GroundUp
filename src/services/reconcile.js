@@ -1,0 +1,296 @@
+// Reconcile (migration 0030): bank and card statements checked line by line
+// against QuickBooks and the check register. Serves More -> Reconcile and one
+// statement's screen. Reads qb_payments (filled by the QuickBooks sync in
+// quickbooks.js) and checks (checks.js); writes recon_accounts,
+// recon_statements and recon_lines.
+//
+// Statement files are read in the browser; only their rows arrive here.
+// Amounts are whole cents, signed: negative is money out of the account.
+//
+// Matching follows the rules the owner already uses elsewhere:
+//   * a check line matches the register check with the same number and exact
+//     amount, written on or before the day it cleared;
+//   * any line matches the QuickBooks payment with the exact amount, within
+//     7 days, whose number or payee appears on the line;
+//   * a match is made automatically only when exactly one candidate fits.
+//     Anything else is offered to a person, and what a person decides is
+//     never changed by a later automatic pass.
+
+import { HttpError } from '../errors.js';
+import { recordAudit } from './audit.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_CENTS = 100_000_000_000;
+const MAX_ROWS = 3000;
+// How far a statement date may sit from the date in the books.
+const DAYS = 7;
+
+const invalid = (message) => new HttpError(400, 'invalid_request', message);
+const text = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const isDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+const isCents = (value) => Number.isSafeInteger(value) && Math.abs(value) <= MAX_CENTS;
+/** Check numbers compare without leading zeros or case: "002291" is "2291". */
+export const checkKey = (value) => String(value ?? '').trim().toUpperCase().replace(/^0+/, '');
+const squash = (value) => String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const daysApart = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+
+/**
+ * Whether a statement line names this QuickBooks payment: its check or
+ * reference number, or the payee (the whole name, or its first word when that
+ * is at least four letters, since statements shorten names: "HOME DEPOT #6612").
+ */
+export function namesPayment(line, payment) {
+  if (payment.docNumber && line.checkNumber && checkKey(payment.docNumber) === checkKey(line.checkNumber)) return true;
+  const where = squash(line.description);
+  const payee = squash(payment.payee);
+  if (payee.length >= 4 && where.includes(payee)) return true;
+  const first = squash(String(payment.payee ?? '').trim().split(/\s+/)[0]);
+  return first.length >= 4 && where.includes(first);
+}
+
+const LINE_COLUMNS = `l.id, l.position, to_char(l.txn_date, 'YYYY-MM-DD') AS "txnDate", l.description, l.amount_cents::float8 AS "amountCents",
+  l.check_number AS "checkNumber", l.check_id AS "checkId", l.qb_payment_id AS "qbPaymentId", l.project_id AS "projectId", l.category, l.note, l.matched_by AS "matchedBy"`;
+const PAYMENT_COLUMNS = `q.qb_id AS id, q.kind, to_char(q.txn_date, 'YYYY-MM-DD') AS "txnDate", q.payee, q.amount_cents::float8 AS "amountCents",
+  q.doc_number AS "docNumber", q.category, q.project_id AS "projectId"`;
+
+/**
+ * Matches every line nobody has decided yet, on statements that are still
+ * open. Works for one company whether run by a person's request or by the
+ * QuickBooks sync (the system), so every query names the company.
+ * @returns {number} how many lines gained a match
+ */
+export async function autoMatch(tx, companyId) {
+  const lines = (await tx.query(
+    `SELECT ${LINE_COLUMNS} FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id
+      WHERE l.company_id = $1 AND s.closed_at IS NULL AND l.matched_by IS DISTINCT FROM 'person' AND (l.check_id IS NULL OR l.qb_payment_id IS NULL)
+      ORDER BY l.txn_date, l.position`,
+    [companyId],
+  )).rows;
+  if (lines.length === 0) return 0;
+  const checks = (await tx.query(
+    `SELECT c.id, c.check_number AS "checkNumber", c.amount_cents::float8 AS "amountCents", to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.project_id AS "projectId", c.category
+       FROM checks c WHERE c.company_id = $1 AND c.check_number <> '' AND NOT EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id = c.id)`,
+    [companyId],
+  )).rows;
+  const payments = (await tx.query(
+    `SELECT ${PAYMENT_COLUMNS} FROM qb_payments q
+      WHERE q.company_id = $1 AND NOT EXISTS (SELECT 1 FROM recon_lines x WHERE x.company_id = q.company_id AND x.qb_payment_id = q.qb_id)`,
+    [companyId],
+  )).rows;
+  const usedChecks = new Set();
+  const usedPayments = new Set();
+  let made = 0;
+  for (const line of lines) {
+    const set = {};
+    if (!line.checkId && line.checkNumber && line.amountCents < 0) {
+      const fits = checks.filter((c) => !usedChecks.has(c.id) && checkKey(c.checkNumber) === checkKey(line.checkNumber) && c.amountCents === -line.amountCents && c.checkDate <= line.txnDate);
+      if (fits.length === 1) {
+        usedChecks.add(fits[0].id);
+        set.check_id = fits[0].id;
+        // The register already says which job and what for.
+        if (!line.projectId && fits[0].projectId) set.project_id = fits[0].projectId;
+        if (!line.category && fits[0].category) set.category = fits[0].category;
+      }
+    }
+    if (!line.qbPaymentId) {
+      const fits = payments.filter((p) => !usedPayments.has(p.id) && p.amountCents === line.amountCents && p.txnDate && daysApart(p.txnDate, line.txnDate) <= DAYS && namesPayment(line, p));
+      if (fits.length === 1) {
+        usedPayments.add(fits[0].id);
+        set.qb_payment_id = fits[0].id;
+      }
+    }
+    const names = Object.keys(set);
+    if (names.length === 0) continue;
+    made += 1;
+    await tx.query(`UPDATE recon_lines SET matched_by = 'auto', ${names.map((n, i) => `${n} = $${i + 2}`).join(', ')} WHERE id = $1`, [line.id, ...Object.values(set)]);
+  }
+  return made;
+}
+
+// A line is settled when the books or the register have it, or a person has said what it was.
+const SETTLED = `(l.check_id IS NOT NULL OR l.qb_payment_id IS NOT NULL OR l.project_id IS NOT NULL OR l.category <> '' OR l.note <> '')`;
+
+const monthStart = (month) => {
+  if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw invalid('Choose a month.');
+  return `${month}-01`;
+};
+
+/** The month's overview: the four totals, each statement with how many lines are still open, and checks not yet at the bank. */
+export async function overview(tx, month) {
+  const first = monthStart(month);
+  const accounts = (await tx.query('SELECT id, name, kind FROM recon_accounts ORDER BY kind, lower(name)')).rows;
+  const statements = (await tx.query(
+    `SELECT s.id, a.name AS "accountName", a.kind, s.closed_at IS NOT NULL AS closed,
+            count(l.id)::int AS lines, count(l.id) FILTER (WHERE NOT ${SETTLED})::int AS open,
+            count(l.id) FILTER (WHERE l.check_id IS NOT NULL OR l.qb_payment_id IS NOT NULL)::int AS matched,
+            count(l.id) FILTER (WHERE l.qb_payment_id IS NULL AND ${SETTLED})::int AS "notInBooks"
+       FROM recon_statements s JOIN recon_accounts a ON a.id = s.account_id LEFT JOIN recon_lines l ON l.statement_id = s.id
+      WHERE s.month = $1 GROUP BY s.id, a.name, a.kind ORDER BY a.kind, lower(a.name)`,
+    [first],
+  )).rows;
+  // A check is outstanding until a statement line clears it. Only real check numbers: the register also holds "ACH" and the like.
+  const outstanding = (await tx.query(
+    `SELECT c.id, c.check_number AS "checkNumber", c.payee, to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.amount_cents::float8 AS "amountCents", p.name AS "projectName"
+       FROM checks c LEFT JOIN projects p ON p.id = c.project_id
+      WHERE c.check_number ~ '^[0-9]+$' AND c.check_date < ($1::date + interval '1 month') AND NOT EXISTS (SELECT 1 FROM recon_lines l WHERE l.check_id = c.id)
+      ORDER BY c.check_date DESC LIMIT 200`,
+    [first],
+  )).rows;
+  const sum = (key) => statements.reduce((total, s) => total + s[key], 0);
+  return {
+    month,
+    accounts,
+    statements,
+    totals: { lines: sum('lines'), matched: sum('matched'), open: sum('open'), notInBooks: sum('notInBooks'), outstandingCount: outstanding.length, outstandingCents: outstanding.reduce((t, c) => t + c.amountCents, 0) },
+    outstanding,
+  };
+}
+
+/** Adds a bank or card account to upload statements for. */
+export async function addAccount(tx, ctx, input) {
+  const name = text(input?.name, 60);
+  if (!name) throw invalid('Enter a name for the account.');
+  if (!['bank', 'card'].includes(input?.kind)) throw invalid('Choose bank or card.');
+  if ((await tx.query('SELECT 1 FROM recon_accounts WHERE lower(name) = lower($1)', [name])).rows.length > 0) throw new HttpError(409, 'account_exists', 'There is already an account with that name.');
+  const { rows } = await tx.query('INSERT INTO recon_accounts (company_id, name, kind) VALUES ($1, $2, $3) RETURNING id, name, kind', [ctx.companyId, name, input.kind]);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'reconcile.account_added', target: name });
+  return rows[0];
+}
+
+async function needStatement(tx, id) {
+  const s = (await tx.query(
+    `SELECT s.id, s.account_id AS "accountId", a.name AS "accountName", a.kind, to_char(s.month, 'YYYY-MM') AS month, s.opening_cents::float8 AS "openingCents",
+            s.closing_cents::float8 AS "closingCents", s.file_name AS "fileName", s.closed_at IS NOT NULL AS closed
+       FROM recon_statements s JOIN recon_accounts a ON a.id = s.account_id WHERE s.id = $1`,
+    [id],
+  )).rows[0];
+  if (!s) throw new HttpError(404, 'statement_not_found', 'This statement no longer exists.');
+  return s;
+}
+
+/**
+ * Stores an uploaded statement's rows and matches them straight away.
+ * `rows` is [{ date, description, amountCents, checkNumber }], read from the
+ * file in the browser. With both balances given, the rows must explain the
+ * change between them, so a half-read file is caught here.
+ */
+export async function addStatement(tx, ctx, input) {
+  const first = monthStart(input?.month);
+  if (typeof input?.accountId !== 'string' || !UUID.test(input.accountId) || (await tx.query('SELECT 1 FROM recon_accounts WHERE id = $1', [input.accountId])).rows.length === 0) throw invalid('Choose the account.');
+  const rows = Array.isArray(input.rows) ? input.rows : [];
+  if (rows.length === 0) throw invalid('No transactions were found in that file.');
+  if (rows.length > MAX_ROWS) throw invalid(`A statement can hold up to ${MAX_ROWS} lines.`);
+  const clean = rows.map((r) => {
+    if (!isDate(r?.date) || !isCents(r?.amountCents) || r.amountCents === 0) throw invalid('A line in that file has no date or amount.');
+    return { date: r.date, description: text(r.description, 300) || 'No description', amountCents: r.amountCents, checkNumber: text(r.checkNumber, 20) };
+  });
+  const balance = (value) => {
+    if (value === null || value === undefined || value === '') return null;
+    if (!isCents(value)) throw invalid('Enter the balances as numbers.');
+    return value;
+  };
+  const [opening, closing] = [balance(input.openingCents), balance(input.closingCents)];
+  if (opening !== null && closing !== null && opening + clean.reduce((sum, r) => sum + r.amountCents, 0) !== closing) {
+    throw invalid('The lines in that file do not add up to the closing balance. Check the balances, or that the whole statement was read.');
+  }
+  if ((await tx.query('SELECT 1 FROM recon_statements WHERE account_id = $1 AND month = $2', [input.accountId, first])).rows.length > 0) {
+    throw new HttpError(409, 'statement_exists', 'That month is already uploaded for this account. Remove it first to upload it again.');
+  }
+  const id = (await tx.query(
+    'INSERT INTO recon_statements (company_id, account_id, month, opening_cents, closing_cents, file_name, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
+    [ctx.companyId, input.accountId, first, opening, closing, text(input.fileName, 200), ctx.userId],
+  )).rows[0].id;
+  for (const [i, r] of clean.entries()) {
+    await tx.query('INSERT INTO recon_lines (company_id, statement_id, position, txn_date, description, amount_cents, check_number) VALUES ($1, $2, $3, $4, $5, $6, $7)', [ctx.companyId, id, i, r.date, r.description, r.amountCents, r.checkNumber]);
+  }
+  const matched = await autoMatch(tx, ctx.companyId);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'reconcile.statement_added', target: `${input.month}: ${clean.length} lines` });
+  return { id, lines: clean.length, matched };
+}
+
+/**
+ * One statement with its lines. Each line carries what it was matched to; a
+ * line with no QuickBooks match also carries the candidates a person may
+ * pick from (same amount, within the date window, not used elsewhere).
+ */
+export async function getStatement(tx, id) {
+  const statement = await needStatement(tx, id);
+  const lines = (await tx.query(
+    `SELECT ${LINE_COLUMNS}, p.name AS "projectName",
+            c.check_number AS "registerNumber", c.payee AS "registerPayee",
+            q.payee AS "qbPayee", q.kind AS "qbKind", q.category AS "qbCategory", qp.name AS "qbProjectName"
+       FROM recon_lines l
+       LEFT JOIN projects p ON p.id = l.project_id
+       LEFT JOIN checks c ON c.id = l.check_id
+       LEFT JOIN qb_payments q ON q.company_id = l.company_id AND q.qb_id = l.qb_payment_id
+       LEFT JOIN projects qp ON qp.id = q.project_id
+      WHERE l.statement_id = $1 ORDER BY l.position`,
+    [id],
+  )).rows;
+  const free = (await tx.query(
+    `SELECT ${PAYMENT_COLUMNS} FROM qb_payments q
+      WHERE NOT EXISTS (SELECT 1 FROM recon_lines x WHERE x.company_id = q.company_id AND x.qb_payment_id = q.qb_id)
+        AND q.amount_cents = ANY($1::bigint[])`,
+    [[...new Set(lines.filter((l) => !l.qbPaymentId).map((l) => l.amountCents))]],
+  )).rows;
+  for (const line of lines) {
+    line.candidates = line.qbPaymentId ? [] : free.filter((q) => q.amountCents === line.amountCents && q.txnDate && daysApart(q.txnDate, line.txnDate) <= DAYS).slice(0, 5);
+  }
+  return { ...statement, lines };
+}
+
+/**
+ * A person's decision on one line: which job, what for, a note, and which
+ * QuickBooks payment it is (or none). The line is then left alone by
+ * automatic matching. Not on a closed statement.
+ */
+export async function setLine(tx, ctx, id, input) {
+  const line = (await tx.query(
+    `SELECT l.id, l.statement_id, l.amount_cents::float8 AS "amountCents", to_char(l.txn_date, 'YYYY-MM-DD') AS "txnDate", s.closed_at IS NOT NULL AS closed
+       FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id WHERE l.id = $1`,
+    [id],
+  )).rows[0];
+  if (!line) throw new HttpError(404, 'line_not_found', 'This line no longer exists.');
+  if (line.closed) throw new HttpError(409, 'statement_closed', 'This statement is closed. Reopen it to make changes.');
+  const set = { matched_by: 'person' };
+  if (input?.projectId !== undefined) {
+    const projectId = input.projectId || null;
+    if (projectId !== null && (typeof projectId !== 'string' || !UUID.test(projectId) || (await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0)) throw invalid('Choose one of your jobs.');
+    set.project_id = projectId;
+  }
+  if (input?.category !== undefined) set.category = text(input.category, 80);
+  if (input?.note !== undefined) set.note = text(input.note, 200);
+  if (input?.qbPaymentId !== undefined) {
+    const qbId = input.qbPaymentId || null;
+    if (qbId !== null) {
+      // The same test as the automatic pass, except that a person may vouch for the payee.
+      const q = (await tx.query(`SELECT q.amount_cents::float8 AS "amountCents", to_char(q.txn_date, 'YYYY-MM-DD') AS "txnDate" FROM qb_payments q WHERE q.qb_id = $1`, [String(qbId)])).rows[0];
+      if (!q || q.amountCents !== line.amountCents || !q.txnDate || daysApart(q.txnDate, line.txnDate) > DAYS) throw invalid('That QuickBooks payment does not fit this line.');
+      if ((await tx.query('SELECT 1 FROM recon_lines WHERE qb_payment_id = $1 AND id <> $2', [String(qbId), id])).rows.length > 0) throw new HttpError(409, 'payment_used', 'That QuickBooks payment is already matched to another line.');
+    }
+    set.qb_payment_id = qbId === null ? null : String(qbId);
+  }
+  if (input?.checkId === null) set.check_id = null;
+  const names = Object.keys(set);
+  await tx.query(`UPDATE recon_lines SET ${names.map((n, i) => `${n} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...Object.values(set)]);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'reconcile.line_changed', target: id, detail: { fields: names.filter((n) => n !== 'matched_by') } });
+}
+
+/** Closes a statement (only when every line is settled) or reopens it. */
+export async function setClosed(tx, ctx, id, closed) {
+  const statement = await needStatement(tx, id);
+  if (closed) {
+    const open = (await tx.query(`SELECT count(*)::int AS n FROM recon_lines l WHERE l.statement_id = $1 AND NOT ${SETTLED}`, [id])).rows[0].n;
+    if (open > 0) throw new HttpError(409, 'lines_open', `${open} ${open === 1 ? 'line is' : 'lines are'} still open.`);
+  }
+  await tx.query('UPDATE recon_statements SET closed_at = $2, closed_by = $3 WHERE id = $1', [id, closed ? new Date().toISOString() : null, closed ? ctx.userId : null]);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: closed ? 'reconcile.statement_closed' : 'reconcile.statement_reopened', target: `${statement.accountName} ${statement.month}` });
+}
+
+/** Removes an open statement and its lines (to upload it again). */
+export async function removeStatement(tx, ctx, id) {
+  const statement = await needStatement(tx, id);
+  if (statement.closed) throw new HttpError(409, 'statement_closed', 'This statement is closed. Reopen it to remove it.');
+  await tx.query('DELETE FROM recon_statements WHERE id = $1', [id]);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'reconcile.statement_removed', target: `${statement.accountName} ${statement.month}` });
+}

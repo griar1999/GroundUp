@@ -38,7 +38,7 @@ async function setup() {
       asked.push(sql);
       const entity = sql.match(/from (\w+)/)[1];
       const ids = sql.match(/CustomerRef in \(([^)]*)\)/)?.[1];
-      const rows = BOOKS[entity].filter((r) => !ids || ids.includes(`'${r.CustomerRef.value}'`));
+      const rows = (BOOKS[entity] ?? []).filter((r) => !ids || ids.includes(`'${r.CustomerRef.value}'`));
       return new Response(JSON.stringify({ QueryResponse: { [entity]: rows } }), { status: 200 });
     }
     return new Response('{}', { status: 200 });

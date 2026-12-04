@@ -16,6 +16,7 @@
 import { HttpError } from '../errors.js';
 import { withSystem } from '../db/tenant.js';
 import { recordAudit } from './audit.js';
+import { autoMatch } from './reconcile.js';
 
 const PAGE = 1000;
 // Bills and expenses cannot be asked for by job, so all of them in this window are read and filtered here.
@@ -108,10 +109,21 @@ export async function syncCompany({ db, connectors }, companyId, actorUserId = n
     }
 
     const costs = [];
+    // Every payment out and deposit in the books, linked job or not: Reconcile matches statement lines to these.
+    const payments = [];
+    const since = new Date();
+    since.setMonth(since.getMonth() - COST_MONTHS);
+    const where = ` where TxnDate >= '${since.toISOString().slice(0, 10)}'`;
+    const purchases = await all(app, tokens, 'Purchase', where);
+    for (const p of purchases) {
+      const details = (p.Line ?? []).map((line) => line.AccountBasedExpenseLineDetail ?? line.ItemBasedExpenseLineDetail).filter(Boolean);
+      const jobs = [...new Set(details.map((d) => jobOf.get(String(d.CustomerRef?.value ?? ''))))];
+      payments.push({ id: `purchase:${p.Id}`, kind: 'purchase', date: p.TxnDate ?? null, payee: clip(p.EntityRef?.name ?? '', 200), amount: (p.Credit ? 1 : -1) * cents(p.TotalAmt), doc: clip(p.DocNumber ?? '', 60), category: clip(details[0]?.AccountRef?.name ?? details[0]?.ItemRef?.name ?? '', 200), projectId: jobs.length === 1 ? jobs[0] ?? null : null });
+    }
+    for (const b of await all(app, tokens, 'BillPayment', where)) payments.push({ id: `billpayment:${b.Id}`, kind: 'billpayment', date: b.TxnDate ?? null, payee: clip(b.VendorRef?.name ?? '', 200), amount: -cents(b.TotalAmt), doc: clip(b.DocNumber ?? '', 60), category: 'Bill payment', projectId: null });
+    for (const r of await all(app, tokens, 'Payment', where)) payments.push({ id: `payment:${r.Id}`, kind: 'payment', date: r.TxnDate ?? null, payee: clip(r.CustomerRef?.name ?? '', 200), amount: cents(r.TotalAmt), doc: clip(r.PaymentRefNum ?? '', 60), category: 'Payment received', projectId: jobOf.get(String(r.CustomerRef?.value ?? '')) ?? null });
+    for (const d of await all(app, tokens, 'Deposit', where)) payments.push({ id: `deposit:${d.Id}`, kind: 'deposit', date: d.TxnDate ?? null, payee: '', amount: cents(d.TotalAmt), doc: '', category: 'Deposit', projectId: null });
     if (want.costs && jobOf.size > 0) {
-      const since = new Date();
-      since.setMonth(since.getMonth() - COST_MONTHS);
-      const where = ` where TxnDate >= '${since.toISOString().slice(0, 10)}'`;
       const take = (txn, kind, vendor, sign) => {
         for (const line of txn.Line ?? []) {
           const detail = line.AccountBasedExpenseLineDetail ?? line.ItemBasedExpenseLineDetail;
@@ -122,7 +134,7 @@ export async function syncCompany({ db, connectors }, companyId, actorUserId = n
       };
       for (const bill of await all(app, tokens, 'Bill', where)) take(bill, 'bill', bill.VendorRef?.name, 1);
       // A Purchase is money paid directly: a check, a card charge or cash. Credit = a refund.
-      for (const p of await all(app, tokens, 'Purchase', where)) take(p, { Check: 'check', CreditCard: 'card' }[p.PaymentType] ?? 'cash', p.EntityRef?.name, p.Credit ? -1 : 1);
+      for (const p of purchases) take(p, { Check: 'check', CreditCard: 'card' }[p.PaymentType] ?? 'cash', p.EntityRef?.name, p.Credit ? -1 : 1);
     }
 
     await sys(async (tx) => {
@@ -144,6 +156,16 @@ export async function syncCompany({ db, connectors }, companyId, actorUserId = n
           [companyId, c.projectId, c.id, c.kind, c.vendor, c.category, c.date, c.amount],
         );
       }
+      await tx.query('DELETE FROM qb_payments WHERE company_id = $1', [companyId]);
+      for (const p of payments) {
+        if (p.amount === 0) continue;
+        await tx.query(
+          'INSERT INTO qb_payments (company_id, qb_id, kind, txn_date, payee, amount_cents, doc_number, category, project_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING',
+          [companyId, p.id, p.kind, p.date, p.payee, p.amount, p.doc, p.category, p.projectId],
+        );
+      }
+      // New payments in the books may settle statement lines that were waiting.
+      await autoMatch(tx, companyId);
       await tx.query('UPDATE connections SET synced_at = now(), sync_error = NULL WHERE id = $1', [row.id]);
       await recordAudit(tx, { companyId, actorUserId, action: 'quickbooks.synced', target: `${invoices.length} invoices, ${costs.length} cost lines` });
     });

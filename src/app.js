@@ -44,6 +44,7 @@ import * as clients from './services/clients.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
+import * as dropbox from './services/dropbox.js';
 import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
 import { moduleForPath } from './modules.js';
@@ -667,6 +668,15 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     return folders.addFile(tx, ctx, { kind, id: idParam(c, notFoundCode) }, { folder: c.req.query('folder'), fileName: c.req.query('name'), bytes }, files);
   });
+  // After a job file is saved, send it (and a few still waiting) to the
+  // company's Dropbox if they switched that on. It runs after the upload's own
+  // transaction, and a Dropbox problem never fails the upload.
+  const thenCopy = (handler) => async (c) => {
+    const res = await handler(c);
+    const ctx = res.ok ? await tenantContext(c).catch(() => null) : null;
+    if (ctx) await dropbox.copyPending({ db, connectors, files }, ctx.companyId, 5).catch(() => {});
+    return res;
+  };
 
   // --- Estimate (the bid for a job, on the client's form) -----------------------
   // Money: financials.view to read, financials.edit to change (also enforced by row-level security).
@@ -686,7 +696,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
   app.delete('/api/projects/:id/estimate/lines/:lineId', tenant('financials.edit', (c, tx, ctx) => estimates.removeLine(tx, ctx, idParam(c, 'project_not_found'), lineParam(c))));
 
   app.get('/api/projects/:id/files', tenant('projects.view', (c, tx) => folders.listJobFiles(tx, idParam(c, 'project_not_found'))));
-  app.post('/api/projects/:id/files', upload('job', 'project_not_found'));
+  app.post('/api/projects/:id/files', thenCopy(upload('job', 'project_not_found')));
   // Open to everyone who runs jobs: row-level security leaves out what each may not see.
   app.get('/api/clients/:id/files', tenant('projects.edit', (c, tx) => folders.listClientFiles(tx, idParam(c, 'client_not_found'))));
   app.post('/api/clients/:id/files', upload('client', 'client_not_found'));
@@ -711,6 +721,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
   // service and row-level security cut it to what each person may use. Tokens
   // are written and cleared on the system path only: the app role cannot read them.
   const connectionPeople = ['settings.manage', 'projects.edit'];
+  app.get('/api/dropbox', tenant('settings.manage', (c, tx) => dropbox.copyStatus(tx)));
   app.get('/api/connections', tenant(connectionPeople, (c, tx, ctx) => connections.listConnections(tx, ctx, connectors)));
   app.put('/api/connections/:provider', tenant(connectionPeople, async (c, tx, ctx) => connections.saveSettings(tx, ctx, c.req.param('provider'), await jsonBody(c))));
   app.post('/api/connections/:provider/connect', async (c) => {

@@ -17,8 +17,8 @@
 //   * A service can be connected only once Metivo is registered with it (its
 //     client id and secret are set on the server). Until then it is listed as
 //     not connected and "Connect" answers that it is not available yet.
-//     Dropbox is the first one wired up; the others get their sign-in added
-//     as each registration is done.
+//     Dropbox and QuickBooks are wired up; the others get their sign-in
+//     added as each registration is done.
 //   * The choices on a connection's screen (settings) are saved now; the
 //     work they switch on (reading the bid folder, sending invoices to
 //     QuickBooks, ...) is built per service after it can be connected.
@@ -67,6 +67,26 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         const who = await fetchFn('https://api.dropboxapi.com/2/users/get_current_account', { method: 'POST', headers: { authorization: `Bearer ${tokens.access_token}`, 'content-type': 'application/json' }, body: 'null' });
         const account = who.ok ? await who.json() : {};
         return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token }, accountLabel: account.name?.display_name || account.email || 'Dropbox account' };
+      },
+      // A fresh short-lived access token; Dropbox's refresh token stays the same.
+      async refresh(tokens) {
+        const res = await fetchFn('https://api.dropboxapi.com/oauth2/token', {
+          method: 'POST',
+          headers: { authorization: `Basic ${btoa(`${env.DROPBOX_CLIENT_ID}:${env.DROPBOX_CLIENT_SECRET}`)}`, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Dropbox needs to be connected again.');
+        return { accessToken: (await res.json()).access_token, refreshToken: tokens.refreshToken };
+      },
+      // Adds one file. "add" with autorename never overwrites: a taken name
+      // gets a number. The path travels in a header, which must be plain
+      // ASCII, so other characters are written as \uXXXX escapes.
+      // @returns the path Dropbox gave the file
+      async upload(tokens, path, bytes) {
+        const arg = JSON.stringify({ path, mode: 'add', autorename: true, mute: true }).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+        const res = await fetchFn('https://content.dropboxapi.com/2/files/upload', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/octet-stream', 'dropbox-api-arg': arg }, body: bytes });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', res.status === 401 ? 'Dropbox needs to be connected again.' : res.status === 409 ? 'Dropbox refused a file. Check the space left and that the app may add files.' : 'Dropbox could not be reached. It will be tried again.');
+        return (await res.json()).path_display ?? path;
       },
       // Best effort: the stored tokens are deleted whether or not this answers.
       revoke: (tokens) => fetchFn('https://api.dropboxapi.com/2/auth/token/revoke', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}` } }),

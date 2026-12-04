@@ -1,0 +1,117 @@
+/* public/styles.css
+   Styles for every GroundUp screen (public/index.html + public/app.js).
+   Follows the UI standard in AGENTS.md: compact white cards with a subtle
+   border, 12px radius, 14px 16px padding, 10px gaps; controls at least 40px
+   tall; visible keyboard focus; no horizontal scrolling at 320px. Crew use
+   this one-handed on phones, so everything stacks in a single column first
+   and only widens on larger screens. */
+
+:root {
+  --bg: #f5f6f4;
+  --surface: #ffffff;
+  --border: #dfe5df;
+  --text: #1c2420;
+  --muted: #5b665f;
+  --accent: #1f6f4a;
+  --accent-text: #ffffff;
+  --danger: #a4262c;
+  --focus: #0b57d0;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.loading { padding: 48px 16px; text-align: center; color: var(--muted); }
+
+/* Shared header: brand, the active page name, then company and account. */
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 700; color: var(--accent); }
+.page-name { font-weight: 600; margin: 0; font-size: 16px; }
+.header .spacer { flex: 1 1 auto; }
+.header .who { color: var(--muted); font-size: 14px; }
+
+.main { max-width: 720px; margin: 0 auto; padding: 16px; display: grid; gap: 10px; }
+.narrow { max-width: 440px; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: grid;
+  gap: 10px;
+}
+.card h2 { margin: 0; font-size: 16px; }
+.card p { margin: 0; }
+
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.row .name { font-weight: 600; }
+.meta { color: var(--muted); font-size: 14px; }
+.list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.list > li { border-top: 1px solid var(--border); padding-top: 10px; display: grid; gap: 2px; }
+.list > li:first-child { border-top: 0; padding-top: 0; }
+
+.chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--bg);
+}
+.chip.you { color: var(--accent); border-color: var(--accent); background: var(--surface); }
+.chip.off { color: var(--danger); border-color: var(--danger); background: var(--surface); }
+
+label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+input, select, button, .button {
+  font: inherit;
+  min-height: 40px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--text);
+  max-width: 100%;
+}
+input, select { width: 100%; }
+button, .button {
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+}
+button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.quiet { font-weight: 500; }
+button:disabled { opacity: 0.6; cursor: default; }
+
+.form { display: grid; gap: 10px; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.actions > * { flex: 1 1 140px; }
+
+.notice { border-left: 4px solid var(--accent); padding: 8px 12px; background: var(--bg); border-radius: 4px; font-size: 14px; }
+.notice.error { border-left-color: var(--danger); color: var(--danger); }
+.link-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+
+@media (min-width: 560px) {
+  .form.inline { grid-template-columns: 1fr 160px auto; align-items: end; }
+}

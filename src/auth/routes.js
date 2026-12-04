@@ -7,7 +7,8 @@
 //   GET  /auth/login      send the browser to the WorkOS sign-in page
 //   GET  /auth/signup     same page, opened on "create account"
 //   GET  /auth/callback   WorkOS sends the browser back here with a one-time code
-//   POST /auth/logout     end our session and the WorkOS session
+//   POST /auth/logout     end our session and the WorkOS session (JSON
+//                         { redirect } when the caller asks for JSON)
 //
 // Reads/writes: sessions table through src/auth/sessions.js. Talks to WorkOS
 // through src/auth/workos.js. Applies the two-factor rule in
@@ -177,7 +178,12 @@ export function createAuth({ db, workos }) {
     const home = new URL('/', c.req.url).toString();
     // Going through WorkOS ends its hosted session too; otherwise the next
     // "sign in" would silently reuse it without asking for credentials.
-    return c.redirect(sid ? workos.logoutUrl({ sessionId: sid, returnTo: home }) : home, 303);
+    const next = sid ? workos.logoutUrl({ sessionId: sid, returnTo: home }) : home;
+    // The screens sign out with fetch and then navigate themselves, because a
+    // script cannot read where a redirect response points. A plain form post
+    // still gets the redirect.
+    if ((c.req.header('accept') ?? '').includes('application/json')) return c.json({ redirect: next });
+    return c.redirect(next, 303);
   }
 
   return {

@@ -33,6 +33,7 @@
 //   #/schedule            -> Schedule: every dated open step across jobs
 //                            (GET /api/schedule)
 //   #/team                -> Team: members, and for owners the invite form
+//   #/more                -> More (phone): Checks, Team, Settings, company, Sign out
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
 //   job page, paper clips -> files on a step, payment or cost
@@ -195,12 +196,13 @@ function brand() {
     otherwise, so screens must not ask for them. */
 const has = (key) => session?.current?.modules?.includes(key) === true;
 
-function header(pageName, me) {
+function header(pageName, me, back = null) {
   const many = me && me.memberships.length > 1;
   return el(
     'header',
     { class: 'header' },
-    brand(),
+    // Inside a job or a client the logo gives way to the way back, as in a phone app.
+    back ? el('a', { class: 'icon-btn', href: back.href, 'aria-label': back.label, title: back.label }, icon('left')) : brand(),
     pageName && el('h1', { class: 'page-name' }, pageName),
     el('span', { class: 'spacer' }),
     // Several companies: the switcher is always visible, no extra menu.
@@ -209,6 +211,8 @@ function header(pageName, me) {
         'select',
         {
           'aria-label': 'Company',
+          // On a phone with the menu showing, switching company is under More.
+          class: 'wide-only',
           onchange: (e) => {
             localStorage.setItem(COMPANY_KEY, e.target.value);
             start();
@@ -216,10 +220,10 @@ function header(pageName, me) {
         },
         me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current?.companyId }, m.companyName)),
       ),
-    me && !many && me.current && el('span', { class: 'who', title: me.current.companyName }, me.current.companyName),
+    me && me.current && el('span', { class: many ? 'who phone-only' : 'who', title: me.current.companyName }, me.current.companyName),
     // Only the Metivo admin has this; the server checks again on every admin route.
-    me?.admin && el('a', { class: 'icon-btn', href: '#/admin', 'aria-label': 'Metivo admin', title: 'Metivo admin' }, icon('shield')),
-    me && iconButton('signout', 'Sign out', { onclick: signOut }),
+    me?.admin && el('a', { class: 'icon-btn wide-only', href: '#/admin', 'aria-label': 'Metivo admin', title: 'Metivo admin' }, icon('shield')),
+    me && iconButton('signout', 'Sign out', { class: 'wide-only', onclick: signOut }),
   );
 }
 
@@ -518,20 +522,94 @@ let flash = null;
 /** Board filters, kept while moving between screens so a search is not lost. */
 const jobsView = { archived: false, query: '', filter: '' };
 
+/** Which tab of a job or client page is showing, by 'job:<id>' / 'client:<id>'. */
+const pageTab = {};
+
+// The menu: along the bottom on a phone (four places plus More, like an app)
+// and down the left side on a wider screen, where everything fits and More is
+// not needed. Sections a role may not use are left out, as before.
 function nav(active) {
-  const tab = (key, label) => el('a', { class: 'tab', href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, label);
-  // Settings is shown only to people who can use it (owner and office).
-  const settings = session?.current?.permissions.includes('settings.manage');
-  // The check register is money: only people who may see money get the tab.
-  const money = session?.current?.permissions.includes('financials.view') && has('checks');
-  const strip = el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), session?.current?.permissions.includes('projects.edit') && tab('clients', 'Clients'), tab('schedule', 'Schedule'), money && tab('checks', 'Checks'), session?.current?.permissions.includes('members.view') && tab('team', 'Team'), settings && tab('settings', 'Settings'));
-  // On a narrow phone the strip slides; keep the current tab in view.
-  // Only the strip moves (scrollIntoView would also scroll the page).
-  queueMicrotask(() => {
-    const current = strip.querySelector('[aria-current]');
-    if (current) strip.scrollLeft = Math.max(0, current.offsetLeft + current.offsetWidth - strip.clientWidth);
-  });
-  return strip;
+  const can = (p) => session?.current?.permissions.includes(p);
+  const item = (key, label, glyph, cls = '') => el('a', { class: `menu-item ${cls}`.trim(), href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, icon(glyph), el('span', {}, label));
+  // Used less often: under More on a phone, listed in full on a wide screen.
+  const extras = moreSections();
+  return el(
+    'nav',
+    { class: 'menu', 'aria-label': 'Sections' },
+    item('mywork', 'My work', 'check'),
+    item('jobs', 'Jobs', 'jobs'),
+    item('schedule', 'Schedule', 'calendar'),
+    can('projects.edit') && item('clients', 'Clients', 'person'),
+    extras.map(([key, label, glyph]) => item(key, label, glyph, 'wide-only')),
+    // Everyone gets More: it also holds Sign out on a phone.
+    el('a', { class: 'menu-item phone-only', href: '#/more', 'aria-current': active === 'more' || extras.some(([key]) => key === active) ? 'page' : null }, icon('more'), el('span', {}, 'More')),
+  );
+}
+
+/** The sections kept under More, cut to what this person's role may use. */
+function moreSections() {
+  const can = (p) => session?.current?.permissions.includes(p);
+  return [
+    // The check register is money: only people who may see money get it.
+    can('financials.view') && has('checks') && ['checks', 'Checks', 'file'],
+    can('members.view') && ['team', 'Team', 'people'],
+    // Settings is shown only to people who can use it (owner and office).
+    can('settings.manage') && ['settings', 'Settings', 'gear'],
+  ].filter(Boolean);
+}
+
+/** More (phone): the sections that are not on the bottom menu, then the
+    account: which company, the Metivo admin for its one user, and Sign out. */
+function moreScreen(me) {
+  const many = me.memberships.length > 1;
+  const row = (href, label) => el('li', {}, el('a', { class: 'line', href }, el('div', { class: 'what' }, el('b', {}, label)), icon('right')));
+  const sections = moreSections();
+  show(
+    header('More', me),
+    nav('more'),
+    el(
+      'main',
+      { class: 'main' },
+      sections.length > 0 && el('section', { class: 'card', 'aria-label': 'Sections' }, el('ul', { class: 'lines' }, sections.map(([key, label]) => row(`#/${key}`, label)))),
+      el(
+        'section',
+        { class: 'card', 'aria-label': 'Account' },
+        many
+          ? el('label', {}, 'Company', el('select', {
+            onchange: (e) => {
+              localStorage.setItem(COMPANY_KEY, e.target.value);
+              start();
+            },
+          }, me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current.companyId }, m.companyName))))
+          : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, me.current.companyName))),
+        el('ul', { class: 'lines' }, me.admin && row('#/admin', 'Metivo admin'), el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
+      ),
+    ),
+  );
+}
+
+/**
+ * The tabs of a job or client page. Returns { row, panels }: the row stays in
+ * view while the page scrolls; every panel is in the page and all but the
+ * chosen one are hidden, so changing tab is instant and loads nothing.
+ * `tabs` is [[key, label, cards], ...], already cut to this person's role.
+ */
+function tabbed(key, tabs) {
+  if (!tabs.some(([k]) => k === pageTab[key])) pageTab[key] = tabs[0][0];
+  const panels = tabs.map(([k, label, cards]) => el('div', { class: 'panel', role: 'tabpanel', 'aria-label': label, hidden: pageTab[key] !== k }, cards));
+  const buttons = tabs.map(([k, label], i) =>
+    el('button', {
+      type: 'button',
+      role: 'tab',
+      'aria-selected': String(pageTab[key] === k),
+      onclick: () => {
+        pageTab[key] = k;
+        buttons.forEach((b, n) => b.setAttribute('aria-selected', String(n === i)));
+        panels.forEach((panel, n) => { panel.hidden = n !== i; });
+        window.scrollTo(0, 0);
+      },
+    }, label));
+  return { row: el('div', { class: 'subtabs', role: 'tablist' }, buttons), panels };
 }
 
 /** Goes to a screen, optionally with a message to show there. */
@@ -563,6 +641,7 @@ async function route() {
   const [, section, id, action, sub] = location.hash.split('/');
   try {
     if (section === 'admin' && me.admin) return await adminScreen(me, id);
+    if (section === 'more') return moreScreen(me);
     if (section === 'team') return await teamScreen(me, message);
     if (section === 'mywork') return await myWorkScreen(me, message);
     // Crew open the app to find out where to be, so that is their first screen.
@@ -752,6 +831,13 @@ const ICONS = {
   right: 'M5 12h14M13 6l6 6-6 6',
   pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
+  left: 'M15 6l-6 6 6 6',
+  jobs: 'M4 8h16v11H4zM9 8V5h6v3',
+  calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+  person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+  people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2 20a7 7 0 0 1 14 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 4 6',
+  gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
   phone: 'M6 3h3l2 5-2.5 1.5a11 11 0 0 0 5 5L15 12l5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 4 5a2 2 0 0 1 2-2z',
 };
 
@@ -1811,24 +1897,29 @@ async function jobScreen(me, id, message) {
   };
   const canEditMoney = me.current.permissions.includes('financials.edit');
 
-  show(
-    header(job.name, me),
-    nav('jobs'),
-    el(
-      'main',
-      { class: 'main' },
-      el('a', { class: 'back', href: '#/jobs' }, '‹ All jobs'),
-      message,
-      job.archived && notice('This job is archived.'),
-      jobSummary(job, statuses, canEdit, reload),
-      schedule(job, canEdit, reload, files),
-      crewCard(job, crew, canEdit, reload),
-      jobFilesCard(me, job, folderFiles, documents, reload),
+  // Four tabs instead of one long page. Crew and outside collaborators come
+  // here to see and tick their steps, so the page opens on Schedule for them;
+  // Money is left out for anyone who may not see it.
+  const tabKey = `job:${id}`;
+  const worksSteps = ['crew', 'guest'].includes(me.current.role);
+  if (!pageTab[tabKey] && worksSteps) pageTab[tabKey] = 'schedule';
+  const { row: tabRow, panels } = tabbed(tabKey, [
+    ['job', 'Job', [jobSummary(job, statuses, canEdit, reload), crewCard(job, crew, canEdit, reload)]],
+    ['schedule', 'Schedule', [schedule(job, canEdit, reload, files)]],
+    (money || documents) && ['money', 'Money', [
       money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
       money && profitCard(money, costs, checks ?? []),
-    ),
+    ]],
+    ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, reload)]],
+  ].filter(Boolean));
+
+  show(
+    header(job.name, me, { href: '#/jobs', label: 'All jobs' }),
+    nav('jobs'),
+    tabRow,
+    el('main', { class: 'main' }, message, job.archived && notice('This job is archived.'), panels),
   );
 }
 
@@ -3529,11 +3620,18 @@ async function clientScreen(me, id, isEditing) {
       el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Job files'))),
       el('ul', { class: 'lines', 'aria-label': 'Job files' }, [...byJob].map(([projectId, rows]) => {
         const total = rows.reduce((n, r) => n + r.n, 0);
-        return el('li', {}, el('a', { class: 'line', href: `#/jobs/${projectId}` }, el('span', { class: 'file-icon dir' }, icon('archive')), el('div', { class: 'what' }, el('b', {}, rows[0].name), el('span', {}, [`${total} ${total === 1 ? 'file' : 'files'}`, ...Object.keys(JOB_FOLDERS).flatMap((k) => rows.filter((r) => r.folder === k).map((r) => `${JOB_FOLDERS[k]} ${r.n}`))].join(' · ')))));
+        return el('li', {}, el('a', { class: 'line', href: `#/jobs/${projectId}`, onclick: () => { pageTab[`job:${projectId}`] = 'files'; } }, el('span', { class: 'file-icon dir' }, icon('archive')), el('div', { class: 'what' }, el('b', {}, rows[0].name), el('span', {}, [`${total} ${total === 1 ? 'file' : 'files'}`, ...Object.keys(JOB_FOLDERS).flatMap((k) => rows.filter((r) => r.folder === k).map((r) => `${JOB_FOLDERS[k]} ${r.n}`))].join(' · ')))));
       })),
     );
 
-  show(...top, el('main', { class: 'main' }, el('a', { class: 'back', href: '#/clients' }, '‹ All clients'), details, contacts, money, jobs, client.invoices && invoiceList(), received, documents, clientFiles, jobFiles));
+  // Tabs instead of one long page; Payments only for people who see money.
+  const { row: tabRow, panels } = tabbed(key, [
+    ['profile', 'Profile', [details, contacts]],
+    ['jobs', 'Jobs', [jobs]],
+    seesMoney && ['payments', 'Payments', [money, client.invoices && invoiceList(), received, documents]],
+    ['files', 'Files', [clientFiles, jobFiles]],
+  ].filter(Boolean));
+  show(header(client.name, me, { href: '#/clients', label: 'All clients' }), nav('clients'), tabRow, el('main', { class: 'main' }, problem, panels));
 }
 
 // --- Team -------------------------------------------------------------------

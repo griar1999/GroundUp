@@ -40,6 +40,7 @@ import * as checks from './services/checks.js';
 import * as plans from './services/plans.js';
 import * as templates from './services/templates.js';
 import * as invoices from './services/invoices.js';
+import * as clients from './services/clients.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -615,6 +616,26 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
   app.delete('/api/settings/milestones/:id', tenant('settings.manage', async (c, tx, ctx) => {
     await money.deleteMilestone(tx, ctx, idParam(c, 'milestone_not_found'));
   }));
+
+  // --- Clients (core; for the people who run jobs) ------------------------------
+  // projects.edit: owner, office and project managers. Crew and outside
+  // collaborators have no client list. Money on a profile is added by the
+  // service only for people with financials.view.
+
+  const clientInput = (body) => ({
+    name: body.name, phone: body.phone, email: body.email, addressLine: body.addressLine, city: body.city, region: body.region, postalCode: body.postalCode,
+    billingEmail: body.billingEmail, paymentTerms: body.paymentTerms, taxId: body.taxId, notes: body.notes,
+  });
+  const contactInput = (body) => ({ name: body.name, title: body.title, phone: body.phone, email: body.email });
+
+  app.get('/api/clients', tenant('projects.edit', (c, tx, ctx) => clients.listClients(tx, ctx)));
+  app.post('/api/clients', tenant('projects.edit', async (c, tx, ctx) => clients.createClient(tx, ctx, clientInput(await jsonBody(c)))));
+  app.get('/api/clients/:id', tenant('projects.edit', (c, tx, ctx) => clients.getClient(tx, ctx, idParam(c, 'client_not_found'))));
+  app.patch('/api/clients/:id', tenant('projects.edit', async (c, tx, ctx) => clients.updateClient(tx, ctx, idParam(c, 'client_not_found'), clientInput(await jsonBody(c)))));
+  app.delete('/api/clients/:id', tenant('projects.edit', async (c, tx, ctx) => { await clients.deleteClient(tx, ctx, idParam(c, 'client_not_found')); }));
+  app.post('/api/clients/:id/contacts', tenant('projects.edit', async (c, tx, ctx) => clients.addContact(tx, ctx, idParam(c, 'client_not_found'), contactInput(await jsonBody(c)))));
+  app.patch('/api/client-contacts/:id', tenant('projects.edit', async (c, tx) => clients.updateContact(tx, idParam(c, 'contact_not_found'), contactInput(await jsonBody(c)))));
+  app.delete('/api/client-contacts/:id', tenant('projects.edit', async (c, tx) => { await clients.deleteContact(tx, idParam(c, 'contact_not_found')); }));
 
   // --- Invoicing (its own module; needs Payments and milestones) ----------------
   // Invoices are written by the server, not by the signed-in person's own

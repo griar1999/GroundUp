@@ -20,6 +20,7 @@
 //   #/jobs/id/docs/docId  -> one contract or change order: its signing link,
 //                            and once signed the signature record
 //                            (/api/projects/:id/documents, /api/documents/:id)
+//   #/clients, #/clients/id -> the client list and one client's profile
 //   /sign#secret          -> the client's signing page, no login
 //                            (/api/public/sign/:token)
 //   /invoice#secret       -> the client's invoice page, no login
@@ -523,7 +524,7 @@ function nav(active) {
   const settings = session?.current?.permissions.includes('settings.manage');
   // The check register is money: only people who may see money get the tab.
   const money = session?.current?.permissions.includes('financials.view') && has('checks');
-  const strip = el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), tab('schedule', 'Schedule'), money && tab('checks', 'Checks'), session?.current?.permissions.includes('members.view') && tab('team', 'Team'), settings && tab('settings', 'Settings'));
+  const strip = el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), session?.current?.permissions.includes('projects.edit') && tab('clients', 'Clients'), tab('schedule', 'Schedule'), money && tab('checks', 'Checks'), session?.current?.permissions.includes('members.view') && tab('team', 'Team'), settings && tab('settings', 'Settings'));
   // On a narrow phone the strip slides; keep the current tab in view.
   // Only the strip moves (scrollIntoView would also scroll the page).
   queueMicrotask(() => {
@@ -571,6 +572,8 @@ async function route() {
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'checks') return await checksScreen(me, message);
+    if (section === 'clients' && id) return await clientScreen(me, id, action === 'edit');
+    if (section === 'clients') return await clientsScreen(me);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
     if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
     if (section === 'jobs' && id && action === 'docs' && sub) return await documentScreen(me, id, sub);
@@ -945,6 +948,19 @@ function jobForm(job, labels, onSave, extra) {
       el('option', { value: '' }, none),
       ofKind(labels, kind).map((l) => el('option', { value: l.id, selected: l.id === job[name] }, l.label)),
     );
+  // The Client box offers the company's existing clients as you type; a new
+  // name makes a new client when the job is saved. Picking an existing one
+  // fills in its phone and email if those boxes are still empty.
+  const clientNames = el('datalist', { id: 'client-names' });
+  api('GET', '/api/clients').then((clients) => {
+    clientNames.replaceChildren(...clients.map((c) => el('option', { value: c.name })));
+    form.clientName.addEventListener('change', () => {
+      const found = clients.find((c) => c.name.toLowerCase() === form.clientName.value.trim().toLowerCase());
+      if (!found) return;
+      if (!form.clientPhone.value) form.clientPhone.value = found.phone;
+      if (!form.clientEmail.value) form.clientEmail.value = found.email;
+    });
+  }, () => {});
   const notes = el('textarea', { name: 'notes', rows: 3, maxlength: 4000 }, job.notes ?? '');
   const form = el(
     'form',
@@ -961,7 +977,7 @@ function jobForm(job, labels, onSave, extra) {
     el('label', {}, 'Job name', input('name', { required: true, maxlength: 120 })),
     el('div', { class: 'grid-2' }, el('label', {}, 'Group', pick('groupId', 'group', 'No group')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Client', input('clientName', { maxlength: 120 })), el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' }))),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Client', input('clientName', { maxlength: 120, list: 'client-names' }), clientNames), el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' }))),
     el('label', {}, 'Client E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' })),
     el('div', { class: 'grid-2' }, el('label', {}, 'Client PM', input('clientPm', { maxlength: 120 })), el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' }))),
     el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' })),
@@ -1058,7 +1074,7 @@ function jobSummary(job, labels, canEdit, reload) {
     el(
       'div',
       { class: 'facts' },
-      fact('Client', job.clientName),
+      fact('Client', job.clientName && (job.clientId && canEdit ? el('a', { href: `#/clients/${job.clientId}` }, job.clientName) : job.clientName)),
       fact('Client Phone', job.clientPhone && el('a', { href: telHref(job.clientPhone) }, job.clientPhone)),
       fact('Client E-Mail', job.clientEmail && el('a', { class: 'wrap', href: `mailto:${job.clientEmail}` }, job.clientEmail)),
       fact('Client PM', job.clientPm),
@@ -3131,6 +3147,227 @@ async function settingsScreen(me, message, jumpTo) {
   );
   // Arriving from a job's "Setup Milestone Payments" link: go straight to that card.
   if (jumpTo === 'milestones') document.querySelector('[data-card="milestones"]')?.scrollIntoView();
+}
+
+
+// --- Clients ------------------------------------------------------------------
+// The Clients tab and one client's profile, for the people who run jobs
+// (projects.edit). Reads/writes /api/clients (src/services/clients.js). The
+// server leaves the money parts out for people who may not see money, so
+// those cards simply do not appear for them.
+
+const clientsView = { query: '', invoices: 'open' };
+
+async function clientsScreen(me) {
+  if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
+  const clients = await api('GET', '/api/clients');
+  const list = el('div', { class: 'groups' });
+  const draw = () => {
+    const q = clientsView.query.trim().toLowerCase();
+    const found = clients.filter((c) => !q || [c.name, c.contact ?? '', c.phone, c.email].some((v) => v.toLowerCase().includes(q)));
+    list.replaceChildren(
+      ...found.map((c) =>
+        el(
+          'a',
+          { class: 'card job', href: `#/clients/${c.id}` },
+          el('div', { class: 'row' }, el('span', { class: 'name' }, c.name), el('span', { class: 'chip' }, c.jobs === 1 ? '1 job' : `${c.jobs} jobs`)),
+          (c.contact || c.phone || c.email) && el('span', { class: 'meta' }, [c.contact, c.phone || c.email].filter(Boolean).join(' · ')),
+          c.owesCents !== undefined && el('div', { class: 'row' }, el('span', { class: 'meta' }, 'Owes'), el('b', {}, dollars(c.owesCents))),
+        ),
+      ),
+      ...(found.length === 0 ? [el('p', { class: 'meta' }, clients.length === 0 ? 'No clients yet.' : 'No clients match.')] : []),
+    );
+  };
+  const search = el('input', { type: 'search', 'aria-label': 'Search clients', placeholder: 'Search clients', value: clientsView.query, oninput: (e) => { clientsView.query = e.target.value; draw(); } });
+  show(header('Clients', me), nav('clients'), el('main', { class: 'main' }, el('div', { class: 'row search-row' }, search, iconButton('plus', 'Add a client', { href: '#/clients/new' })), list));
+  draw();
+}
+
+/** The client details form: a new client, or the pencil on a profile. */
+function clientForm(me, client, onSave) {
+  const input = (name, attrs = {}) => el('input', { name, value: client[name] ?? '', autocomplete: 'off', ...attrs });
+  const form = el(
+    'form',
+    { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, () => onSave(Object.fromEntries(new FormData(form)))); } },
+    el('label', {}, 'Client name', input('name', { required: true, maxlength: 120 })),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Phone', input('phone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'E-Mail', input('email', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
+    el('label', {}, 'Address', input('addressLine', { maxlength: 200 })),
+    el('label', {}, 'City', input('city', { maxlength: 80 })),
+    el('div', { class: 'grid-2' }, el('label', {}, 'State', input('region', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('postalCode', { maxlength: 20, inputmode: 'numeric' }))),
+    el('label', {}, 'Billing e-mail', input('billingEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' })),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Payment terms', input('paymentTerms', { maxlength: 80, placeholder: 'Net 15' })), me.current.permissions.includes('financials.edit') && el('label', {}, 'Tax ID', input('taxId', { maxlength: 40 }))),
+    el('label', {}, 'Notes', el('textarea', { name: 'notes', rows: 3, maxlength: 2000 }, client.notes ?? '')),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('a', { class: 'button', href: client.id ? `#/clients/${client.id}` : '#/clients' }, 'Cancel')),
+  );
+  return form;
+}
+
+async function clientScreen(me, id, isEditing) {
+  if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
+  if (id === 'new') {
+    return show(header('New client', me), nav('clients'), el('main', { class: 'main narrow' }, el('section', { class: 'card' }, clientForm(me, {}, async (data) => {
+      const made = await api('POST', '/api/clients', data);
+      go(`#/clients/${made.id}`);
+    }))));
+  }
+  const client = await api('GET', `/api/clients/${id}`);
+  const top = [header(client.name, me), nav('clients')];
+  if (isEditing) {
+    return show(...top, el('main', { class: 'main narrow' }, el('section', { class: 'card' }, clientForm(me, client, async (data) => {
+      await api('PATCH', `/api/clients/${id}`, data);
+      toast('Saved');
+      go(`#/clients/${id}`);
+    }))));
+  }
+  const reload = async () => {
+    const y = window.scrollY;
+    await clientScreen(me, id);
+    window.scrollTo(0, y);
+  };
+  const problem = el('div', {});
+  const act = async (work) => {
+    try {
+      await work();
+      await reload();
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  };
+  const key = `client:${id}`;
+  const editingContacts = editing.has(`${key}:contacts`);
+  const where = [client.addressLine, [client.city, [client.region, client.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
+  const reach = (phone, email) => [phone && iconButton('phone', `Call ${phone}`, { href: telHref(phone) }), email && iconButton('share', `Email ${email}`, { href: `mailto:${email}` })];
+
+  // A contact's own small form: used to add one and, with the pencil on, to change one.
+  const contactForm = (contact) => {
+    const f = el(
+      'form',
+      {
+        class: 'form add',
+        'aria-label': contact ? `Edit ${contact.name}` : 'Add a contact',
+        onsubmit: (e) => {
+          e.preventDefault();
+          submitting(f, async () => {
+            const data = Object.fromEntries(new FormData(f));
+            await (contact ? api('PATCH', `/api/client-contacts/${contact.id}`, data) : api('POST', `/api/clients/${id}/contacts`, data));
+            adding.delete(key);
+            await reload();
+          });
+        },
+      },
+      el('div', { class: 'grid-2' }, el('label', {}, 'Name', el('input', { name: 'name', required: true, maxlength: 120, autocomplete: 'off', value: contact?.name ?? '' })), el('label', {}, 'Role', el('input', { name: 'title', maxlength: 80, autocomplete: 'off', value: contact?.title ?? '' }))),
+      el('div', { class: 'grid-2' }, el('label', {}, 'Phone', el('input', { name: 'phone', maxlength: 40, type: 'tel', inputmode: 'tel', autocomplete: 'off', value: contact?.phone ?? '' })), el('label', {}, 'E-Mail', el('input', { name: 'email', maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none', autocomplete: 'off', value: contact?.email ?? '' }))),
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), !contact && el('button', { type: 'button', onclick: () => { adding.delete(key); reload(); } }, 'Cancel'), contact && iconButton('trash', `Remove ${contact.name}`, { onclick: () => confirm(`Remove the contact "${contact.name}"?`) && act(() => api('DELETE', `/api/client-contacts/${contact.id}`)) })),
+    );
+    return f;
+  };
+
+  const details = el(
+    'section',
+    { class: 'card', 'aria-label': 'Client details' },
+    el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, client.name)), iconButton('pencil', 'Edit client details', { href: `#/clients/${id}/edit` })),
+    problem,
+    (client.phone || client.email) && el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, client.phone || client.email), client.phone && client.email && el('span', { class: 'wrap' }, client.email)), reach(client.phone, client.email)),
+    where && el('a', { class: 'meta', href: `https://maps.apple.com/?q=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener' }, where),
+    client.billingEmail && el('span', { class: 'meta wrap' }, `Billing e-mail · ${client.billingEmail}`),
+    (client.paymentTerms || client.taxId) && el('span', { class: 'meta' }, [client.paymentTerms, client.taxId && `Tax ID ${client.taxId}`].filter(Boolean).join(' · ')),
+    client.notes && el('p', { class: 'notes' }, client.notes),
+  );
+
+  const contacts = el(
+    'section',
+    { class: 'card', 'aria-label': 'Contacts' },
+    el(
+      'div',
+      { class: 'head' },
+      el('div', { class: 'row' }, el('h2', {}, 'Contacts')),
+      iconButton('plus', 'Add a contact', { onclick: () => { adding.add(key); reload(); } }),
+      client.contacts.length > 0 && iconButton('pencil', editingContacts ? 'Done editing contacts' : 'Edit contacts', { 'aria-pressed': String(editingContacts), onclick: () => { editingContacts ? editing.delete(`${key}:contacts`) : editing.add(`${key}:contacts`); reload(); } }),
+    ),
+    adding.has(key) && contactForm(null),
+    client.contacts.length > 0 &&
+      el('ul', { class: 'lines', 'aria-label': 'Contacts' }, client.contacts.map((k) =>
+        el('li', {}, editingContacts ? contactForm(k) : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, k.name), el('span', { class: 'wrap' }, [k.title, k.email].filter(Boolean).join(' · '))), reach(k.phone, k.email))))),
+  );
+
+  const sum = (label, cents, cls = '') => el('div', { class: `sum ${cls}`.trim() }, el('span', {}, label), el('b', {}, dollars(cents)));
+  const money = client.money &&
+    el(
+      'section',
+      { class: 'card', 'aria-label': 'Money' },
+      el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Money'), hiddenChip())),
+      sum('Contracts + change orders', client.money.contractCents),
+      sum('Invoiced', client.money.invoicedCents),
+      sum('Paid', client.money.paidCents),
+      sum('Owes now', client.money.owesCents, client.money.owesCents > 0 ? 'total over' : 'total'),
+    );
+
+  const jobs = el(
+    'section',
+    { class: 'card', 'aria-label': 'Jobs' },
+    el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Jobs'))),
+    client.jobs.length === 0 && el('p', { class: 'meta' }, 'No jobs yet.'),
+    client.jobs.length > 0 &&
+      el('ul', { class: 'lines', 'aria-label': 'Jobs' }, client.jobs.map((j) =>
+        el('li', {}, el(
+          'a',
+          { class: 'line', href: `#/jobs/${j.id}` },
+          el('div', { class: 'what' }, el('b', {}, j.name), el('span', {}, [j.jobNumber && `#${j.jobNumber}`, j.archived ? 'Archived' : j.phase, j.steps > 0 && `${j.stepsDone} of ${j.steps} steps`].filter(Boolean).join(' · '))),
+          j.contractCents != null && el('span', { class: 'when amount' }, dollars(j.contractCents)),
+        )))),
+  );
+
+  const invoiceList = () => {
+    const open = client.invoices.filter((i) => i.paidCents < i.amountCents);
+    const paid = client.invoices.filter((i) => i.paidCents >= i.amountCents);
+    const shown = clientsView.invoices === 'open' ? open : clientsView.invoices === 'paid' ? paid : client.invoices;
+    const pill = (which, words) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String(clientsView.invoices === which), onclick: () => { clientsView.invoices = which; reload(); } }, words);
+    return el(
+      'section',
+      { class: 'card', 'aria-label': 'Invoices' },
+      el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Invoices'), hiddenChip())),
+      el('div', { class: 'filters', role: 'group', 'aria-label': 'Show invoices' }, pill('open', `Open ${open.length}`), pill('paid', `Paid ${paid.length}`), pill('all', 'All')),
+      shown.length > 0 &&
+        el('ul', { class: 'lines', 'aria-label': 'Invoices' }, shown.map((i) =>
+          el('li', {}, el(
+            'a',
+            { class: 'line', href: `#/jobs/${i.projectId}` },
+            el('div', { class: 'what' }, el('b', {}, `Invoice ${i.number} · ${i.jobName}`), el('span', {}, [i.title, i.status === 'sent' ? `Sent ${day(i.issuedOn)}` : 'Ready to send', i.paidCents > 0 && i.paidCents < i.amountCents && `${dollars(i.paidCents)} paid`].filter(Boolean).join(' · '))),
+            el('span', { class: 'when amount' }, dollars(i.amountCents), i.paidCents < i.amountCents && el('small', {}, `${dollars(i.amountCents - i.paidCents)} due`)),
+          )))),
+    );
+  };
+
+  const received = client.receipts?.length > 0 &&
+    el(
+      'section',
+      { class: 'card', 'aria-label': 'Payments received' },
+      el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Payments received'), hiddenChip())),
+      el('ul', { class: 'lines', 'aria-label': 'Payments received' }, client.receipts.map((r) =>
+        el('li', {}, el(
+          'a',
+          { class: 'line', href: `#/jobs/${r.projectId}` },
+          el('div', { class: 'what' }, el('b', {}, `${day(r.receivedOn)} · ${[PAID_BY[r.method], r.reference].filter(Boolean).join(' ')}`), el('span', {}, `${r.jobName} · ${r.title}`)),
+          el('span', { class: 'when amount' }, dollars(r.amountCents)),
+        )))),
+    );
+
+  const DOC_STATE = { sent: 'Waiting for signature', void: 'Cancelled', expired: 'Expired' };
+  const documents = client.documents?.length > 0 &&
+    el(
+      'section',
+      { class: 'card', 'aria-label': 'Documents' },
+      el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Documents'), hiddenChip())),
+      el('ul', { class: 'lines', 'aria-label': 'Documents' }, client.documents.map((d) =>
+        el('li', {}, el(
+          'a',
+          { class: 'line', href: `#/jobs/${d.projectId}/docs/${d.id}` },
+          el('div', { class: 'what' }, el('b', {}, `${d.title} · ${d.jobName}`), el('span', {}, d.status === 'signed' ? `Signed ${day(d.signedAt.slice(0, 10))} by ${d.signedName}` : `Sent ${day(d.sentOn)} · ${DOC_STATE[d.status] ?? d.status}`)),
+          d.amountCents != null && el('span', { class: 'when amount' }, dollars(d.amountCents)),
+        )))),
+    );
+
+  show(...top, el('main', { class: 'main' }, el('a', { class: 'back', href: '#/clients' }, '‹ All clients'), details, contacts, money, jobs, client.invoices && invoiceList(), received, documents));
 }
 
 // --- Team -------------------------------------------------------------------

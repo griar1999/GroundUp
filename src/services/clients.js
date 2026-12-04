@@ -1,0 +1,198 @@
+// src/services/clients.js
+// Clients: who a company does jobs for. The Clients list, one client's
+// profile (details, contacts, jobs and, for people who may see money, the
+// totals, invoices, payments received and documents across those jobs), and
+// the link from a job to its client.
+// Serves /api/clients in src/app.js and the Clients screens in public/app.js;
+// linkJobClient is called by src/services/projects.js when a job is saved.
+// Reads/writes: clients, client_contacts, projects.client_id, audit_log.
+// Reads: projects, project_money, project_payments, payment_receipts,
+// invoices, documents. Schema and access rules: db/migrations/0024_clients.sql.
+//
+// Access: people who run jobs (projects.edit) see and change clients. The
+// money on a profile is only asked for when the person holds financials.view,
+// and row-level security on the job tables would return nothing otherwise.
+// The tax ID is returned and changed only with financials access.
+// Money is whole US cents. "Owes" is what has been billed and not yet paid.
+
+import { HttpError, isUniqueViolation } from '../errors.js';
+import { recordAudit } from './audit.js';
+
+const COLUMNS = `id, name, phone, email, address_line AS "addressLine", city, region, postal_code AS "postalCode",
+  billing_email AS "billingEmail", payment_terms AS "paymentTerms", notes`;
+const CONTACT_COLUMNS = 'id, name, title, phone, email';
+// Screen field -> column and its longest length (the database repeats the limits).
+const FIELDS = { phone: ['phone', 40], email: ['email', 200], addressLine: ['address_line', 200], city: ['city', 80], region: ['region', 40], postalCode: ['postal_code', 20], billingEmail: ['billing_email', 200], paymentTerms: ['payment_terms', 80], notes: ['notes', 2000] };
+
+const invalid = (message) => new HttpError(400, 'invalid_client', message);
+const notFound = () => new HttpError(404, 'client_not_found');
+const seesMoney = (ctx) => ctx.permissions.includes('financials.view');
+
+function text(value, max, what) {
+  const clean = typeof value === 'string' ? value.trim() : '';
+  if (clean.length > max) throw invalid(`${what} can be up to ${max} characters.`);
+  return clean;
+}
+
+/** Turns the screen's fields into column values; only fields that were sent. */
+function cleanClient(ctx, input) {
+  const out = {};
+  if (input.name !== undefined) {
+    out.name = text(input.name, 120, 'The name');
+    if (!out.name) throw invalid('Enter the client’s name.');
+  }
+  for (const [field, [column, max]] of Object.entries(FIELDS)) if (input[field] !== undefined) out[column] = text(input[field], max, 'That field');
+  // The tax ID is kept for 1099s and lien paperwork: money people only.
+  if (input.taxId !== undefined && ctx.permissions.includes('financials.edit')) out.tax_id = text(input.taxId, 40, 'The tax ID');
+  return out;
+}
+
+const taken = (err) => (isUniqueViolation(err) ? new HttpError(409, 'client_exists', 'You already have a client with that name.') : err);
+
+/** Every client with its job count and, for people who may see money, what it owes. */
+export async function listClients(tx, ctx) {
+  const { rows } = await tx.query(
+    `SELECT c.id, c.name, c.phone, c.email,
+            (SELECT count(*)::int FROM projects p WHERE p.client_id = c.id) AS jobs,
+            (SELECT k.name FROM client_contacts k WHERE k.client_id = c.id ORDER BY k.created_at LIMIT 1) AS contact
+            ${seesMoney(ctx) ? `, (SELECT COALESCE(sum(pp.amount_cents - pp.paid_cents), 0)::float8 FROM project_payments pp JOIN projects p ON p.id = pp.project_id
+                 WHERE p.client_id = c.id AND pp.billed_on IS NOT NULL) AS "owesCents"` : ''}
+       FROM clients c ORDER BY lower(c.name)`,
+  );
+  return rows;
+}
+
+/** One client's whole profile. The money parts are left out for people who may not see money. */
+export async function getClient(tx, ctx, id) {
+  const client = (await tx.query(`SELECT ${COLUMNS}${seesMoney(ctx) ? ', tax_id AS "taxId"' : ''} FROM clients WHERE id = $1`, [id])).rows[0];
+  if (!client) throw notFound();
+  const contacts = (await tx.query(`SELECT ${CONTACT_COLUMNS} FROM client_contacts WHERE client_id = $1 ORDER BY created_at`, [id])).rows;
+  const jobs = (await tx.query(
+    `SELECT p.id, p.name, p.job_number AS "jobNumber", p.archived_at IS NOT NULL AS archived,
+            (SELECT s.label FROM status_options s WHERE s.id = p.phase_id) AS phase,
+            (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS steps,
+            (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND t.is_done) AS "stepsDone"
+       FROM projects p WHERE p.client_id = $1 ORDER BY p.created_at DESC`,
+    [id],
+  )).rows;
+  if (!seesMoney(ctx)) return { ...client, contacts, jobs, money: null };
+
+  const one = async (sql) => (await tx.query(sql, [id])).rows;
+  const contracts = await one(
+    `SELECT m.project_id AS "projectId", m.contract_amount_cents::float8 AS cents FROM project_money m JOIN projects p ON p.id = m.project_id
+      WHERE p.client_id = $1 AND m.contract_amount_cents IS NOT NULL`);
+  const [sums] = await one(
+    `SELECT COALESCE(sum(pp.amount_cents) FILTER (WHERE pp.billed_on IS NOT NULL), 0)::float8 AS "invoicedCents",
+            COALESCE(sum(pp.paid_cents), 0)::float8 AS "paidCents",
+            COALESCE(sum(pp.amount_cents - pp.paid_cents) FILTER (WHERE pp.billed_on IS NOT NULL), 0)::float8 AS "owesCents"
+       FROM project_payments pp JOIN projects p ON p.id = pp.project_id WHERE p.client_id = $1`);
+  const invoices = await one(
+    `SELECT i.id, i.number, i.status, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", i.project_id AS "projectId", p.name AS "jobName",
+            pp.title, pp.amount_cents::float8 AS "amountCents", pp.paid_cents::float8 AS "paidCents"
+       FROM invoices i JOIN project_payments pp ON pp.id = i.payment_id JOIN projects p ON p.id = i.project_id
+      WHERE p.client_id = $1 ORDER BY i.number DESC`);
+  const receipts = await one(
+    `SELECT r.id, r.amount_cents::float8 AS "amountCents", to_char(r.received_on, 'YYYY-MM-DD') AS "receivedOn", r.method, r.reference,
+            r.project_id AS "projectId", p.name AS "jobName", pp.title
+       FROM payment_receipts r JOIN project_payments pp ON pp.id = r.payment_id JOIN projects p ON p.id = r.project_id
+      WHERE p.client_id = $1 ORDER BY r.received_on DESC, r.created_at DESC`);
+  const documents = await one(
+    `SELECT d.id, d.kind, d.title, d.status, d.amount_cents::float8 AS "amountCents", d.project_id AS "projectId", p.name AS "jobName",
+            to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "sentOn", d.signed_at AS "signedAt", d.signed_name AS "signedName"
+       FROM documents d JOIN projects p ON p.id = d.project_id WHERE p.client_id = $1 ORDER BY d.created_at DESC`);
+  const byJob = new Map(contracts.map((c) => [c.projectId, c.cents]));
+  return {
+    ...client,
+    contacts,
+    jobs: jobs.map((j) => ({ ...j, contractCents: byJob.get(j.id) ?? null })),
+    money: { contractCents: contracts.reduce((sum, c) => sum + c.cents, 0), ...sums },
+    invoices,
+    receipts,
+    documents,
+  };
+}
+
+export async function createClient(tx, ctx, input) {
+  const clean = cleanClient(ctx, input);
+  if (!clean.name) throw invalid('Enter the client’s name.');
+  const columns = ['company_id', ...Object.keys(clean)];
+  try {
+    // Column names come from FIELDS above, never from the request.
+    const { rows } = await tx.query(
+      `INSERT INTO clients (${columns.join(', ')}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`,
+      [ctx.companyId, ...Object.values(clean)],
+    );
+    await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'client.created', target: clean.name });
+    return getClient(tx, ctx, rows[0].id);
+  } catch (err) {
+    throw taken(err);
+  }
+}
+
+export async function updateClient(tx, ctx, id, input) {
+  const clean = cleanClient(ctx, input);
+  const keys = Object.keys(clean);
+  if (keys.length > 0) {
+    try {
+      const { rows } = await tx.query(`UPDATE clients SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING name`, [id, ...Object.values(clean)]);
+      if (rows.length === 0) throw notFound();
+      // Jobs show the client's name; keep them in step with a rename.
+      if (clean.name) await tx.query('UPDATE projects SET client_name = $2 WHERE client_id = $1', [id, clean.name]);
+      await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'client.updated', target: rows[0].name });
+    } catch (err) {
+      throw taken(err);
+    }
+  }
+  return getClient(tx, ctx, id);
+}
+
+/** Only a client with no jobs can be removed, so no job loses its history. */
+export async function deleteClient(tx, ctx, id) {
+  if ((await tx.query('SELECT 1 FROM projects WHERE client_id = $1 LIMIT 1', [id])).rows.length > 0) {
+    throw new HttpError(409, 'client_has_jobs', 'This client has jobs, so it cannot be removed.');
+  }
+  const { rows } = await tx.query('DELETE FROM clients WHERE id = $1 RETURNING name', [id]);
+  if (rows.length === 0) throw notFound();
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'client.deleted', target: rows[0].name });
+}
+
+function cleanContact(input) {
+  const name = text(input.name, 120, 'The name');
+  if (!name) throw invalid('Enter the contact’s name.');
+  return [name, text(input.title, 80, 'The role'), text(input.phone, 40, 'The phone'), text(input.email, 200, 'The email')];
+}
+
+export async function addContact(tx, ctx, clientId, input) {
+  if ((await tx.query('SELECT 1 FROM clients WHERE id = $1', [clientId])).rows.length === 0) throw notFound();
+  const { rows } = await tx.query(
+    `INSERT INTO client_contacts (company_id, client_id, name, title, phone, email) VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${CONTACT_COLUMNS}`,
+    [ctx.companyId, clientId, ...cleanContact(input)],
+  );
+  return rows[0];
+}
+
+export async function updateContact(tx, id, input) {
+  const { rows } = await tx.query(`UPDATE client_contacts SET name = $2, title = $3, phone = $4, email = $5 WHERE id = $1 RETURNING ${CONTACT_COLUMNS}`, [id, ...cleanContact(input)]);
+  if (rows.length === 0) throw new HttpError(404, 'contact_not_found');
+  return rows[0];
+}
+
+export async function deleteContact(tx, id) {
+  if ((await tx.query('DELETE FROM client_contacts WHERE id = $1 RETURNING id', [id])).rows.length === 0) throw new HttpError(404, 'contact_not_found');
+}
+
+/**
+ * Points a job at the client named on it, creating the client the first time
+ * a name is used (with the phone and email typed on that job). An empty name
+ * unlinks the job. Called after a job is created or its client name changes.
+ */
+export async function linkJobClient(tx, ctx, projectId) {
+  const job = (await tx.query('SELECT btrim(client_name) AS name, client_phone AS phone, client_email AS email FROM projects WHERE id = $1', [projectId])).rows[0];
+  if (!job) return;
+  let clientId = null;
+  if (job.name) {
+    clientId = (await tx.query('SELECT id FROM clients WHERE lower(btrim(name)) = lower($1)', [job.name])).rows[0]?.id
+      ?? (await tx.query('INSERT INTO clients (company_id, name, phone, email) VALUES ($1, $2, $3, $4) RETURNING id', [ctx.companyId, job.name, job.phone, job.email])).rows[0].id;
+  }
+  await tx.query('UPDATE projects SET client_id = $2 WHERE id = $1', [projectId, clientId]);
+}

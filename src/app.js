@@ -31,6 +31,7 @@ import { getCompany, loadIdentity, signUpCompany, updateCompany } from './servic
 import * as members from './services/members.js';
 import * as settings from './services/settings.js';
 import * as projects from './services/projects.js';
+import * as money from './services/project-money.js';
 import { listAudit } from './services/audit.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -219,6 +220,21 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.delete('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
     await projects.deleteTask(tx, idParam(c, 'task_not_found'));
+  }));
+
+  // --- Job money (owner-only unless granted) ----------------------------------
+  // Kept on its own routes so the job routes above never carry money.
+
+  app.get('/api/project-money', tenant('financials.view', (c, tx) => money.listMoney(tx)));
+
+  app.get('/api/projects/:id/money', tenant('financials.view', (c, tx) => money.getMoney(tx, idParam(c, 'project_not_found'))));
+
+  app.put('/api/projects/:id/money', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return money.setMoney(tx, ctx, idParam(c, 'project_not_found'), {
+      contractAmountCents: body.contractAmountCents,
+      paymentStatusId: body.paymentStatusId,
+    });
   }));
 
   // --- Company details (Settings) --------------------------------------------

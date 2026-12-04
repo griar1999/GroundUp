@@ -11,6 +11,9 @@
 //   #/jobs/new, #/jobs/id -> one job: details and checklist (POST/PATCH
 //                            /api/projects, POST /api/projects/:id/tasks,
 //                            PATCH/DELETE /api/tasks/:id)
+//                            Owners also see a Money card: contract amount
+//                            and payment status (/api/projects/:id/money,
+//                            /api/project-money)
 //   #/team                -> Team: members, and for owners the invite form
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
@@ -507,24 +510,31 @@ function dateRange(job) {
 }
 
 /** One job on the board. The whole card is a link, so a tap anywhere opens it. */
-function jobCard(job) {
+function jobCard(job, money, paymentLabels) {
   const progress = job.taskCount > 0 ? `${job.doneCount}/${job.taskCount} done` : '';
+  // money is only ever present for people with financials.view.
+  const payment = money && paymentLabels.find((p) => p.id === money.paymentStatusId);
+  const amount = money && money.contractAmountCents !== null ? dollars(money.contractAmountCents) : '';
   return el(
     'a',
     { class: 'card job', href: `#/jobs/${job.id}` },
     el('div', { class: 'row' }, el('span', { class: 'name' }, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`)),
     (job.clientName || job.address) && el('span', { class: 'meta' }, [job.clientName, job.address].filter(Boolean).join(' · ')),
     (dateRange(job) || progress) && el('span', { class: 'meta' }, [dateRange(job), progress].filter(Boolean).join(' · ')),
+    (payment || amount) && el('span', { class: 'row meta' }, payment && dot(payment.color), [amount, payment?.label].filter(Boolean).join(' · ')),
   );
 }
 
 async function jobsScreen(me, message) {
   const canEdit = me.current.permissions.includes('projects.edit');
-  const [jobs, statuses] = await Promise.all([
+  const [jobs, statuses, moneyRows] = await Promise.all([
     api('GET', `/api/projects${jobsView.archived ? '?archived=1' : ''}`),
     api('GET', '/api/settings/statuses'),
+    me.current.permissions.includes('financials.view') ? api('GET', '/api/project-money') : [],
   ]);
   const phases = statuses.filter((s) => s.kind === 'phase');
+  const paymentLabels = statuses.filter((s) => s.kind === 'payment');
+  const moneyByJob = new Map(moneyRows.map((m) => [m.projectId, m]));
   const board = el('div', { class: 'groups' });
 
   // The board is grouped by the company's own phases, in their order. Phases
@@ -553,7 +563,7 @@ async function jobsScreen(me, message) {
           'section',
           { class: 'group', 'aria-label': g.label },
           el('h2', { class: 'group-title' }, dot(g.color), g.label, el('span', { class: 'meta' }, String(g.jobs.length))),
-          g.jobs.map(jobCard),
+          g.jobs.map((job) => jobCard(job, moneyByJob.get(job.id), paymentLabels)),
         ),
       ),
     );
@@ -749,9 +759,76 @@ function checklist(job, canEdit) {
   return el('section', { class: 'card' }, el('div', { class: 'row' }, el('h2', {}, 'Checklist'), el('span', { class: 'spacer' }), count), empty, list, add);
 }
 
+// --- Job money (owner-only unless granted) ----------------------------------
+// The server works in whole cents; people type and read dollars.
+
+const USD = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const dollars = (cents) => USD.format(cents / 100);
+
+/** "125,000.50" or "$125000" -> 12500050. Empty -> null. Anything else -> undefined.
+    Built from the digits, not by multiplying a decimal, so no cent is lost to rounding. */
+function parseDollars(text) {
+  const clean = text.replace(/[$,\s]/g, '');
+  if (clean === '') return null;
+  const match = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(clean);
+  if (!match) return undefined;
+  return Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
+}
+
+/** The Money card on a job. Shown only to people with financials.view. */
+function moneyCard(job, money, paymentLabels, canEdit) {
+  if (!canEdit) {
+    const status = paymentLabels.find((p) => p.id === money.paymentStatusId);
+    return el(
+      'section',
+      { class: 'card' },
+      el('h2', {}, 'Money'),
+      el('span', { class: 'meta' }, `Contract: ${money.contractAmountCents === null ? 'not entered' : dollars(money.contractAmountCents)}`),
+      el('span', { class: 'meta' }, `Payment: ${status ? status.label : 'not set'}`),
+    );
+  }
+  const amount = el('input', {
+    name: 'amount',
+    inputmode: 'decimal',
+    autocomplete: 'off',
+    placeholder: '0.00',
+    value: money.contractAmountCents === null ? '' : (money.contractAmountCents / 100).toFixed(2),
+  });
+  const status = el(
+    'select',
+    { name: 'status' },
+    el('option', { value: '' }, 'Not set'),
+    paymentLabels.map((p) => el('option', { value: p.id, selected: p.id === money.paymentStatusId }, p.label)),
+  );
+  const form = el(
+    'form',
+    {
+      class: 'form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          const cents = parseDollars(amount.value);
+          if (cents === undefined) throw new Error('Enter the contract amount as a number, for example 125000 or 125000.50.');
+          await api('PUT', `/api/projects/${job.id}/money`, { contractAmountCents: cents, paymentStatusId: status.value || null });
+          go(`#/jobs/${job.id}`, notice('Money saved.'));
+        });
+      },
+    },
+    el('div', { class: 'grid-2' }, el('label', {}, 'Contract amount ($)', amount), el('label', {}, 'Payment status', status)),
+    el('button', { type: 'submit' }, 'Save money'),
+  );
+  return el('section', { class: 'card' }, el('div', { class: 'row' }, el('h2', {}, 'Money'), el('span', { class: 'chip' }, 'Hidden from crew')), form);
+}
+
 async function jobScreen(me, id, message) {
   const canEdit = me.current.permissions.includes('projects.edit');
-  const [job, statuses] = await Promise.all([api('GET', `/api/projects/${id}`), api('GET', '/api/settings/statuses')]);
+  const canSeeMoney = me.current.permissions.includes('financials.view');
+  const [job, statuses, money] = await Promise.all([
+    api('GET', `/api/projects/${id}`),
+    api('GET', '/api/settings/statuses'),
+    // Not even requested for people who may not see money.
+    canSeeMoney ? api('GET', `/api/projects/${id}/money`) : null,
+  ]);
   const phases = statuses.filter((s) => s.kind === 'phase');
 
   const setArchived = async (archived) => {
@@ -787,6 +864,7 @@ async function jobScreen(me, id, message) {
       message,
       job.archived && notice('This job is archived.'),
       details,
+      money && moneyCard(job, money, statuses.filter((s) => s.kind === 'payment'), me.current.permissions.includes('financials.edit')),
       checklist(job, canEdit),
     ),
   );

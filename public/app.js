@@ -818,6 +818,7 @@ const ICONS = {
   pencil: 'M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4',
   shield: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4',
   plus: 'M12 5v14M5 12h14',
+  filter: 'M4 6h16M7 12h10M10 18h4',
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
   up: 'M12 19V5M6 11l6-6 6 6',
   down: 'M12 5v14M6 13l6 6 6-6',
@@ -995,10 +996,22 @@ async function jobsScreen(me, message) {
   const needsLook = (job) => attention(job, moneyByJob.get(job.id)).length > 0;
   const inGroup = (job) => boardGroups.some((g) => g.id === job.groupId);
   const board = el('div', { class: 'groups' });
-  const filters = el('div', { class: 'filters', role: 'group', 'aria-label': 'Show' });
+  // One icon instead of a row of pills: tapping it opens the phone's own
+  // picker, because the (invisible) select sits exactly on top of the icon.
+  const showing = el('p', { class: 'showing', 'aria-live': 'polite' });
+  const filterPick = el('select', {
+    'aria-label': 'Status',
+    onchange: () => {
+      jobsView.filter = filterPick.value;
+      jobsView.query = '';
+      search.value = '';
+      draw();
+    },
+  });
+  const filterWrap = el('span', { class: 'icon-btn pick-over', title: 'Status' }, icon('filter'), filterPick);
 
-  // The company's groups are one-tap filters above the board, plus "Needs
-  // attention" for anything late. One group shows at a time, so a phone
+  // The company's statuses are the choices behind the filter icon, plus "Needs
+  // attention" for anything late. One status shows at a time, so a phone
   // screen holds jobs, not headings. A search looks through every group.
   const draw = () => {
     const q = jobsView.query.trim().toLowerCase();
@@ -1008,26 +1021,13 @@ async function jobsScreen(me, message) {
     // Start on the first group that has jobs; fall back if the chosen one is gone.
     if (!keys.includes(jobsView.filter)) jobsView.filter = keys.find((k) => k !== 'attention' && found.some((j) => (k === 'none' ? !inGroup(j) : j.groupId === k))) ?? keys[0];
     const matches = (key) => (j) => (key === 'attention' ? needsLook(j) : key === 'none' ? !inGroup(j) : j.groupId === key);
-    const chip = (key, label, flag) => {
-      const count = found.filter(matches(key)).length;
-      return el(
-        'button',
-        {
-          type: 'button',
-          class: `filter${flag && count > 0 ? ' flagged' : ''}`,
-          'aria-pressed': String(!q && jobsView.filter === key),
-          onclick: () => {
-            jobsView.filter = key;
-            jobsView.query = '';
-            search.value = '';
-            draw();
-          },
-        },
-        label,
-        el('span', { class: 'count' }, String(count)),
-      );
-    };
-    filters.replaceChildren(...boardGroups.map((g) => chip(g.id, g.label)), ...(loose.length ? [chip('none', 'No group')] : []), chip('attention', 'Needs attention', true));
+    // The statuses live behind the filter icon; the line under the toolbar says which one is showing.
+    const entries = [...boardGroups.map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
+    const count = (key) => found.filter(matches(key)).length;
+    filterPick.replaceChildren(...entries.map(([key, label]) => el('option', { value: key, selected: !q && jobsView.filter === key }, `${label} (${count(key)})`)));
+    filterWrap.classList.toggle('flagged', count('attention') > 0);
+    const current = entries.find(([key]) => key === jobsView.filter);
+    showing.replaceChildren(q ? 'Search results' : current?.[1] ?? '', el('span', { class: 'count' }, String(q ? found.length : count(jobsView.filter))));
     const shown = q ? found : found.filter(matches(jobsView.filter));
     if (shown.length === 0) {
       const text = jobs.length === 0
@@ -1069,6 +1069,7 @@ async function jobsScreen(me, message) {
         'div',
         { class: 'toolbar' },
         search,
+        jobs.length > 0 && filterWrap,
         canEdit && !jobsView.archived && iconButton('plus', 'New job', { href: '#/jobs/new', class: 'primary' }),
         iconButton(jobsView.archived ? 'list' : 'archive', jobsView.archived ? 'Back to active jobs' : 'Show archived jobs', {
           onclick: () => {
@@ -1077,7 +1078,7 @@ async function jobsScreen(me, message) {
           },
         }),
       ),
-      jobs.length > 0 && filters,
+      jobs.length > 0 && showing,
       board,
     ),
   );

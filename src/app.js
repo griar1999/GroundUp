@@ -118,7 +118,17 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.post('/api/signup', async (c) => {
     const body = await jsonBody(c);
-    const { company, role } = await signUpCompany(db, c.get('session'), { companyName: body.companyName });
+    // Named fields only: nothing else from the request body reaches the service.
+    const { company, role } = await signUpCompany(db, c.get('session'), {
+      companyName: body.companyName,
+      phone: body.phone,
+      addressLine: body.addressLine,
+      city: body.city,
+      region: body.region,
+      postalCode: body.postalCode,
+      licenseNumber: body.licenseNumber,
+      trade: body.trade,
+    });
     return c.json({ company, role }, 201);
   });
 

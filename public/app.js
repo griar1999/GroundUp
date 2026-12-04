@@ -1,11 +1,14 @@
 // public/app.js
 // All GroundUp screens so far, drawn in the browser from the API:
-//   signed out            -> Sign in / Create account (links to /auth/login, /auth/signup)
-//   signed in, no company -> Create your company (POST /api/signup)
+//   signed out            -> Welcome: Sign in / Create account (links to
+//                            /auth/login and /auth/signup)
+//   signed in, no company -> Set up, step 1: company details (POST /api/signup)
+//   just created company  -> Set up, step 2: invite your team, or Skip
+//                            (POST /api/invitations)
 //   invitation link       -> /invite?token=...  (POST /api/invitations/accept)
-//   signed in             -> Team: who you are, members, and for owners the
-//                            invite form (GET /api/me, /api/members,
-//                            /api/invitations; POST/DELETE /api/invitations)
+//   signed in             -> Team: members, and for owners the invite form
+//                            (GET /api/me, /api/members, /api/invitations;
+//                            POST/DELETE /api/invitations)
 //   sign out              -> POST /auth/logout
 //
 // Loaded by public/index.html, styled by public/styles.css. Served as static
@@ -28,8 +31,16 @@ const root = document.getElementById('app');
 // preference: the server checks membership on every request.
 const COMPANY_KEY = 'gu_company';
 const INVITE_KEY = 'gu_invite';
+// Holds the id of a company created in this tab until its owner finishes or
+// skips the invite step, so a refresh returns to that step instead of losing
+// it. Tab-only on purpose: the step is never forced on a later visit.
+const SETUP_KEY = 'gu_setup';
 
 const ROLE_LABELS = { owner: 'Owner', office: 'Office', pm: 'Project manager', crew: 'Crew' };
+
+// Suggestions only. The trade field is free text, so a company whose work is
+// not listed simply types it.
+const TRADE_SUGGESTIONS = ['General contractor', 'Tenant improvement', 'Residential remodel', 'Electrical', 'Plumbing', 'HVAC', 'Concrete', 'Framing', 'Drywall', 'Painting', 'Roofing', 'Flooring', 'Landscaping'];
 
 // Plain-language text for the error codes the API returns (src/errors.js).
 const ERROR_TEXT = {
@@ -80,6 +91,7 @@ async function api(method, path, body) {
 
 function show(...nodes) {
   root.replaceChildren(...nodes);
+  window.scrollTo(0, 0);
 }
 
 function notice(text, kind = '') {
@@ -105,9 +117,14 @@ async function signOut() {
   const data = await res.json().catch(() => null);
   localStorage.removeItem(COMPANY_KEY);
   sessionStorage.removeItem(INVITE_KEY);
+  sessionStorage.removeItem(SETUP_KEY);
   // Only ever our own address or the login provider's sign-out address, both
   // chosen by our server.
   location.assign(data?.redirect ?? '/');
+}
+
+function brand() {
+  return el('span', { class: 'brand' }, el('img', { src: '/logo.svg', alt: '', width: 28, height: 28 }), 'GroundUp');
 }
 
 function header(pageName, me) {
@@ -115,7 +132,7 @@ function header(pageName, me) {
   return el(
     'header',
     { class: 'header' },
-    el('span', { class: 'brand' }, 'GroundUp'),
+    brand(),
     pageName && el('h1', { class: 'page-name' }, pageName),
     el('span', { class: 'spacer' }),
     // Several companies: the switcher is always visible, no extra menu.
@@ -136,41 +153,75 @@ function header(pageName, me) {
   );
 }
 
-// --- Signed out --------------------------------------------------------------
+// --- Welcome (signed out) ----------------------------------------------------
 
-function signedOutScreen(hasInvite) {
+function welcomeScreen(hasInvite) {
   show(
-    header('', null),
     el(
       'main',
-      { class: 'main narrow' },
+      { class: 'main narrow welcome' },
       el(
         'section',
-        { class: 'card' },
-        el('h2', {}, hasInvite ? 'You have been invited to GroundUp' : 'Welcome to GroundUp'),
+        { class: 'card hero' },
+        el('img', { class: 'hero-mark', src: '/logo.svg', alt: '', width: 56, height: 56 }),
+        el('h1', { class: 'hero-title' }, hasInvite ? 'You have been invited to GroundUp' : 'GroundUp'),
         el(
           'p',
-          { class: 'meta' },
+          { class: 'hero-lead' },
           hasInvite
             ? 'Sign in, or create your account with the email address the invitation was sent to.'
-            : 'Projects, schedules and job costs in one place.',
+            : 'Every job in one place, from the first bid to the last payment.',
         ),
+        !hasInvite &&
+          el(
+            'ul',
+            { class: 'points' },
+            el('li', {}, 'Projects, schedules and plans your crew can open on their phones'),
+            el('li', {}, 'Invoices, payments and job costs tied to each project'),
+            el('li', {}, 'Owners decide exactly who sees what'),
+          ),
         el(
           'div',
           { class: 'actions' },
           el('a', { class: 'button primary', href: '/auth/login' }, 'Sign in'),
           el('a', { class: 'button', href: '/auth/signup' }, 'Create account'),
         ),
-        el('p', { class: 'meta' }, 'Every account uses two-factor sign-in: a passkey, or a password plus an authenticator app.'),
+        el('p', { class: 'meta' }, 'Every account is protected by two-factor sign-in: a passkey, or a password plus an authenticator app.'),
       ),
     ),
   );
 }
 
-// --- Signed in, no company yet ---------------------------------------------
+// --- Set up -----------------------------------------------------------------
 
-function createCompanyScreen(me, message) {
-  const input = el('input', { name: 'companyName', required: true, maxlength: 120, autocomplete: 'organization' });
+/** "1 Company  2 Team" with the current step marked for screen readers too. */
+function steps(current) {
+  return el(
+    'ol',
+    { class: 'steps', 'aria-label': 'Set-up steps' },
+    ['Company', 'Team'].map((name, i) =>
+      el('li', { class: i + 1 === current ? 'current' : i + 1 < current ? 'done' : '', 'aria-current': i + 1 === current ? 'step' : null }, el('span', { class: 'num' }, i + 1), name),
+    ),
+  );
+}
+
+function field(labelText, attrs, hint) {
+  const input = el('input', attrs);
+  return { input, node: el('label', {}, hint ? el('span', {}, labelText, ' ', el('span', { class: 'optional' }, hint)) : labelText, input) };
+}
+
+// Step 1. Only the name is required: a new customer can get in with one field
+// and fill in the rest now or later.
+function companyStep(me, message) {
+  const name = field('Company name', { name: 'companyName', required: true, maxlength: 120, autocomplete: 'organization' });
+  const trade = field('Type of work', { name: 'trade', maxlength: 60, list: 'trade-list', autocomplete: 'off' }, 'optional');
+  const phone = field('Phone', { name: 'phone', type: 'tel', maxlength: 30, autocomplete: 'tel', inputmode: 'tel' }, 'optional');
+  const address = field('Street address', { name: 'addressLine', maxlength: 120, autocomplete: 'street-address' }, 'optional');
+  const city = field('City', { name: 'city', maxlength: 80, autocomplete: 'address-level2' });
+  const region = field('State', { name: 'region', maxlength: 40, autocomplete: 'address-level1' });
+  const postal = field('ZIP', { name: 'postalCode', maxlength: 12, autocomplete: 'postal-code', inputmode: 'numeric' });
+  const license = field('Contractor license number', { name: 'licenseNumber', maxlength: 40, autocomplete: 'off' }, 'optional');
+
   const form = el(
     'form',
     {
@@ -178,14 +229,30 @@ function createCompanyScreen(me, message) {
       onsubmit: (e) => {
         e.preventDefault();
         submitting(form, async () => {
-          const result = await api('POST', '/api/signup', { companyName: input.value });
+          const result = await api('POST', '/api/signup', {
+            companyName: name.input.value,
+            trade: trade.input.value,
+            phone: phone.input.value,
+            addressLine: address.input.value,
+            city: city.input.value,
+            region: region.input.value,
+            postalCode: postal.input.value,
+            licenseNumber: license.input.value,
+          });
           localStorage.setItem(COMPANY_KEY, result.company.id);
+          sessionStorage.setItem(SETUP_KEY, result.company.id);
           await start();
         });
       },
     },
-    el('label', {}, 'Company name', input),
-    el('button', { type: 'submit', class: 'primary' }, 'Create company'),
+    name.node,
+    trade.node,
+    el('datalist', { id: 'trade-list' }, TRADE_SUGGESTIONS.map((t) => el('option', { value: t }))),
+    phone.node,
+    address.node,
+    el('div', { class: 'grid-3' }, city.node, region.node, postal.node),
+    license.node,
+    el('button', { type: 'submit', class: 'primary' }, 'Continue'),
   );
   show(
     header('Set up', me),
@@ -193,17 +260,116 @@ function createCompanyScreen(me, message) {
       'main',
       { class: 'main narrow' },
       message,
+      steps(1),
       el(
         'section',
         { class: 'card' },
-        el('h2', {}, 'Create your company'),
-        el('p', { class: 'meta' }, `Signed in as ${me.signedInAs.email}. You will be the owner and can invite your team next.`),
+        el('h2', {}, 'Your company'),
+        el('p', { class: 'meta' }, `Signed in as ${me.signedInAs.email}. You will be the owner.`),
         form,
-        el('p', { class: 'meta' }, 'Joining a company that already uses GroundUp? Open the invitation link you were sent instead.'),
+      ),
+      el('p', { class: 'meta center' }, 'Joining a company that already uses GroundUp? Open the invitation link you were sent instead.'),
+    ),
+  );
+  name.input.focus();
+}
+
+// --- Invitations (shared by set-up step 2 and the Team screen) ---------------
+
+/** Email + role + Invite. Calls onCreated(link, email) after each invitation. */
+function inviteForm(onCreated) {
+  const email = el('input', { type: 'email', name: 'email', required: true, autocomplete: 'off', inputmode: 'email' });
+  // Crew is the default because most people a contractor invites are crew,
+  // and it is the role that can see the least.
+  const role = el('select', { name: 'role' }, ['crew', 'pm', 'office', 'owner'].map((r) => el('option', { value: r }, ROLE_LABELS[r])));
+  const form = el(
+    'form',
+    {
+      class: 'form inline',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          const created = await api('POST', '/api/invitations', { email: email.value, role: role.value });
+          await onCreated(`${location.origin}/invite?token=${created.token}`, created.email);
+        });
+      },
+    },
+    el('label', {}, 'Email', email),
+    el('label', {}, 'Role', role),
+    el('button', { type: 'submit', class: 'primary' }, 'Invite'),
+  );
+  return form;
+}
+
+/** The one-time link for an invitation just created, with a Copy button. */
+function inviteLink(link, email) {
+  const input = el('input', { class: 'link-box', readonly: true, value: link, 'aria-label': `Invitation link for ${email}`, onfocus: (e) => e.target.select() });
+  const copied = el('span', { class: 'meta', role: 'status' });
+  return el(
+    'div',
+    { class: 'form' },
+    // The link is shown once: only a scrambled copy is stored, so it cannot be
+    // shown again later.
+    notice(`Send this link to ${email}. It works once, only for that email address, for 7 days. It will not be shown again.`),
+    input,
+    el(
+      'div',
+      { class: 'row' },
+      el(
+        'button',
+        {
+          type: 'button',
+          onclick: async () => {
+            try {
+              await navigator.clipboard.writeText(link);
+              copied.textContent = 'Copied';
+            } catch {
+              input.focus();
+              copied.textContent = 'Press and hold the link to copy it.';
+            }
+          },
+        },
+        'Copy link',
+      ),
+      copied,
+    ),
+  );
+}
+
+// Step 2. Inviting is optional: a one-person company, or an owner who wants
+// to look around first, skips straight to the app.
+function inviteStep(me) {
+  const links = el('div', { class: 'form' });
+  const finish = (message) => {
+    sessionStorage.removeItem(SETUP_KEY);
+    return teamScreen(me, notice(message));
+  };
+  const skip = el('button', { type: 'button', class: 'quiet small', onclick: () => finish(`${me.current.companyName} is set up. You can invite people any time from this page.`) }, 'Skip');
+  const done = el('button', { type: 'button', class: 'primary', hidden: true, onclick: () => finish(`${me.current.companyName} is set up.`) }, 'Done');
+  const form = inviteForm((link, email) => {
+    links.prepend(inviteLink(link, email));
+    form.reset();
+    // Once someone has been invited the way forward is "Done", not "Skip".
+    skip.hidden = true;
+    done.hidden = false;
+  });
+  show(
+    header('Set up', me),
+    el(
+      'main',
+      { class: 'main narrow' },
+      steps(2),
+      el(
+        'section',
+        { class: 'card' },
+        el('div', { class: 'row' }, el('h2', {}, 'Invite your team'), el('span', { class: 'spacer' }), skip),
+        el('p', { class: 'meta' }, 'Add the people who work with you. Crew see plans and schedules only; you decide who sees money.'),
+        form,
+        links,
+        done,
       ),
     ),
   );
-  input.focus();
 }
 
 // --- Team -------------------------------------------------------------------
@@ -225,65 +391,13 @@ function memberItem(member, me) {
   );
 }
 
-function inviteSection(reload, invitations, createdLink) {
-  const email = el('input', { type: 'email', name: 'email', required: true, autocomplete: 'off', inputmode: 'email' });
-  // Crew is the default because most people a contractor invites are crew,
-  // and it is the role that can see the least.
-  const role = el('select', { name: 'role' }, ['crew', 'pm', 'office', 'owner'].map((r) => el('option', { value: r }, ROLE_LABELS[r])));
-  const form = el(
-    'form',
-    {
-      class: 'form inline',
-      onsubmit: (e) => {
-        e.preventDefault();
-        submitting(form, async () => {
-          const created = await api('POST', '/api/invitations', { email: email.value, role: role.value });
-          await reload(`${location.origin}/invite?token=${created.token}`);
-        });
-      },
-    },
-    el('label', {}, 'Email', email),
-    el('label', {}, 'Role', role),
-    el('button', { type: 'submit', class: 'primary' }, 'Invite'),
-  );
-
-  const linkInput = createdLink && el('input', { class: 'link-box', readonly: true, value: createdLink, 'aria-label': 'Invitation link', onfocus: (e) => e.target.select() });
-  const copied = el('span', { class: 'meta', role: 'status' });
+function inviteSection(reload, invitations, created) {
   return el(
     'section',
     { class: 'card' },
     el('h2', {}, 'Invite someone'),
-    form,
-    createdLink &&
-      el(
-        'div',
-        { class: 'form' },
-        // The link is shown once: only a scrambled copy is stored, so it
-        // cannot be shown again later.
-        notice('Send this link to the person you invited. It works once, only for that email address, for 7 days. It will not be shown again.'),
-        linkInput,
-        el(
-          'div',
-          { class: 'row' },
-          el(
-            'button',
-            {
-              type: 'button',
-              onclick: async () => {
-                try {
-                  await navigator.clipboard.writeText(createdLink);
-                  copied.textContent = 'Copied';
-                } catch {
-                  linkInput.focus();
-                  copied.textContent = 'Press and hold the link to copy it.';
-                }
-              },
-            },
-            'Copy link',
-          ),
-          copied,
-        ),
-      ),
+    inviteForm((link, email) => reload({ link, email })),
+    created && inviteLink(created.link, created.email),
     invitations.length > 0 &&
       el(
         'ul',
@@ -320,13 +434,13 @@ function inviteSection(reload, invitations, createdLink) {
   );
 }
 
-async function teamScreen(me, message, createdLink) {
+async function teamScreen(me, message, created) {
   const canManage = me.current.permissions.includes('members.manage');
   const [members, invitations] = await Promise.all([
     api('GET', '/api/members'),
     canManage ? api('GET', '/api/invitations') : [],
   ]);
-  const reload = (link) => teamScreen(me, null, link);
+  const reload = (justCreated) => teamScreen(me, null, justCreated);
   show(
     header('Team', me),
     el(
@@ -339,7 +453,7 @@ async function teamScreen(me, message, createdLink) {
         el('h2', {}, 'Members'),
         el('ul', { class: 'list', 'aria-label': 'Members' }, members.map((m) => memberItem(m, me))),
       ),
-      canManage && inviteSection(reload, invitations, createdLink),
+      canManage && inviteSection(reload, invitations, created),
     ),
   );
 }
@@ -360,7 +474,7 @@ async function start() {
   try {
     me = await api('GET', '/api/me');
   } catch (err) {
-    if (err.status === 401) return signedOutScreen(Boolean(sessionStorage.getItem(INVITE_KEY)));
+    if (err.status === 401) return welcomeScreen(Boolean(sessionStorage.getItem(INVITE_KEY)));
     return show(header('', null), el('main', { class: 'main narrow' }, notice(err.message, 'error'), el('button', { type: 'button', onclick: signOut }, 'Sign out')));
   }
 
@@ -379,7 +493,7 @@ async function start() {
     }
   }
 
-  if (me.memberships.length === 0) return createCompanyScreen(me, message);
+  if (me.memberships.length === 0) return companyStep(me, message);
 
   if (!me.current) {
     // Several companies and no valid choice stored: start with the first.
@@ -389,6 +503,11 @@ async function start() {
   // Keep the stored choice in step with what the server actually used, so a
   // stale id (for example after being removed from a company) is not sent on.
   localStorage.setItem(COMPANY_KEY, me.current.companyId);
+
+  if (sessionStorage.getItem(SETUP_KEY) === me.current.companyId && me.current.permissions.includes('members.manage')) {
+    return inviteStep(me);
+  }
+  sessionStorage.removeItem(SETUP_KEY);
   return teamScreen(me, message);
 }
 

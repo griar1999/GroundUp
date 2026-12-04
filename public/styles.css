@@ -127,3 +127,63 @@ button:disabled { opacity: 0.6; cursor: default; }
 @media (min-width: 560px) {
   .form.inline { grid-template-columns: 1fr 160px auto; align-items: end; }
 }
+
+/* The hidden attribute must win over the display rules above (buttons are
+   inline-flex), or "hidden" buttons would still show. */
+[hidden] { display: none !important; }
+
+.brand { display: inline-flex; align-items: center; gap: 8px; }
+.brand img { display: block; border-radius: 7px; }
+
+/* Welcome page: one centred card, no header bar. */
+.welcome { padding-top: 40px; }
+.hero { justify-items: center; text-align: center; padding: 28px 20px; gap: 14px; }
+.hero-mark { border-radius: 14px; }
+.hero-title { margin: 0; font-size: 26px; line-height: 1.2; }
+.hero-lead { font-size: 17px; }
+.hero .actions { width: 100%; }
+.points { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; text-align: left; font-size: 15px; }
+.points li { padding-left: 26px; position: relative; }
+.points li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  width: 12px;
+  height: 7px;
+  border-left: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  transform: rotate(-45deg);
+}
+
+/* Set-up steps: "1 Company  2 Team". */
+.steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 10px; font-size: 14px; color: var(--muted); }
+.steps li { display: flex; align-items: center; gap: 6px; flex: 1 1 0; padding-bottom: 8px; border-bottom: 3px solid var(--border); }
+.steps .num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 13px;
+}
+.steps .current, .steps .done { border-bottom-color: var(--accent); }
+.steps .current { color: var(--text); font-weight: 600; }
+.steps .current .num, .steps .done .num { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+
+.optional { font-size: 13px; color: var(--muted); opacity: 0.85; }
+.center { text-align: center; }
+.row h2 { flex: 0 1 auto; }
+.row .spacer { flex: 1 1 0; }
+
+/* Small but still a 40px touch target, per the UI standard. */
+button.small { padding: 4px 12px; font-size: 14px; }
+
+/* City / State / ZIP share a row once there is room; stacked on narrow phones. */
+.grid-3 { display: grid; gap: 10px; }
+@media (min-width: 360px) {
+  .grid-3 { grid-template-columns: 2fr 1fr 1fr; }
+}

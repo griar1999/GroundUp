@@ -6,7 +6,7 @@
 //   just created company  -> Set up, step 2: invite your team, or Skip
 //                            (POST /api/invitations)
 //   invitation link       -> /invite?token=...  (POST /api/invitations/accept)
-//   signed in, #/jobs     -> Jobs: the board, grouped by the company's phases
+//   signed in, #/jobs     -> Jobs: the board, divided into the company's groups
 //                            (GET /api/projects, /api/settings/statuses)
 //   #/jobs/new, #/jobs/id -> one job: details and checklist (POST/PATCH
 //                            /api/projects, POST /api/projects/:id/tasks,
@@ -17,7 +17,7 @@
 //   #/team                -> Team: members, and for owners the invite form
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
-//   #/settings            -> Settings: job phases (owner, office) and company
+//   #/settings            -> Settings: the company's lists (owner, office) and company
 //                            details (owner) (/api/settings/statuses,
 //                            GET/PATCH /api/company)
 //   sign out              -> POST /auth/logout
@@ -485,7 +485,7 @@ window.addEventListener('hashchange', () => route());
 
 const PHASE_COLOR = /^#[0-9a-f]{6}$/i;
 
-/** A coloured dot for a phase. Set through the style object, not a style
+/** A colored dot for a phase. Set through the style object, not a style
     attribute, because the site's content security policy blocks inline styles. */
 function dot(color) {
   const node = el('span', { class: 'dot', 'aria-hidden': 'true' });
@@ -509,17 +509,33 @@ function dateRange(job) {
   return '';
 }
 
+/** The company's labels of one kind (group, phase, type, signature, payment), in order. */
+const ofKind = (labels, kind) => labels.filter((l) => l.kind === kind);
+const labelById = (labels, id) => labels.find((l) => l.id === id);
+
+/** A label shown as a colored dot and its name. */
+function labelChip(label) {
+  return label && el('span', { class: 'chip with-dot' }, dot(label.color), label.label);
+}
+
 /** One job on the board. The whole card is a link, so a tap anywhere opens it. */
-function jobCard(job, money, paymentLabels) {
+function jobCard(job, money, labels) {
   const progress = job.taskCount > 0 ? `${job.doneCount}/${job.taskCount} done` : '';
   // money is only ever present for people with financials.view.
-  const payment = money && paymentLabels.find((p) => p.id === money.paymentStatusId);
+  const payment = money && labelById(labels, money.paymentStatusId);
   const amount = money && money.contractAmountCents !== null ? dollars(money.contractAmountCents) : '';
+  const type = labelById(labels, job.typeId);
   return el(
     'a',
     { class: 'card job', href: `#/jobs/${job.id}` },
-    el('div', { class: 'row' }, el('span', { class: 'name' }, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`)),
-    (job.clientName || job.address) && el('span', { class: 'meta' }, [job.clientName, job.address].filter(Boolean).join(' · ')),
+    el(
+      'div',
+      { class: 'row' },
+      el('span', { class: 'name' }, job.name),
+      job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`),
+      labelChip(labelById(labels, job.phaseId)),
+    ),
+    (job.clientName || job.city || type) && el('span', { class: 'meta' }, [job.clientName, job.city, type?.label].filter(Boolean).join(' · ')),
     (dateRange(job) || progress) && el('span', { class: 'meta' }, [dateRange(job), progress].filter(Boolean).join(' · ')),
     (payment || amount) && el('span', { class: 'row meta' }, payment && dot(payment.color), [amount, payment?.label].filter(Boolean).join(' · ')),
   );
@@ -527,24 +543,24 @@ function jobCard(job, money, paymentLabels) {
 
 async function jobsScreen(me, message) {
   const canEdit = me.current.permissions.includes('projects.edit');
-  const [jobs, statuses, moneyRows] = await Promise.all([
+  const [jobs, labels, moneyRows] = await Promise.all([
     api('GET', `/api/projects${jobsView.archived ? '?archived=1' : ''}`),
     api('GET', '/api/settings/statuses'),
     me.current.permissions.includes('financials.view') ? api('GET', '/api/project-money') : [],
   ]);
-  const phases = statuses.filter((s) => s.kind === 'phase');
-  const paymentLabels = statuses.filter((s) => s.kind === 'payment');
+  const boardGroups = ofKind(labels, 'group');
   const moneyByJob = new Map(moneyRows.map((m) => [m.projectId, m]));
   const board = el('div', { class: 'groups' });
 
-  // The board is grouped by the company's own phases, in their order. Phases
-  // with no jobs are left out so a phone screen is not filled with headings.
+  // The board follows the company's own groups, in their order; each job's
+  // phase is a chip on its card. Groups with no jobs are left out so a phone
+  // screen is not filled with headings.
   const draw = () => {
     const q = jobsView.query.trim().toLowerCase();
-    const shown = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address].some((v) => v.toLowerCase().includes(q)));
+    const shown = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm].some((v) => v.toLowerCase().includes(q)));
     const groups = [
-      ...phases.map((phase) => ({ label: phase.label, color: phase.color, jobs: shown.filter((j) => j.phaseId === phase.id) })),
-      { label: 'No phase', color: '', jobs: shown.filter((j) => !phases.some((p) => p.id === j.phaseId)) },
+      ...boardGroups.map((g) => ({ label: g.label, color: g.color, jobs: shown.filter((j) => j.groupId === g.id) })),
+      { label: 'No group', color: '', jobs: shown.filter((j) => !boardGroups.some((g) => g.id === j.groupId)) },
     ].filter((g) => g.jobs.length > 0);
     if (groups.length === 0) {
       const text = jobs.length > 0
@@ -563,7 +579,7 @@ async function jobsScreen(me, message) {
           'section',
           { class: 'group', 'aria-label': g.label },
           el('h2', { class: 'group-title' }, dot(g.color), g.label, el('span', { class: 'meta' }, String(g.jobs.length))),
-          g.jobs.map((job) => jobCard(job, moneyByJob.get(job.id), paymentLabels)),
+          g.jobs.map((job) => jobCard(job, moneyByJob.get(job.id), labels)),
         ),
       ),
     );
@@ -606,14 +622,16 @@ async function jobsScreen(me, message) {
 }
 
 /** The job details form, used for a new job and for editing one. */
-function jobForm(job, phases, submitLabel, onSave, extra) {
+function jobForm(job, labels, submitLabel, onSave, extra) {
   const input = (name, attrs = {}) => el('input', { name, value: job[name] ?? '', autocomplete: 'off', ...attrs });
-  const phase = el(
-    'select',
-    { name: 'phaseId' },
-    el('option', { value: '' }, 'No phase'),
-    phases.map((p) => el('option', { value: p.id, selected: p.id === job.phaseId }, p.label)),
-  );
+  // A drop-down of the company's own labels of one kind.
+  const pick = (name, kind, none) =>
+    el(
+      'select',
+      { name },
+      el('option', { value: '' }, none),
+      ofKind(labels, kind).map((l) => el('option', { value: l.id, selected: l.id === job[name] }, l.label)),
+    );
   const notes = el('textarea', { name: 'notes', rows: 3, maxlength: 4000 }, job.notes ?? '');
   const form = el(
     'form',
@@ -622,25 +640,19 @@ function jobForm(job, phases, submitLabel, onSave, extra) {
       onsubmit: (e) => {
         e.preventDefault();
         const data = Object.fromEntries(new FormData(form));
-        // An empty date box means "no date", which the API takes as null.
-        submitting(form, () => onSave({ ...data, phaseId: data.phaseId || null, startDate: data.startDate || null, endDate: data.endDate || null }));
+        // An empty date box or "none" choice means "not set", which the API takes as null.
+        for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate', 'walkthroughDate']) data[key] = data[key] || null;
+        submitting(form, () => onSave(data));
       },
     },
     el('label', {}, 'Job name', input('name', { required: true, maxlength: 120 })),
-    el(
-      'div',
-      { class: 'grid-2' },
-      el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })),
-      el('label', {}, 'Phase', phase),
-    ),
-    el('label', {}, 'Client', input('clientName', { maxlength: 120 })),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Group', pick('groupId', 'group', 'No group')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Client', input('clientName', { maxlength: 120 })), el('label', {}, 'Client PM', input('clientPm', { maxlength: 120 }))),
     el('label', {}, 'Job address', input('address', { maxlength: 200 })),
-    el(
-      'div',
-      { class: 'grid-2' },
-      el('label', {}, 'Start date', input('startDate', { type: 'date' })),
-      el('label', {}, 'End date', input('endDate', { type: 'date' })),
-    ),
+    el('div', { class: 'grid-2' }, el('label', {}, 'City', input('city', { maxlength: 80 })), el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set'))),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
+    el('label', {}, 'Walk-through date', input('walkthroughDate', { type: 'date' })),
     el('label', {}, 'Notes', notes),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, submitLabel), extra),
   );
@@ -649,8 +661,9 @@ function jobForm(job, phases, submitLabel, onSave, extra) {
 
 async function newJobScreen(me) {
   if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
-  const phases = (await api('GET', '/api/settings/statuses')).filter((s) => s.kind === 'phase');
-  const form = jobForm({}, phases, 'Create job', async (body) => {
+  const labels = await api('GET', '/api/settings/statuses');
+  // A new job starts in the first board group, so it never lands under "No group" by accident.
+  const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, 'Create job', async (body) => {
     const job = await api('POST', '/api/projects', body);
     go(`#/jobs/${job.id}`, notice('Job created. Add its checklist below.'));
   }, el('a', { class: 'button', href: '#/jobs' }, 'Cancel'));
@@ -659,14 +672,20 @@ async function newJobScreen(me) {
 }
 
 /** Read-only job details, for people who can see jobs but not change them. */
-function jobSummary(job, phase) {
+function jobSummary(job, labels) {
+  const signature = labelById(labels, job.signatureStatusId);
+  const line = (label, value) => value && el('span', { class: 'meta' }, `${label}: ${value}`);
   return el(
     'section',
     { class: 'card' },
-    el('div', { class: 'row' }, el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`)),
-    phase && el('span', { class: 'row meta' }, dot(phase.color), phase.label),
-    (job.clientName || job.address) && el('span', { class: 'meta' }, [job.clientName, job.address].filter(Boolean).join(' · ')),
-    dateRange(job) && el('span', { class: 'meta' }, dateRange(job)),
+    el('div', { class: 'row' }, el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`), labelChip(labelById(labels, job.phaseId))),
+    line('Group', labelById(labels, job.groupId)?.label),
+    line('Type', labelById(labels, job.typeId)?.label),
+    line('Client', [job.clientName, job.clientPm && `PM ${job.clientPm}`].filter(Boolean).join(' · ')),
+    line('Address', [job.address, job.city].filter(Boolean).join(', ')),
+    line('Dates', dateRange(job)),
+    line('Walk-through', job.walkthroughDate && day(job.walkthroughDate)),
+    line('Signature', signature?.label),
     job.notes && el('p', { class: 'notes' }, job.notes),
   );
 }
@@ -829,7 +848,6 @@ async function jobScreen(me, id, message) {
     // Not even requested for people who may not see money.
     canSeeMoney ? api('GET', `/api/projects/${id}/money`) : null,
   ]);
-  const phases = statuses.filter((s) => s.kind === 'phase');
 
   const setArchived = async (archived) => {
     await api('PATCH', `/api/projects/${job.id}`, { archived });
@@ -842,7 +860,7 @@ async function jobScreen(me, id, message) {
         { class: 'card' },
         jobForm(
           job,
-          phases,
+          statuses,
           'Save',
           async (body) => {
             await api('PATCH', `/api/projects/${job.id}`, body);
@@ -852,7 +870,7 @@ async function jobScreen(me, id, message) {
           el('button', { type: 'button', class: 'quiet', onclick: () => setArchived(!job.archived).catch(() => {}) }, job.archived ? 'Restore job' : 'Archive job'),
         ),
       )
-    : jobSummary(job, phases.find((p) => p.id === job.phaseId));
+    : jobSummary(job, statuses);
 
   show(
     header(job.name, me),
@@ -864,33 +882,42 @@ async function jobScreen(me, id, message) {
       message,
       job.archived && notice('This job is archived.'),
       details,
-      money && moneyCard(job, money, statuses.filter((s) => s.kind === 'payment'), me.current.permissions.includes('financials.edit')),
+      money && moneyCard(job, money, ofKind(statuses, 'payment'), me.current.permissions.includes('financials.edit')),
       checklist(job, canEdit),
     ),
   );
 }
 
 // --- Settings ---------------------------------------------------------------
-// Board phases (owner and office) and company details (owner only).
+// The company's own lists (owner and office) and company details (owner only).
 
-/** One phase row. Each control saves by itself when changed: no Save button. */
-function phaseRow(phase, index, phases, reload, fail) {
+// The lists shown in Settings, in page order: [kind, heading, word for one, help].
+const LABEL_LISTS = [
+  ['group', 'Board groups', 'group', 'The board is divided into these, in this order.'],
+  ['phase', 'Job phases', 'phase', 'Where a job stands. Shown as a colored chip on each job.'],
+  ['type', 'Job types', 'job type', 'The kind of work, for example a remodel or a new build.'],
+  ['signature', 'Signature statuses', 'signature status', 'Where the contract stands.'],
+  ['payment', 'Payment statuses', 'payment status', 'Shown only to people who can see money.'],
+];
+
+/** One label row. Each control saves by itself when changed: no Save button. */
+function labelRow(label, index, list, word, reload, fail) {
   const save = async (change) => {
     try {
-      await api('PATCH', `/api/settings/statuses/${phase.id}`, change);
+      await api('PATCH', `/api/settings/statuses/${label.id}`, change);
       await reload();
     } catch (err) {
       fail(err.message);
     }
   };
-  // Moving a phase swaps its place with its neighbour. Positions are
+  // Moving a label swaps its place with its neighbour. Positions are
   // renumbered from the list as shown, so old gaps or ties cannot get in the way.
   const move = async (by) => {
-    const order = phases.map((p) => p.id);
+    const order = list.map((l) => l.id);
     [order[index], order[index + by]] = [order[index + by], order[index]];
     try {
       for (const [i, id] of order.entries()) {
-        if (phases.find((p) => p.id === id).sortOrder !== i) await api('PATCH', `/api/settings/statuses/${id}`, { sortOrder: i });
+        if (list.find((l) => l.id === id).sortOrder !== i) await api('PATCH', `/api/settings/statuses/${id}`, { sortOrder: i });
       }
     } catch (err) {
       fail(err.message);
@@ -903,32 +930,32 @@ function phaseRow(phase, index, phases, reload, fail) {
     el(
       'div',
       { class: 'phase-main' },
-      el('input', { type: 'color', value: phase.color, 'aria-label': `Colour for ${phase.label}`, onchange: (e) => save({ color: e.target.value }) }),
+      el('input', { type: 'color', value: label.color, 'aria-label': `Color for ${label.label}`, onchange: (e) => save({ color: e.target.value }) }),
       el('input', {
-        value: phase.label,
+        value: label.label,
         maxlength: 60,
-        'aria-label': `Name of phase ${index + 1}`,
+        'aria-label': `Name of ${word} ${index + 1}`,
         onchange: (e) => (e.target.value.trim() ? save({ label: e.target.value }) : reload()),
       }),
     ),
     el(
       'div',
       { class: 'phase-actions' },
-      el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: phase.isClosed, title: 'Jobs in this phase count as finished work', onchange: (e) => save({ isClosed: e.target.checked }) }), 'Finished'),
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: label.isClosed, title: 'Marks finished work', onchange: (e) => save({ isClosed: e.target.checked }) }), 'Finished'),
       el('span', { class: 'spacer' }),
-      el('button', { type: 'button', class: 'quiet small', disabled: index === 0, 'aria-label': `Move ${phase.label} up`, onclick: () => move(-1) }, 'Up'),
-      el('button', { type: 'button', class: 'quiet small', disabled: index === phases.length - 1, 'aria-label': `Move ${phase.label} down`, onclick: () => move(1) }, 'Down'),
+      el('button', { type: 'button', class: 'quiet small', disabled: index === 0, 'aria-label': `Move ${label.label} up`, onclick: () => move(-1) }, 'Up'),
+      el('button', { type: 'button', class: 'quiet small', disabled: index === list.length - 1, 'aria-label': `Move ${label.label} down`, onclick: () => move(1) }, 'Down'),
       el(
         'button',
         {
           type: 'button',
           class: 'quiet small',
-          'aria-label': `Remove ${phase.label}`,
+          'aria-label': `Remove ${label.label}`,
           onclick: async () => {
-            // Removing a phase cannot be undone, so it is the one place that asks first.
-            if (!confirm(`Remove the phase "${phase.label}"? Jobs in it stay on the board under "No phase".`)) return;
+            // Removing a label cannot be undone, so it is the one place that asks first.
+            if (!confirm(`Remove the ${word} "${label.label}"? Jobs that use it are kept and simply lose this ${word}.`)) return;
             try {
-              await api('DELETE', `/api/settings/statuses/${phase.id}`);
+              await api('DELETE', `/api/settings/statuses/${label.id}`);
             } catch (err) {
               fail(err.message);
             }
@@ -941,15 +968,11 @@ function phaseRow(phase, index, phases, reload, fail) {
   );
 }
 
-async function settingsScreen(me, message) {
-  if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
-  const isOwner = me.current.role === 'owner';
-  const [statuses, company] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company')]);
-  const phases = statuses.filter((s) => s.kind === 'phase');
-  const reload = () => settingsScreen(me);
+/** One list of labels with its own "add" box. */
+function labelListCard(labels, [kind, heading, word, help], reload) {
+  const list = ofKind(labels, kind);
   const problem = el('div', {});
   const fail = (text) => problem.replaceChildren(notice(text, 'error'));
-
   const addForm = el(
     'form',
     {
@@ -957,14 +980,35 @@ async function settingsScreen(me, message) {
       onsubmit: (e) => {
         e.preventDefault();
         submitting(addForm, async () => {
-          await api('POST', '/api/settings/statuses', { kind: 'phase', label: addForm.label.value });
+          await api('POST', '/api/settings/statuses', { kind, label: addForm.label.value });
           await reload();
         });
       },
     },
-    el('label', {}, 'Add a phase', el('input', { name: 'label', required: true, maxlength: 60, autocomplete: 'off' })),
+    el('label', {}, `Add a ${word}`, el('input', { name: 'label', required: true, maxlength: 60, autocomplete: 'off' })),
     el('button', { type: 'submit' }, 'Add'),
   );
+  return el(
+    'section',
+    { class: 'card', 'aria-label': heading },
+    el('h2', {}, heading),
+    el('p', { class: 'meta' }, help),
+    problem,
+    el('ul', { class: 'list' }, list.map((l, i) => labelRow(l, i, list, word, reload, fail))),
+    addForm,
+  );
+}
+
+async function settingsScreen(me, message) {
+  if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
+  const isOwner = me.current.role === 'owner';
+  const [labels, company] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company')]);
+  // Redrawing after a change keeps the reader where they were on this long page.
+  const reload = async () => {
+    const y = window.scrollY;
+    await settingsScreen(me);
+    window.scrollTo(0, y);
+  };
 
   const fields = companyFields(company);
   const companyForm = el(
@@ -994,15 +1038,8 @@ async function settingsScreen(me, message) {
       'main',
       { class: 'main' },
       message,
-      el(
-        'section',
-        { class: 'card' },
-        el('h2', {}, 'Job phases'),
-        el('p', { class: 'meta' }, 'The board groups jobs by these, in this order. Changes save as you make them.'),
-        problem,
-        el('ul', { class: 'list', 'aria-label': 'Job phases' }, phases.map((p, i) => phaseRow(p, i, phases, reload, fail))),
-        addForm,
-      ),
+      el('p', { class: 'meta' }, 'These lists are your company’s own. Changes save as you make them.'),
+      LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
       el(
         'section',
         { class: 'card' },

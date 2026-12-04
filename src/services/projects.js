@@ -28,13 +28,26 @@ const TEXT_FIELDS = [
   ['name', 'name', 120],
   ['clientName', 'client_name', 120],
   ['address', 'address', 200],
+  ['city', 'city', 80],
+  ['clientPm', 'client_pm', 120],
   ['notes', 'notes', 4000],
+];
+
+// Fields that point at one of the company's own labels: [API field, column,
+// label kind, what to call it in an error].
+const LABEL_FIELDS = [
+  ['groupId', 'group_id', 'group', 'group'],
+  ['phaseId', 'phase_id', 'phase', 'phase'],
+  ['typeId', 'type_id', 'type', 'job type'],
+  ['signatureStatusId', 'signature_status_id', 'signature', 'signature status'],
 ];
 
 const PROJECT_COLUMNS = `
   p.id, p.job_number AS "jobNumber", p.name, p.client_name AS "clientName", p.address,
-  p.phase_id AS "phaseId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
-  to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", p.notes, p.archived_at IS NOT NULL AS archived`;
+  p.city, p.client_pm AS "clientPm", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
+  p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
+  to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
+  p.notes, p.archived_at IS NOT NULL AS archived`;
 
 const TASK_COLUMNS = `id, title, is_done AS "isDone", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", sort_order AS "sortOrder"`;
 
@@ -74,18 +87,23 @@ async function cleanProject(tx, input) {
   if (start !== undefined) out.start_date = start;
   if (end !== undefined) out.end_date = end;
 
-  if (input.phaseId !== undefined) {
-    if (input.phaseId === null || input.phaseId === '') {
-      out.phase_id = null;
-    } else {
-      // Looked up inside the company's transaction, so another company's
-      // label id is simply "not found" here.
-      const found = UUID.test(String(input.phaseId))
-        ? (await tx.query("SELECT 1 FROM status_options WHERE id = $1 AND kind = 'phase'", [input.phaseId])).rows.length
-        : 0;
-      if (!found) throw invalid('Choose a phase from the list.');
-      out.phase_id = input.phaseId;
+  const walkthrough = cleanDay(input.walkthroughDate, 'Walk-through date');
+  if (walkthrough !== undefined) out.walkthrough_date = walkthrough;
+
+  for (const [key, column, kind, word] of LABEL_FIELDS) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (value === null || value === '') {
+      out[column] = null;
+      continue;
     }
+    // Looked up inside the company's transaction, so another company's label
+    // id is simply "not found" here, and a label of the wrong kind is refused.
+    const found = UUID.test(String(value))
+      ? (await tx.query('SELECT 1 FROM status_options WHERE id = $1 AND kind = $2', [value, kind])).rows.length
+      : 0;
+    if (!found) throw invalid(`Choose a ${word} from the list.`);
+    out[column] = value;
   }
   if (input.archived !== undefined) {
     if (typeof input.archived !== 'boolean') throw invalid('Archived must be true or false.');

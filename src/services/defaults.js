@@ -5,6 +5,15 @@
 // under Settings, and nothing in the code depends on these exact labels.
 
 export const DEFAULT_STATUS_OPTIONS = [
+  // Board groups: where a job sits on the board. Keep in step with the seed
+  // for existing companies in db/migrations/0009_board_groups_and_job_fields.sql.
+  { kind: 'group', label: 'Awarded / In Progress', color: '#ff642e' },
+  { kind: 'group', label: 'Almost Done', color: '#fdab3d' },
+  { kind: 'group', label: 'Completed', color: '#00c875', isClosed: true },
+
+  { kind: 'type', label: 'New Build', color: '#00c875' },
+  { kind: 'type', label: 'Remodel', color: '#fdab3d' },
+
   { kind: 'phase', label: 'Permits w/ City', color: '#c4a484' },
   { kind: 'phase', label: 'Permits Approved', color: '#9acd32' },
   { kind: 'phase', label: 'In Construction', color: '#fdab3d' },

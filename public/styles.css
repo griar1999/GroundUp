@@ -254,3 +254,7 @@ a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height
 @media (max-width: 479px) {
   .brand-name { display: none; }
 }
+
+/* A label chip with its colour dot (phase on a job card). */
+.chip.with-dot { display: inline-flex; align-items: center; gap: 6px; }
+.chip.with-dot .dot { width: 9px; height: 9px; }

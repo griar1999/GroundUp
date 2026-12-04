@@ -4,7 +4,7 @@
 // Reads/writes: memberships, users, invitations, audit_log.
 //
 // Who may do what: every member can see the member list; only owners change
-// roles, titles and permission grants, disable people or invite. The API checks this first (permissions.js)
+// roles, titles, permission grants and job scope, disable people or invite. The API checks this first (permissions.js)
 // and row-level security enforces it again in the database.
 
 import { withSystem } from '../db/tenant.js';
@@ -17,6 +17,10 @@ import { upsertUser } from './companies.js';
 // weekend, short enough that a forgotten link stops working.
 const INVITATION_DAYS = 7;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Which jobs a crew member sees: every job, or only the ones they are put on.
+// The company chooses when adding the person and can change it later. It
+// applies to crew only; everyone else runs jobs and has to see them all.
+const JOB_SCOPES = ['all', 'assigned'];
 
 async function sha256Hex(text) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -30,7 +34,7 @@ function newToken() {
 
 export async function listMembers(tx) {
   const { rows } = await tx.query(
-    `SELECT m.id, m.role, m.status, m.title, m.granted_permissions AS grants, u.id AS "userId", u.full_name AS "fullName", u.email
+    `SELECT m.id, m.role, m.status, m.title, m.granted_permissions AS grants, m.job_scope AS "jobScope", u.id AS "userId", u.full_name AS "fullName", u.email
        FROM memberships m JOIN users u ON u.id = m.user_id
       ORDER BY u.full_name, u.email`,
   );
@@ -43,13 +47,14 @@ export async function listMembers(tx) {
  * Business rule: a company must always keep at least one active owner, or
  * nobody could manage members, billing or connections again.
  */
-export async function updateMember(tx, ctx, membershipId, { role, status, title, grants }) {
+export async function updateMember(tx, ctx, membershipId, { role, status, title, grants, jobScope }) {
+  if (jobScope !== undefined && !JOB_SCOPES.includes(jobScope)) throw new HttpError(400, 'invalid_job_scope');
   if (role !== undefined && !ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
   if (status !== undefined && !['active', 'disabled'].includes(status)) throw new HttpError(400, 'invalid_status');
   if (title !== undefined && (typeof title !== 'string' || title.trim().length > 60)) throw new HttpError(400, 'invalid_title');
   const cleanGrants = grants === undefined ? null : normalizeGrants(grants);
   if (grants !== undefined && cleanGrants === null) throw new HttpError(400, 'invalid_grants');
-  if (role === undefined && status === undefined && title === undefined && grants === undefined) {
+  if (role === undefined && status === undefined && title === undefined && grants === undefined && jobScope === undefined) {
     throw new HttpError(400, 'nothing_to_change');
   }
 
@@ -59,9 +64,10 @@ export async function updateMember(tx, ctx, membershipId, { role, status, title,
 
   const { rows } = await tx.query(
     `UPDATE memberships SET role = COALESCE($2::member_role, role), status = COALESCE($3, status),
-            title = COALESCE($4, title), granted_permissions = COALESCE($5::text[], granted_permissions)
-      WHERE id = $1 RETURNING id, user_id AS "userId", role, status, title, granted_permissions AS grants`,
-    [membershipId, role ?? null, status ?? null, title === undefined ? null : title.trim(), cleanGrants],
+            title = COALESCE($4, title), granted_permissions = COALESCE($5::text[], granted_permissions),
+            job_scope = COALESCE($6, job_scope)
+      WHERE id = $1 RETURNING id, user_id AS "userId", role, status, title, granted_permissions AS grants, job_scope AS "jobScope"`,
+    [membershipId, role ?? null, status ?? null, title === undefined ? null : title.trim(), cleanGrants, jobScope ?? null],
   );
   if (rows.length === 0) throw new HttpError(404, 'member_not_found');
 
@@ -73,7 +79,7 @@ export async function updateMember(tx, ctx, membershipId, { role, status, title,
     actorUserId: ctx.userId,
     action: 'member.updated',
     target: rows[0].userId,
-    detail: { role: rows[0].role, status: rows[0].status, title: rows[0].title, grants: rows[0].grants },
+    detail: { role: rows[0].role, status: rows[0].status, title: rows[0].title, grants: rows[0].grants, jobScope: rows[0].jobScope },
   });
   return rows[0];
 }
@@ -82,17 +88,18 @@ export async function updateMember(tx, ctx, membershipId, { role, status, title,
  * Creates an invitation and returns the one-time token. The token is shown to
  * the caller once and only its hash is stored.
  */
-export async function createInvitation(tx, ctx, { email, role }) {
+export async function createInvitation(tx, ctx, { email, role, jobScope = 'all' }) {
+  if (!JOB_SCOPES.includes(jobScope)) throw new HttpError(400, 'invalid_job_scope');
   const cleanEmail = String(email ?? '').trim().toLowerCase();
   if (!EMAIL.test(cleanEmail) || cleanEmail.length > 254) throw new HttpError(400, 'invalid_email');
   if (!ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
 
   const token = newToken();
   const { rows } = await tx.query(
-    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at)
-     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6))
-     RETURNING id, email, role, expires_at AS "expiresAt"`,
-    [ctx.companyId, cleanEmail, role, await sha256Hex(token), ctx.userId, INVITATION_DAYS],
+    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope)
+     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7)
+     RETURNING id, email, role, expires_at AS "expiresAt", job_scope AS "jobScope"`,
+    [ctx.companyId, cleanEmail, role, await sha256Hex(token), ctx.userId, INVITATION_DAYS, role === 'crew' ? jobScope : 'all'],
   );
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invitation.created', target: cleanEmail, detail: { role } });
   return { ...rows[0], token };
@@ -100,7 +107,7 @@ export async function createInvitation(tx, ctx, { email, role }) {
 
 export async function listInvitations(tx) {
   const { rows } = await tx.query(
-    `SELECT id, email, role, expires_at AS "expiresAt", created_at AS "createdAt"
+    `SELECT id, email, role, job_scope AS "jobScope", expires_at AS "expiresAt", created_at AS "createdAt"
        FROM invitations WHERE accepted_at IS NULL AND expires_at > now() ORDER BY created_at DESC`,
   );
   return rows;
@@ -129,7 +136,7 @@ export async function acceptInvitation(db, session, token) {
   return withSystem(db, async (tx) => {
     const inv = (
       await tx.query(
-        `SELECT id, company_id, email, role FROM invitations
+        `SELECT id, company_id, email, role, job_scope FROM invitations
           WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now() FOR UPDATE`,
         [tokenHash],
       )
@@ -138,7 +145,7 @@ export async function acceptInvitation(db, session, token) {
 
     const user = await upsertUser(tx, session);
     try {
-      await tx.query('INSERT INTO memberships (company_id, user_id, role) VALUES ($1, $2, $3)', [inv.company_id, user.id, inv.role]);
+      await tx.query('INSERT INTO memberships (company_id, user_id, role, job_scope) VALUES ($1, $2, $3, $4)', [inv.company_id, user.id, inv.role, inv.job_scope]);
     } catch (err) {
       if (isUniqueViolation(err)) throw new HttpError(409, 'already_member', 'You are already a member of this company.');
       throw err;

@@ -23,10 +23,11 @@ const ROLES = new Set(['owner', 'office', 'pm', 'crew']);
 
 /**
  * @param {object} db
- * @param {{ companyId: string, userId: string, role: string, permissions?: string[] }} ctx
+ * @param {{ companyId: string, userId: string, role: string, permissions?: string[], jobScope?: 'all'|'assigned' }} ctx
  *   Must come from the server's own membership lookup, never from the request.
  *   permissions is the person's effective list (role defaults plus grants);
- *   when omitted, the role defaults are used.
+ *   when omitted, the role defaults are used. jobScope 'assigned' limits the
+ *   person to jobs they are assigned to (0012); it defaults to 'all'.
  * @param {(tx: object) => Promise<any>} fn
  */
 export async function withTenant(db, ctx, fn) {
@@ -39,12 +40,14 @@ export async function withTenant(db, ctx, fn) {
   if (!Array.isArray(permissions) || permissions.some((p) => !PERMISSIONS.includes(p))) {
     throw new Error('withTenant: invalid tenant context');
   }
+  const jobScope = ctx.jobScope ?? 'all';
+  if (jobScope !== 'all' && jobScope !== 'assigned') throw new Error('withTenant: invalid tenant context');
   return db.transaction(async (tx) => {
     // set_config(..., true) scopes the values to this transaction, so a pooled
     // connection can never carry one company's context into the next request.
     await tx.query(
-      "SELECT set_config('app.company_id', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true), set_config('app.permissions', $4, true)",
-      [ctx.companyId, ctx.userId, ctx.role, permissions.join(',')],
+      "SELECT set_config('app.company_id', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true), set_config('app.permissions', $4, true), set_config('app.job_scope', $5, true)",
+      [ctx.companyId, ctx.userId, ctx.role, permissions.join(','), jobScope],
     );
     // Drop to the restricted role for the rest of the transaction. From here
     // on row-level security applies.

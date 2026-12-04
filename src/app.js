@@ -146,6 +146,8 @@ export function createApp({ db, resolveSession, auth }) {
       role: membership.role,
       companyName: membership.companyName,
       permissions: effectivePermissions(membership.role, membership.grants),
+      // 'assigned' limits a crew member to the jobs they are on (0012).
+      jobScope: membership.jobScope,
     };
   }
 
@@ -209,6 +211,7 @@ export function createApp({ db, resolveSession, auth }) {
       status: body.status,
       title: body.title,
       grants: body.grants,
+      jobScope: body.jobScope,
     });
   }));
 
@@ -216,7 +219,7 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.post('/api/invitations', tenant('members.manage', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return members.createInvitation(tx, ctx, { email: body.email, role: body.role });
+    return members.createInvitation(tx, ctx, { email: body.email, role: body.role, jobScope: body.jobScope });
   }));
 
   app.delete('/api/invitations/:id', tenant('members.manage', async (c, tx, ctx) => {
@@ -240,6 +243,7 @@ export function createApp({ db, resolveSession, auth }) {
     address: body.address,
     city: body.city,
     clientPm: body.clientPm,
+    clientPmPhone: body.clientPmPhone,
     groupId: body.groupId,
     phaseId: body.phaseId,
     typeId: body.typeId,
@@ -259,16 +263,30 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.post('/api/projects/:id/tasks', tenant('projects.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return projects.addTask(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, dueDate: body.dueDate });
+    return projects.addTask(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, dueDate: body.dueDate, dueTime: body.dueTime });
   }));
 
   app.patch('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
     const body = await jsonBody(c);
-    return projects.updateTask(tx, idParam(c, 'task_not_found'), { title: body.title, isDone: body.isDone, dueDate: body.dueDate });
+    return projects.updateTask(tx, idParam(c, 'task_not_found'), { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime });
   }));
 
   app.delete('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
     await projects.deleteTask(tx, idParam(c, 'task_not_found'));
+  }));
+
+  // Who is on a job. Everyone who can see the job can see its crew; putting
+  // people on or taking them off needs projects.edit.
+  app.get('/api/projects/:id/crew', tenant('projects.view', (c, tx) => projects.listCrew(tx, idParam(c, 'project_not_found'))));
+
+  app.put('/api/projects/:id/crew/:userId', tenant('projects.edit', async (c, tx, ctx) => {
+    if (!UUID.test(c.req.param('userId'))) throw new HttpError(404, 'member_not_found');
+    await projects.assign(tx, ctx, idParam(c, 'project_not_found'), c.req.param('userId'));
+  }));
+
+  app.delete('/api/projects/:id/crew/:userId', tenant('projects.edit', async (c, tx, ctx) => {
+    if (!UUID.test(c.req.param('userId'))) throw new HttpError(404, 'member_not_found');
+    await projects.unassign(tx, ctx, idParam(c, 'project_not_found'), c.req.param('userId'));
   }));
 
   // --- Job money (owner-only unless granted) ----------------------------------

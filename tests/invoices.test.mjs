@@ -1,0 +1,155 @@
+// Invoicing (src/services/invoices.js): invoices raised when a milestone's
+// schedule step is checked off, sent automatically or after approval, the
+// client's private page, the daily reminder, and who may see or do what.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb, testApp, person } from './helpers.mjs';
+import { createMailer } from '../src/services/email.js';
+import { runReminders, pacificToday } from '../src/services/invoices.js';
+
+async function setup({ mode = 'auto' } = {}) {
+  const db = await freshDb();
+  const sent = [];
+  const mailer = createMailer({ apiKey: 'k', fetchImpl: async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200 }; } });
+  const { call, app } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam'), carl: person('carl') }, { mailer });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  for (const [who, role] of [['pam', 'pm'], ['carl', 'crew']]) {
+    const inv = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role })).body;
+    await call(who, 'POST', '/api/invitations/accept', { token: inv.token });
+  }
+  await call('alice', 'PUT', '/api/settings/invoicing', { mode, reminderDays: 3 });
+  // Two milestones; the second is tied to the starter step "Construction start".
+  const step = (await call('alice', 'GET', '/api/settings/statuses')).body.find((s) => s.kind === 'step');
+  await call('alice', 'POST', '/api/settings/milestones', { label: 'Deposit', percent: 10 });
+  const start = (await call('alice', 'POST', '/api/settings/milestones', { label: 'Start', percent: 90 })).body;
+  const tied = await call('alice', 'PATCH', `/api/settings/milestones/${start.id}`, { stepId: step.id });
+  assert.equal(tied.body.stepLabel, step.label);
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626', clientName: 'Pat Client', clientEmail: 'pat@client.example' })).body;
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 10000000, paymentStatusId: null });
+  const lines = (await call('alice', 'POST', `/api/projects/${job.id}/payments/from-milestones`)).body;
+  const task = (await call('alice', 'GET', `/api/projects/${job.id}`)).body.tasks.find((t) => t.title === step.label);
+  sent.length = 0;
+  return { db, call, app, job, lines, task, step, sent, mailer };
+}
+
+test('lines made from milestones remember their step; settings are the owner\'s', async () => {
+  const { call, lines, step } = await setup();
+  assert.deepEqual(lines.map((l) => l.invoiceStep), ['', step.label]);
+  assert.deepEqual((await call('alice', 'GET', '/api/settings/invoicing')).body, { mode: 'auto', reminderDays: 3, nextNumber: 1001 });
+  assert.equal((await call('pam', 'GET', '/api/settings/invoicing')).status, 403);
+  assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'sometimes', reminderDays: 3 })).status, 400);
+  assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'auto', reminderDays: 4 })).status, 400);
+  // Another company's step cannot be tied to a milestone.
+  const theirs = (await call('bob', 'POST', '/api/settings/milestones', { label: 'All', percent: 100 })).body;
+  assert.equal((await call('bob', 'PATCH', `/api/settings/milestones/${theirs.id}`, { stepId: step.id })).status, 400);
+  // A new company waits for approval until its owner says otherwise.
+  assert.equal((await call('bob', 'GET', '/api/settings/invoicing')).body.mode, 'approval');
+});
+
+test('automatic: a project manager checks the step off and the invoice goes to the client', async () => {
+  const { call, app, job, lines, task, sent } = await setup();
+  // Pam runs jobs but may not see money; the tick is hers, the invoice the server's.
+  assert.equal((await call('pam', 'PATCH', `/api/tasks/${task.id}`, { isDone: true })).status, 200);
+  assert.equal((await call('pam', 'GET', `/api/projects/${job.id}/invoices`)).status, 403);
+  assert.equal((await call('carl', 'GET', `/api/projects/${job.id}/invoices`)).status, 403);
+  const list = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body;
+  assert.deepEqual(list.map((i) => [i.number, i.status, i.paymentId, i.sentTo, i.issuedOn]), [[1001, 'sent', lines[1].id, 'pat@client.example', pacificToday()]]);
+  const line = (await call('alice', 'GET', `/api/projects/${job.id}/payments`)).body[1];
+  assert.equal(line.billedOn, pacificToday());
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].to, ['pat@client.example']);
+  assert.equal(sent[0].subject, 'Invoice 1001 for UPS 6626: $90,000.00');
+  assert.match(sent[0].from, /^Alpha Builders via GroundUp </);
+  assert.equal(sent[0].reply_to, 'alice@example.com');
+  // The private link opens the invoice without a login, and nothing else does.
+  const token = sent[0].text.match(/\/invoice#([\w-]+)/)[1];
+  const page = await app.request(`http://localhost/api/public/invoice/${token}`);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('cache-control'), 'no-store');
+  const view = await page.json();
+  assert.deepEqual([view.number, view.companyName, view.jobName, view.clientName, view.title, view.amountCents, view.paidCents], [1001, 'Alpha Builders', 'UPS 6626', 'Pat Client', 'Start (90%)', 9000000, 0]);
+  assert.equal((await app.request(`http://localhost/api/public/invoice/${token.slice(0, -1)}x`)).status, 404);
+  assert.equal((await app.request('http://localhost/api/public/invoice/short')).status, 404);
+  // Unticking and ticking again never bills twice.
+  await call('pam', 'PATCH', `/api/tasks/${task.id}`, { isDone: false });
+  await call('pam', 'PATCH', `/api/tasks/${task.id}`, { isDone: true });
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.length, 1);
+  assert.equal(sent.length, 1);
+  // A part payment shows on the client's page.
+  await call('alice', 'POST', `/api/projects/${job.id}/receipts`, { amountCents: 1000000, receivedOn: pacificToday(), method: 'check', reference: '5521', paymentId: lines[1].id });
+  assert.equal((await (await app.request(`http://localhost/api/public/invoice/${token}`)).json()).paidCents, 1000000);
+});
+
+test('after approval: the invoice waits, then a person who handles money sends it', async () => {
+  const { call, app, job, lines, task, sent } = await setup({ mode: 'approval' });
+  await call('pam', 'PATCH', `/api/tasks/${task.id}`, { isDone: true });
+  let list = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body;
+  assert.deepEqual(list.map((i) => [i.number, i.status]), [[1001, 'pending']]);
+  assert.equal(sent.length, 0);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/payments`)).body[1].billedOn, null);
+  // Not Pam, not crew, not another company.
+  assert.equal((await call('pam', 'POST', `/api/payments/${lines[1].id}/invoice`)).status, 403);
+  assert.equal((await call('carl', 'POST', `/api/payments/${lines[1].id}/invoice`)).status, 403);
+  assert.equal((await call('bob', 'POST', `/api/payments/${lines[1].id}/invoice`)).status, 404);
+  const out = await call('alice', 'POST', `/api/payments/${lines[1].id}/invoice`);
+  assert.deepEqual([out.status, out.body.invoice.status, out.body.invoice.number, out.body.emailed], [200, 'sent', 1001, true]);
+  assert.equal(sent.length, 1);
+  // A line with no step is invoiced by hand and takes the next number.
+  const byHand = await call('alice', 'POST', `/api/payments/${lines[0].id}/invoice`);
+  assert.equal(byHand.body.invoice.number, 1002);
+  // Sending again replaces the link: the old one stops, the new one works.
+  const first = sent[1].text.match(/\/invoice#([\w-]+)/)[1];
+  const again = await call('alice', 'POST', `/api/payments/${lines[0].id}/invoice`);
+  assert.equal(again.body.invoice.number, 1002);
+  assert.equal((await app.request(`http://localhost/api/public/invoice/${first}`)).status, 404);
+  assert.equal((await app.request(`http://localhost/api/public/invoice/${again.body.link.split('#')[1]}`)).status, 200);
+  // The owner chooses the numbering, but never back onto a number already used.
+  assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'approval', reminderDays: 3, nextNumber: 1002 })).status, 400);
+  assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'approval', reminderDays: 3, nextNumber: 2.5 })).status, 400);
+  assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'approval', reminderDays: 3, nextNumber: 5000 })).body.nextNumber, 5000);
+  const extra = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Extra', amountCents: 10000 })).body;
+  assert.equal((await call('alice', 'POST', `/api/payments/${extra.id}/invoice`)).body.invoice.number, 5000);
+  // The other company's numbers are its own.
+  const theirJob = (await call('bob', 'POST', '/api/projects', { name: 'Their job' })).body;
+  await call('bob', 'PUT', `/api/projects/${theirJob.id}/money`, { contractAmountCents: 500000, paymentStatusId: null });
+  const theirLine = (await call('bob', 'POST', `/api/projects/${theirJob.id}/payments`, { title: 'All', amountCents: 500000 })).body;
+  assert.equal((await call('bob', 'POST', `/api/payments/${theirLine.id}/invoice`)).body.invoice.number, 1001);
+  assert.equal((await call('bob', 'GET', `/api/projects/${job.id}/invoices`)).status, 404);
+});
+
+test('the app role cannot write invoices, and the module can be switched off', async () => {
+  const { db, call, job, lines, task } = await setup();
+  const { withTenant } = await import('../src/db/tenant.js');
+  const me = (await call('alice', 'GET', '/api/me')).body;
+  const ctx = { companyId: me.current.companyId, userId: me.user.id, role: 'owner' };
+  await assert.rejects(withTenant(db, ctx, (tx) => tx.query(
+    'INSERT INTO invoices (company_id, project_id, payment_id, number, issued_on) VALUES ($1, $2, $3, 1, now())', [ctx.companyId, job.id, lines[0].id])), /permission denied/);
+  assert.equal((await call('alice', 'PUT', '/api/modules/invoicing', { on: false })).status, 200);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).status, 403);
+  await call('pam', 'PATCH', `/api/tasks/${task.id}`, { isDone: true });
+  await call('alice', 'PUT', '/api/modules/invoicing', { on: true });
+  assert.deepEqual((await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body, []);
+});
+
+test('the reminder goes to owner and client once, before the step, and bills nothing', async () => {
+  const { db, call, job, task, sent, mailer } = await setup();
+  await call('alice', 'PATCH', `/api/tasks/${task.id}`, { dueDate: '2027-01-14', dueTime: '08:00' });
+  // Too early, then within three days.
+  assert.equal(await runReminders({ db, mailer, today: '2027-01-10' }), 0);
+  // With email not set up nothing is sent and nothing is marked as reminded.
+  assert.equal(await runReminders({ db, mailer: createMailer(), today: '2027-01-11' }), 0);
+  assert.equal(await runReminders({ db, mailer, today: '2027-01-11' }), 1);
+  assert.deepEqual(sent.map((m) => m.to[0]).sort(), ['alice@example.com', 'pat@client.example']);
+  assert.equal(sent[0].subject, 'Construction start for UPS 6626 is scheduled for Jan 14, 2027');
+  assert.match(sent[0].text, /Start \(90%\) payment of \$90,000\.00/);
+  assert.doesNotMatch(sent[0].text, /https?:/);
+  assert.equal(await runReminders({ db, mailer, today: '2027-01-12' }), 0);
+  assert.deepEqual((await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body, []);
+  // Rescheduled: reminded about again. Done: never.
+  await call('alice', 'PATCH', `/api/tasks/${task.id}`, { dueDate: '2027-01-20', dueTime: '08:00' });
+  assert.equal(await runReminders({ db, mailer, today: '2027-01-18' }), 1);
+  await call('alice', 'PATCH', `/api/tasks/${task.id}`, { dueDate: '2027-02-01', dueTime: '08:00', isDone: true });
+  assert.equal(await runReminders({ db, mailer, today: '2027-01-30' }), 0);
+});

@@ -1,7 +1,7 @@
 // src/services/email.js
 // Sends GroundUp's own emails through Resend (https://resend.com): team
-// invitations, signing links for contracts and change orders, and the "it
-// has been signed" note back to the sender. Called from the routes in
+// invitations, signing links for contracts and change orders, the "it has
+// been signed" note back to the sender, invoices and milestone reminders. Called from the routes in
 // src/app.js after the database work has been saved. Reads/writes no tables.
 //
 // Configuration, set on the Worker (src/worker.js):
@@ -64,13 +64,13 @@ export function createMailer({ apiKey, from, fetchImpl = fetch } = {}) {
   };
 }
 
-/** A plain message: a few paragraphs and one button-like link. */
+/** A plain message: a few paragraphs and, when there is a link, one button-like link. */
 function message(subject, paragraphs, link, linkWords, footer) {
-  const text = [...paragraphs, `${linkWords}: ${link}`, footer].filter(Boolean).join('\n\n');
+  const text = [...paragraphs, link && `${linkWords}: ${link}`, footer].filter(Boolean).join('\n\n');
   const html = [
     '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#181C1F;max-width:520px">',
     ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
-    `<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#F5A623;color:#181C1F;font-weight:600;text-decoration:none;padding:12px 18px;border-radius:8px">${escapeHtml(linkWords)}</a></p>`,
+    !link ? '' : `<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#F5A623;color:#181C1F;font-weight:600;text-decoration:none;padding:12px 18px;border-radius:8px">${escapeHtml(linkWords)}</a></p>`,
     footer ? `<p style="color:#5A6368;font-size:14px">${escapeHtml(footer)}</p>` : '',
     '</div>',
   ].join('');
@@ -117,5 +117,46 @@ export function signedEmail({ to, title, jobName, signedName, link }) {
   return {
     to,
     ...message(`Signed: ${oneLine(title)}`, [`${oneLine(signedName)} signed “${oneLine(title)}” for ${oneLine(jobName)}.`], link, 'Open the job', ''),
+  };
+}
+
+/**
+ * An invoice, sent to the client with its private link (src/services/invoices.js).
+ * wording is the company's Invoice template, already filled in; the link and
+ * the privacy line are always added here.
+ */
+export function invoiceEmail({ to, replyTo, companyName, number, jobName, clientName, title, amountDue, link, wording }) {
+  const hello = oneLine(clientName) ? `Hello ${oneLine(clientName)},` : 'Hello,';
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(
+      wording?.subject || `Invoice ${number} for ${oneLine(jobName)}: ${amountDue}`,
+      wording?.paragraphs?.length ? wording.paragraphs : [hello, `${oneLine(companyName)} sent you invoice ${number} for ${oneLine(jobName)}: ${oneLine(title)}, ${amountDue}.`],
+      link,
+      'View invoice',
+      'This private link is for you. Please do not forward it.',
+    ),
+  };
+}
+
+/**
+ * The heads-up before a milestone's step, to the owner and the client. It
+ * carries no link on purpose: it is a reminder, not a bill.
+ * values: Step, Job name, Date, Payment, Amount (see runReminders).
+ */
+export function reminderEmail({ to, replyTo, companyName, wording, values }) {
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(
+      wording?.subject || `${oneLine(values.Step)} for ${oneLine(values['Job name'])} is scheduled for ${values.Date}`,
+      wording?.paragraphs?.length ? wording.paragraphs : ['Hello,', `${oneLine(values.Step)} for ${oneLine(values['Job name'])} is scheduled for ${values.Date}. The ${oneLine(values.Payment)} payment of ${values.Amount} will be invoiced when it is complete.`, 'This is only a reminder. Nothing is due yet.'],
+      '',
+      '',
+      '',
+    ),
   };
 }

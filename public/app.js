@@ -22,6 +22,8 @@
 //                            (/api/projects/:id/documents, /api/documents/:id)
 //   /sign#secret          -> the client's signing page, no login
 //                            (/api/public/sign/:token)
+//   /invoice#secret       -> the client's invoice page, no login
+//                            (/api/public/invoice/:token)
 //   #/mywork              -> My work, the crew's first screen: today's job and
 //                            what is next, with address and site contact
 //                            (GET /api/schedule)
@@ -728,6 +730,7 @@ const ICONS = {
   archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
   restore: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
   check: 'M5 12.5l4.5 4.5L19 7.5',
+  send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
   list: 'M5 7h14M5 12h14M5 17h14',
   share: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6',
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
@@ -1445,7 +1448,8 @@ const PAID_BY = { check: 'Check', ach: 'ACH', card: 'Card', cash: 'Cash', other:
 // The job whose "Record payment" form is open -> the line it was opened for ('' = oldest open).
 const receiving = new Map();
 
-function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts) {
+// invoices: the job's invoices, or null when the Invoicing module is off.
+function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices) {
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
@@ -1494,9 +1498,36 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     const last = mine[mine.length - 1];
     const waited = p.billedOn && !p.receivedOn ? daysBetween(p.billedOn, today()) : 0;
     const how = last ? ` · ${[PAID_BY[last.method], last.reference].filter(Boolean).join(' ')}` : '';
-    const stage = p.receivedOn ? `Paid ${day(p.receivedOn)}${how}` : p.billedOn ? `Billed ${day(p.billedOn)}` : 'Not billed';
+    const invoice = invoices?.find((i) => i.paymentId === p.id);
+    // With an invoice the line says where the invoice stands; a line still
+    // waiting on its schedule step says which step will raise it.
+    const stage = p.receivedOn
+      ? `Paid ${day(p.receivedOn)}${how}`
+      : invoice
+        ? (invoice.status === 'sent' ? `Sent ${day(invoice.issuedOn)}` : 'Ready to send')
+        : p.billedOn
+          ? `Billed ${day(p.billedOn)}`
+          : invoices && p.invoiceStep ? `Invoice when ${p.invoiceStep}` : 'Not billed';
     const part = !p.receivedOn && p.paidCents > 0 ? ` · ${dollars(p.paidCents)} paid` : '';
-    const state = `${p.isChangeOrder ? 'Change order · ' : ''}${stage}${part}`;
+    const state = `${p.isChangeOrder ? 'Change order · ' : ''}${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${part}`;
+    // The paper plane sends the line's invoice to the client: one that is
+    // waiting for approval, or a new one for a line with no step (a change
+    // order). Sending one again is kept behind the pencil.
+    const canSend = canEdit && invoices && !p.receivedOn && p.amountCents > 0 && (invoice?.status !== 'sent' || isEditing);
+    const sendInvoice = canSend &&
+      iconButton('send', invoice?.status === 'sent' ? `Send invoice ${invoice.number} again` : `Send the invoice for ${p.title}`, {
+        onclick: () => {
+          if (!confirm(`Send the invoice for "${p.title}" to the client?`)) return;
+          act(async () => {
+            const out = await api('POST', `/api/payments/${p.id}/invoice`);
+            if (out.emailed) return toast(`Invoice ${out.invoice.number} sent`);
+            // No email went out (no client email, or email is not set up):
+            // hand the private link to the sender to share.
+            const copied = await navigator.clipboard?.writeText(out.link).then(() => true, () => false);
+            toast(copied ? `Invoice ${out.invoice.number} not emailed. Link copied.` : `Invoice ${out.invoice.number} not emailed`);
+          });
+        },
+      });
     // One tap moves a line on: not billed -> billed -> open the payment form
     // for it. A paid line is only undone with the pencil, so a slip of the
     // thumb cannot wipe a recorded payment.
@@ -1518,7 +1549,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       'li',
       { class: 'line' },
       tick(p.receivedOn ? 'done' : p.billedOn ? 'now' : '', label, onTap),
-      el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
+      el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
       el('span', { class: p.receivedOn ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents)} due`)),
       isEditing &&
         iconButton('trash', `Remove ${p.title}`, {
@@ -1730,7 +1761,7 @@ async function jobScreen(me, id, message) {
   // Money is not even requested for people who may not see it.
   // The same goes for a module that is switched off: its cards are left out.
   const moneyCall = (path, module) => (canSeeMoney && has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks, templates, receipts] = await Promise.all([
+  const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks, templates, receipts, invoices] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
@@ -1744,6 +1775,7 @@ async function jobScreen(me, id, message) {
     // Only people who can send documents need the templates.
     me.current.permissions.includes('financials.edit') && has('documents') ? api('GET', '/api/templates') : [],
     moneyCall('receipts', 'payments'),
+    moneyCall('invoices', 'invoicing'),
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1765,7 +1797,7 @@ async function jobScreen(me, id, message) {
       jobSummary(job, statuses, canEdit, reload),
       schedule(job, canEdit, reload, files),
       crewCard(job, crew, canEdit, reload),
-      money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts),
+      money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
       money && profitCard(money, costs, checks ?? []),
@@ -2080,6 +2112,40 @@ function signaturePad() {
     ctx.clearRect(0, 0, 1000, 300);
   };
   return { canvas, strokes, clear };
+}
+
+// Opened from an invoice link: /invoice#<secret>, kept after the # for the
+// same reason as a signing link. Read-only: what is billed, what has been
+// paid and what is due, as it stands now (/api/public/invoice/:token).
+async function invoiceScreen() {
+  const token = location.hash.slice(1);
+  const page = (...nodes) => show(el('header', { class: 'header' }, brand()), el('main', { class: 'main narrow' }, ...nodes));
+  let inv;
+  try {
+    inv = await api('GET', `/api/public/invoice/${encodeURIComponent(token)}`);
+  } catch {
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have been replaced. Ask the company that sent it for a new link.')));
+  }
+  document.title = `Invoice ${inv.number} · ${inv.companyName}`;
+  const due = inv.amountCents - inv.paidCents;
+  const [y, m, d] = inv.issuedOn.split('-').map(Number);
+  const issued = new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const where = [inv.address, [inv.city, [inv.state, inv.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
+  const row = (words, cents, strong) => el('div', { class: strong ? 'inv-row total' : 'inv-row' }, el('span', {}, words), el('span', {}, dollars(cents)));
+  page(
+    el(
+      'section',
+      { class: 'card invoice' },
+      el('div', { class: 'row' }, el('h2', {}, `Invoice ${inv.number}`), el('span', { class: 'spacer' }), el('span', { class: due > 0 ? 'chip tint' : 'chip' }, due > 0 ? 'Due' : 'Paid')),
+      el('span', { class: 'meta' }, [inv.companyName, inv.companyPhone, issued].filter(Boolean).join(' · ')),
+      el('b', {}, 'Bill to'),
+      el('span', { class: 'meta' }, [inv.clientName, inv.jobName].filter(Boolean).join(' · ')),
+      where && el('span', { class: 'meta' }, where),
+      row(inv.title, inv.amountCents),
+      row('Paid to date', inv.paidCents),
+      row('Amount due', due, true),
+    ),
+  );
 }
 
 async function signScreen() {
@@ -2413,7 +2479,11 @@ async function checksScreen(me, message) {
 // which also holds the same two field lists). Reads/writes /api/templates.
 
 const DOCUMENT_FIELDS = ['Client', 'Client PM', 'Job name', 'Job number', 'Job address', 'Company', 'Today', 'Contract total', 'Amount', 'New contract total', 'Description'];
-const MESSAGE_FIELDS = ['Client', 'Company', 'Document'];
+const MESSAGE_FIELDS = {
+  signature_request: ['Client', 'Company', 'Document'],
+  invoice: ['Client', 'Company', 'Job name', 'Invoice number', 'Payment', 'Amount'],
+  milestone_reminder: ['Client', 'Company', 'Job name', 'Step', 'Date', 'Payment', 'Amount'],
+};
 const DOC_KIND_WORDS = { contract: 'Contract', change_order: 'Change order', other: 'Other document' };
 // One field in braces. Global, so always use it with replace/match, never test().
 const FIELD = /\{\{\s*([^{}]+?)\s*\}\}/g;
@@ -2470,7 +2540,7 @@ async function templatesScreen(me, which, message) {
       if (preview.firstChild) return preview.replaceChildren();
       let filled;
       if (isMessage) {
-        filled = fillFields(text.value, { Client: 'Pat Client', Company: me.current.companyName, Document: 'Change order 1' });
+        filled = fillFields(text.value, { Client: 'Pat Client', Company: me.current.companyName, Document: 'Change order 1', 'Job name': 'UPS 6626', 'Invoice number': '1002', Payment: 'Start (40%)', Amount: '$44,000.00', Step: 'Construction start', Date: 'Jan 14, 2027' });
       } else {
         // A real job makes the preview honest: one with a client if there is one.
         const jobs = await api('GET', '/api/projects');
@@ -2501,7 +2571,7 @@ async function templatesScreen(me, which, message) {
       el(
         'div',
         { class: 'filters', role: 'group', 'aria-label': 'Insert a field' },
-        (isMessage ? MESSAGE_FIELDS : DOCUMENT_FIELDS).map((field) => el('button', { type: 'button', class: 'filter', onclick: () => insert(field) }, field)),
+        (isMessage ? MESSAGE_FIELDS[t.slot] ?? [] : DOCUMENT_FIELDS).map((field) => el('button', { type: 'button', class: 'filter', onclick: () => insert(field) }, field)),
       ),
       el('label', {}, 'Text', text),
       el(
@@ -2532,7 +2602,7 @@ async function templatesScreen(me, which, message) {
       el(
         'a',
         { class: 'line', href: `#/settings/templates/${t.id}`, 'aria-label': `Edit template ${t.name}` },
-        el('div', { class: 'what' }, el('b', {}, t.name), el('span', {}, t.kind === 'message' ? 'To client' : DOC_KIND_WORDS[t.docKind])),
+        el('div', { class: 'what' }, el('b', {}, t.name), el('span', {}, t.kind === 'message' ? (t.slot === 'milestone_reminder' ? 'To owner and client' : 'To client') : DOC_KIND_WORDS[t.docKind])),
         t.isStarter && el('span', { class: 'chip' }, 'Starter'),
         icon('pencil'),
       ),
@@ -2855,7 +2925,9 @@ function labelListCard(labels, [kind, heading, word, help], reload) {
  * company writes its own names and percentages; nothing is built in. Used by
  * "Add payments from your milestones" on a job.
  */
-function milestonesCard(milestones, reload) {
+// steps: the company's schedule steps, offered as "Invoice when" for each
+// milestone; null when the Invoicing module is off.
+function milestonesCard(milestones, reload, steps) {
   const problem = el('div', {});
   const fail = (text) => problem.replaceChildren(notice(text, 'error'));
   const total = Math.round(milestones.reduce((sum, m) => sum + m.percent * 100, 0)) / 100;
@@ -2889,6 +2961,18 @@ function milestonesCard(milestones, reload) {
             },
         }),
       ),
+      steps &&
+        el(
+          'label',
+          { class: 'milestone-when' },
+          el('span', { class: 'meta' }, 'Invoice when'),
+          el(
+            'select',
+            { 'aria-label': `Invoice ${m.label} when`, onchange: (e) => save(m, { stepId: e.target.value || null }) },
+            el('option', { value: '' }, 'Sent by hand'),
+            steps.map((s) => el('option', { value: s.id, selected: s.id === m.stepId }, s.label)),
+          ),
+        ),
     );
   const addForm = el(
     'form',
@@ -2919,10 +3003,63 @@ function milestonesCard(milestones, reload) {
   );
 }
 
+// Settings > Invoicing: how invoices raised from milestones go out, and the
+// heads-up before a milestone's step. Reads/writes /api/settings/invoicing.
+// Only an owner can change it; office staff see the choice.
+const REMINDER_CHOICES = [[0, 'Off'], [1, '1 day'], [2, '2 days'], [3, '3 days'], [5, '5 days'], [7, '7 days']];
+
+function invoicingCard(settings, isOwner, reload) {
+  const problem = el('div', {});
+  const save = async (change) => {
+    try {
+      // The number is only sent when it is the thing being changed, so saving
+      // another setting can never move the counter back over a new invoice.
+      await api('PUT', '/api/settings/invoicing', { mode: settings.mode, reminderDays: settings.reminderDays, ...change });
+      toast('Saved');
+    } catch (err) {
+      return problem.replaceChildren(notice(err.message, 'error'));
+    }
+    await reload();
+  };
+  const choice = (mode, words) =>
+    el(
+      'button',
+      { type: 'button', class: `opt pick ${settings.mode === mode ? 'on' : ''}`.trim(), role: 'radio', 'aria-checked': String(settings.mode === mode), disabled: !isOwner, onclick: () => settings.mode !== mode && save({ mode }) },
+      el('span', { class: 'radio' }),
+      el('div', {}, el('b', {}, words)),
+    );
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Invoicing' },
+    el('h2', {}, 'Invoicing'),
+    problem,
+    el('div', { class: 'opts', role: 'radiogroup', 'aria-label': 'Send invoices' }, el('span', { class: 'meta' }, 'Send invoices'), choice('auto', 'Automatically'), choice('approval', 'After my approval')),
+    el(
+      'label',
+      { class: 'setting-row' },
+      el('div', {}, el('b', {}, 'Remind owner and client'), el('span', { class: 'meta' }, 'Before the milestone’s scheduled date')),
+      el(
+        'select',
+        { 'aria-label': 'Remind owner and client', disabled: !isOwner, onchange: (e) => save({ reminderDays: Number(e.target.value) }) },
+        REMINDER_CHOICES.map(([value, words]) => el('option', { value: String(value), selected: value === settings.reminderDays }, words)),
+      ),
+    ),
+    el(
+      'label',
+      { class: 'setting-row' },
+      el('div', {}, el('b', {}, 'Next invoice number')),
+      el('input', {
+        class: 'short', inputmode: 'numeric', autocomplete: 'off', 'aria-label': 'Next invoice number', value: String(settings.nextNumber), disabled: !isOwner,
+        onchange: (e) => (/^\d{1,9}$/.test(e.target.value.trim()) ? save({ nextNumber: Number(e.target.value.trim()) }) : problem.replaceChildren(notice('Enter a whole number.', 'error'))),
+      }),
+    ),
+  );
+}
+
 async function settingsScreen(me, message, jumpTo) {
   if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
   const isOwner = me.current.role === 'owner';
-  const [labels, company, milestones, modules] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company'), has('payments') ? api('GET', '/api/settings/milestones') : null, api('GET', '/api/modules')]);
+  const [labels, company, milestones, modules, invoicing] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company'), has('payments') ? api('GET', '/api/settings/milestones') : null, api('GET', '/api/modules'), has('invoicing') ? api('GET', '/api/settings/invoicing') : null]);
   // Redrawing after a change keeps the reader where they were on this long page.
   const reload = async () => {
     const y = window.scrollY;
@@ -2960,7 +3097,8 @@ async function settingsScreen(me, message, jumpTo) {
       message,
       el('p', { class: 'meta' }, 'These lists are your company’s own. Changes save as you make them.'),
       LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
-      milestones && milestonesCard(milestones, reload),
+      invoicing && invoicingCard(invoicing, isOwner, reload),
+      milestones && milestonesCard(milestones, reload, invoicing && labels.filter((l) => l.kind === 'step')),
       modulesCard(modules, isOwner),
       has('documents') && el('section', { class: 'card', 'aria-label': 'Templates' }, el('a', { class: 'line', href: '#/settings/templates' }, el('div', { class: 'what' }, el('b', {}, 'Templates'), el('span', {}, 'Documents and messages')), icon('right'))),
       // Where the check register is kept. The Google Sheet choice is shown so
@@ -3097,6 +3235,7 @@ function captureInvite() {
 async function start() {
   // A client opening a signing link has no account: skip sign-in entirely.
   if (location.pathname === '/sign') return signScreen();
+  if (location.pathname === '/invoice') return invoiceScreen();
   captureInvite();
   let me;
   try {

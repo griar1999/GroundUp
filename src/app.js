@@ -39,6 +39,7 @@ import * as attachments from './services/attachments.js';
 import * as checks from './services/checks.js';
 import * as plans from './services/plans.js';
 import * as templates from './services/templates.js';
+import * as invoices from './services/invoices.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -117,6 +118,9 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
     return noStore(c, view);
   });
 
+  // The client's invoice page: the same kind of private link, read-only.
+  app.get('/api/public/invoice/:token', async (c) => noStore(c, await invoices.publicView(db, c.req.param('token'))));
+
   app.use('/api/*', async (c, next) => {
     // Cross-site request forgery guard. Browsers send Origin on cross-site
     // POST/PATCH/DELETE; if it names a different host, refuse.
@@ -164,6 +168,8 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
       permissions: effectivePermissions(membership.role, membership.grants),
       // 'assigned' limits a crew member to the jobs they are on (0012).
       jobScope: membership.jobScope,
+      // What the company has switched on (not part of the database context).
+      modules: membership.modules,
     };
   }
 
@@ -346,10 +352,30 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
     return projects.addTask(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, dueDate: body.dueDate, dueTime: body.dueTime });
   }));
 
-  app.patch('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
+  // Checking a step off can raise an invoice (Invoicing module). The person
+  // doing it is often a project manager who may not see money, so the tick
+  // is saved with their own access first, and the invoice is then raised by
+  // the server for their company. A failure there never undoes the tick.
+  app.patch('/api/tasks/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const body = await jsonBody(c);
-    return projects.updateTask(tx, idParam(c, 'task_not_found'), { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime });
-  }));
+    const id = idParam(c, 'task_not_found');
+    const { task, step } = await withTenant(db, ctx, async (tx) => {
+      const before = body.isDone === true && ctx.modules.includes('invoicing') ? await invoices.stepOfTask(tx, id) : null;
+      const task = await projects.updateTask(tx, id, { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime });
+      return { task, step: before && !before.wasDone ? before : null };
+    });
+    if (step) {
+      try {
+        const raised = await withSystem(db, (sys) => invoices.raiseForStep(sys, ctx, { projectId: step.projectId, stepTitle: task.title }));
+        if (raised.mode === 'auto') for (const invoice of raised.invoices) await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id);
+      } catch (err) {
+        console.error(`Invoice not raised: ${err?.name ?? 'error'}`);
+      }
+    }
+    return c.json(task);
+  });
 
   app.delete('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
     await projects.deleteTask(tx, idParam(c, 'task_not_found'));
@@ -583,12 +609,39 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
 
   app.patch('/api/settings/milestones/:id', tenant('settings.manage', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return money.updateMilestone(tx, ctx, idParam(c, 'milestone_not_found'), { label: body.label, percent: body.percent });
+    return money.updateMilestone(tx, ctx, idParam(c, 'milestone_not_found'), { label: body.label, percent: body.percent, stepId: body.stepId });
   }));
 
   app.delete('/api/settings/milestones/:id', tenant('settings.manage', async (c, tx, ctx) => {
     await money.deleteMilestone(tx, ctx, idParam(c, 'milestone_not_found'));
   }));
+
+  // --- Invoicing (its own module; needs Payments and milestones) ----------------
+  // Invoices are written by the server, not by the signed-in person's own
+  // database access (see src/services/invoices.js), so each route first
+  // checks the request the usual way and only then does the system work.
+
+  const invoiceTools = (c) => ({ withSys: (fn) => withSystem(db, fn), mailer, origin: originOf(c) });
+
+  app.get('/api/settings/invoicing', tenant('settings.manage', (c, tx) => invoices.getSettings(tx)));
+
+  app.put('/api/settings/invoicing', tenant('settings.manage', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return invoices.updateSettings(tx, ctx, { mode: body.mode, reminderDays: body.reminderDays, nextNumber: body.nextNumber });
+  }));
+
+  app.get('/api/projects/:id/invoices', tenant('financials.view', (c, tx) => invoices.listInvoices(tx, idParam(c, 'project_not_found'))));
+
+  // Sends the invoice for one payment line, raising it first if it has none
+  // (change orders and lines not tied to a step are invoiced this way).
+  app.post('/api/payments/:id/invoice', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    // Row-level security decides whether this person can reach the line at all.
+    const paymentId = await withTenant(db, ctx, (tx) => invoices.paymentInReach(tx, idParam(c, 'payment_not_found')));
+    const invoice = await withSystem(db, (sys) => invoices.raiseForPayment(sys, ctx, paymentId));
+    return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id));
+  });
 
   // --- Templates (Settings > Templates; part of the documents module) -----------
   // Read by people who set up the company or who send documents; changed only

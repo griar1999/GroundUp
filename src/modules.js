@@ -33,6 +33,8 @@ export function enabledModules(planModules, modulesOff) {
 
 // Which module owns an API path. Paths not listed belong to the core.
 const ROUTES = [
+  // Before payments: an invoice route under /api/payments/ belongs to invoicing.
+  [/^\/api\/(settings\/invoicing$|payments\/[^/]+\/invoice$|projects\/[^/]+\/invoices$)/, 'invoicing'],
   [/^\/api\/(checks(\/|$)|projects\/[^/]+\/checks$)/, 'checks'],
   [/^\/api\/((documents|templates)(\/|$)|projects\/[^/]+\/documents$)/, 'documents'],
   [/^\/api\/(project-money$|payments\/|costs\/|receipts\/|settings\/milestones(\/|$)|projects\/[^/]+\/(money|payments|payments\/from-milestones|costs|receipts)$)/, 'payments'],

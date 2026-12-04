@@ -1,0 +1,273 @@
+// src/services/invoices.js
+// Invoices raised from a job's payment lines (the Invoicing module): the
+// company's sending mode and reminder setting, raising an invoice when a
+// schedule step is checked off, sending it to the client, the client's
+// private invoice page, and the daily heads-up before a milestone's step.
+// Serves the invoicing routes in src/app.js and the daily run in
+// src/worker.js. Reads/writes: invoices, companies (invoice_mode,
+// reminder_days, next_invoice_number), project_payments (billed_on,
+// reminded_for), templates, audit_log.
+// Schema and access rules: db/migrations/0022_invoicing.sql.
+//
+// Two kinds of function live here, and the difference matters:
+//   * (tx) from withTenant: reads and settings, limited by row-level security
+//     to the signed-in person's company and permissions.
+//   * (sys) from withSystem: raising, sending, the public page and the
+//     reminder run. These bypass row-level security because the person who
+//     checks off a step often may not see money, and the client and the
+//     daily run have no login at all. Every one of them is given the company
+//     id from the server's own context (or finds one invoice by its secret)
+//     and repeats it in each WHERE clause.
+//
+// Money is whole US cents. Days are calendar days in Pacific time, where the
+// companies work: an invoice raised at 5pm in California is dated that day,
+// not the next one as UTC would have it.
+
+import { randomToken, sha256Hex } from '../auth/sessions.js';
+import { HttpError } from '../errors.js';
+import { enabledModules } from '../modules.js';
+import { recordAudit } from './audit.js';
+import { fillMessage } from './templates.js';
+import { invoiceEmail, reminderEmail } from './email.js';
+
+export const REMINDER_DAY_CHOICES = [0, 1, 2, 3, 5, 7];
+
+/** Today's date in Pacific time, as YYYY-MM-DD. */
+export function pacificToday(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+const dollars = (cents) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// A stored date has no time zone; format it as the day it names.
+const longDay = (ymd) => new Date(`${ymd}T00:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+
+const INVOICE_COLUMNS = `id, payment_id AS "paymentId", number, status, to_char(issued_on, 'YYYY-MM-DD') AS "issuedOn", sent_to AS "sentTo"`;
+
+// --- Settings (inside the company's transaction) -----------------------------------
+
+const SETTINGS = 'invoice_mode AS mode, reminder_days AS "reminderDays", next_invoice_number AS "nextNumber"';
+
+export async function getSettings(tx) {
+  return (await tx.query(`SELECT ${SETTINGS} FROM companies`)).rows[0];
+}
+
+/** Owner only, like the other company details; row-level security agrees. */
+export async function updateSettings(tx, ctx, { mode, reminderDays, nextNumber }) {
+  if (ctx.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only an owner can change how invoices are sent.');
+  if (!['auto', 'approval'].includes(mode)) throw new HttpError(400, 'invalid_invoicing', 'Choose how invoices are sent.');
+  if (!REMINDER_DAY_CHOICES.includes(reminderDays)) throw new HttpError(400, 'invalid_invoicing', 'Choose when to send the reminder.');
+  // The company chooses where its numbering stands (to carry on from an old
+  // system, say). It can only move past numbers already used, so no two
+  // invoices can ever share a number. Left out, the counter is not touched.
+  if (nextNumber !== undefined) {
+    if (!Number.isInteger(nextNumber) || nextNumber < 1 || nextNumber > 999999999) throw new HttpError(400, 'invalid_invoicing', 'Enter a whole invoice number from 1 to 999,999,999.');
+    const used = (await tx.query('SELECT max(number) AS top FROM invoices')).rows[0].top;
+    if (used !== null && nextNumber <= used) throw new HttpError(400, 'number_used', `Invoice ${used} already exists. Choose a number above it.`);
+  }
+  const { rows } = await tx.query(
+    `UPDATE companies SET invoice_mode = $1, reminder_days = $2, next_invoice_number = COALESCE($4, next_invoice_number) WHERE id = $3 RETURNING ${SETTINGS}`,
+    [mode, reminderDays, ctx.companyId, nextNumber ?? null],
+  );
+  if (rows.length === 0) throw new HttpError(403, 'forbidden', 'Only an owner can change how invoices are sent.');
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invoicing.updated', target: `${mode}, ${reminderDays} days` });
+  return rows[0];
+}
+
+/** A job's invoices, for the Payments card. Needs financials.view (row-level security). */
+export async function listInvoices(tx, projectId) {
+  if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0) throw new HttpError(404, 'project_not_found');
+  return (await tx.query(`SELECT ${INVOICE_COLUMNS} FROM invoices WHERE project_id = $1 ORDER BY number`, [projectId])).rows;
+}
+
+/** The step a task stands for, read before it is changed (see the task route). */
+export async function stepOfTask(tx, taskId) {
+  return (await tx.query('SELECT project_id AS "projectId", title, is_done AS "wasDone" FROM project_tasks WHERE id = $1', [taskId])).rows[0] ?? null;
+}
+
+/** Confirms the signed-in person can see this payment line; answers its id. */
+export async function paymentInReach(tx, paymentId) {
+  const row = (await tx.query('SELECT id FROM project_payments WHERE id = $1', [paymentId])).rows[0];
+  if (!row) throw new HttpError(404, 'payment_not_found');
+  return row.id;
+}
+
+// --- Raising and sending (system; always scoped by companyId) -----------------------
+
+/**
+ * Gives a payment line its invoice, taking the company's next number.
+ * The UPDATE on companies locks the counter row, so two steps checked off at
+ * the same moment still get different numbers, in order.
+ */
+async function raise(sys, { companyId, userId }, line) {
+  const { rows: [{ number }] } = await sys.query(
+    'UPDATE companies SET next_invoice_number = next_invoice_number + 1 WHERE id = $1 RETURNING next_invoice_number - 1 AS number',
+    [companyId],
+  );
+  const { rows } = await sys.query(
+    `INSERT INTO invoices (company_id, project_id, payment_id, number, issued_on) VALUES ($1, $2, $3, $4, $5) RETURNING ${INVOICE_COLUMNS}`,
+    [companyId, line.projectId, line.id, number, pacificToday()],
+  );
+  await recordAudit(sys, { companyId, actorUserId: userId, action: 'invoice.raised', target: `${number} ${line.title}`.slice(0, 200) });
+  return rows[0];
+}
+
+/**
+ * A schedule step was checked off: raises the invoice for each of the job's
+ * payment lines tied to that step. Lines already billed, paid or invoiced are
+ * left alone, so ticking a step twice never bills twice.
+ * @returns {Promise<{ mode: 'auto'|'approval', invoices: object[] }>}
+ */
+export async function raiseForStep(sys, ctx, { projectId, stepTitle }) {
+  const mode = (await sys.query('SELECT invoice_mode AS mode FROM companies WHERE id = $1', [ctx.companyId])).rows[0]?.mode ?? 'approval';
+  const { rows: lines } = await sys.query(
+    `SELECT p.id, p.project_id AS "projectId", p.title FROM project_payments p
+      WHERE p.company_id = $1 AND p.project_id = $2 AND p.invoice_step <> '' AND lower(p.invoice_step) = lower($3)
+        AND p.billed_on IS NULL AND p.amount_cents > 0
+        AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.payment_id = p.id)
+      ORDER BY p.sort_order, p.created_at`,
+    [ctx.companyId, projectId, stepTitle],
+  );
+  const invoices = [];
+  for (const line of lines) invoices.push(await raise(sys, ctx, line));
+  return { mode, invoices };
+}
+
+/** The invoice of one payment line, raised now if it has none (sending by hand). */
+export async function raiseForPayment(sys, ctx, paymentId) {
+  const line = (await sys.query(
+    `SELECT id, project_id AS "projectId", title, amount_cents::float8 AS "amountCents", paid_cents::float8 AS "paidCents"
+       FROM project_payments WHERE company_id = $1 AND id = $2`,
+    [ctx.companyId, paymentId],
+  )).rows[0];
+  if (!line) throw new HttpError(404, 'payment_not_found');
+  const existing = (await sys.query(`SELECT ${INVOICE_COLUMNS} FROM invoices WHERE company_id = $1 AND payment_id = $2`, [ctx.companyId, paymentId])).rows[0];
+  if (existing) return existing;
+  if (line.paidCents >= line.amountCents) throw new HttpError(400, 'nothing_due', 'This payment is already paid.');
+  return raise(sys, ctx, line);
+}
+
+/**
+ * Marks an invoice sent and makes its private link. The line becomes "billed"
+ * the day its invoice first goes out. Sending again replaces the link, so the
+ * newest email is always the one that works.
+ * @param emailing whether an email will really be attempted (mailer set up)
+ * @returns what the email and the screen need; `token` is the link's secret
+ */
+export async function send(sys, ctx, invoiceId, { emailing }) {
+  const found = (await sys.query(
+    `SELECT i.id, i.number, i.status, i.payment_id AS "paymentId", p.title, p.amount_cents::float8 AS "amountCents", p.paid_cents::float8 AS "paidCents",
+            pr.name AS "jobName", pr.client_name AS "clientName", COALESCE(NULLIF(pr.client_email, ''), pr.client_pm_email, '') AS "clientEmail",
+            c.name AS "companyName",
+            -- Replies go to an owner: the person who ticked the step may not handle money.
+            (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
+              WHERE m.company_id = c.id AND m.role = 'owner' AND m.status = 'active' ORDER BY m.created_at LIMIT 1) AS "ownerEmail"
+       FROM invoices i JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id JOIN companies c ON c.id = i.company_id
+      WHERE i.company_id = $1 AND i.id = $2`,
+    [ctx.companyId, invoiceId],
+  )).rows[0];
+  if (!found) throw new HttpError(404, 'invoice_not_found');
+  const token = randomToken();
+  const today = pacificToday();
+  const to = emailing ? found.clientEmail : '';
+  const { rows } = await sys.query(
+    `UPDATE invoices SET status = 'sent', issued_on = CASE WHEN status = 'pending' THEN $3::date ELSE issued_on END,
+            sent_at = now(), sent_to = $4, token_hash = $5
+      WHERE company_id = $1 AND id = $2 RETURNING ${INVOICE_COLUMNS}`,
+    [ctx.companyId, invoiceId, today, to, await sha256Hex(token)],
+  );
+  await sys.query('UPDATE project_payments SET billed_on = COALESCE(billed_on, $3::date) WHERE company_id = $1 AND id = $2', [ctx.companyId, found.paymentId, today]);
+  const wording = (await sys.query("SELECT subject, body FROM templates WHERE company_id = $1 AND slot = 'invoice'", [ctx.companyId])).rows[0];
+  await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invoice.sent', target: `${found.number} ${found.title}`.slice(0, 200) });
+  return {
+    invoice: rows[0],
+    token,
+    to,
+    replyTo: found.ownerEmail ?? '',
+    companyName: found.companyName,
+    number: found.number,
+    amountDue: dollars(found.amountCents - found.paidCents),
+    wording: wording && fillMessage(wording, {
+      Client: found.clientName, Company: found.companyName, 'Job name': found.jobName,
+      'Invoice number': String(found.number), Payment: found.title, Amount: dollars(found.amountCents - found.paidCents),
+    }),
+    jobName: found.jobName,
+    clientName: found.clientName,
+    title: found.title,
+  };
+}
+
+/** Sends one invoice and emails it. @returns {{ invoice, emailed: boolean, link: string }} */
+export async function sendAndEmail({ withSys, mailer, origin }, ctx, invoiceId) {
+  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing: mailer.configured }));
+  const link = `${origin}/invoice#${sent.token}`;
+  const emailed = sent.to ? await mailer.send(invoiceEmail({ ...sent, link })) : false;
+  return { invoice: sent.invoice, emailed, link };
+}
+
+// --- The client's page (no login; the secret in the link is the only key) -----------
+
+export async function publicView(db, token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(token)) throw new HttpError(404, 'invoice_not_found');
+  const hash = await sha256Hex(token);
+  const row = (await db.transaction((sys) => sys.query(
+    `SELECT i.number, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", p.title, p.amount_cents::float8 AS "amountCents", p.paid_cents::float8 AS "paidCents",
+            pr.name AS "jobName", pr.client_name AS "clientName", pr.address, pr.city, pr.state, pr.zip,
+            c.name AS "companyName", c.phone AS "companyPhone"
+       FROM invoices i JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id JOIN companies c ON c.id = i.company_id
+      WHERE i.token_hash = $1 AND i.status = 'sent'`,
+    [hash],
+  ))).rows[0];
+  if (!row) throw new HttpError(404, 'invoice_not_found');
+  return row;
+}
+
+// --- The daily reminder (system; run by the Worker's schedule) ---------------------
+
+/**
+ * Emails the owner and the client a heads-up for each milestone whose step is
+ * scheduled within the company's reminder days and is not done or invoiced
+ * yet. A reminder only: nothing is billed here.
+ *
+ * A line is marked (reminded_for) only when an email really went out, so
+ * nothing is lost while email is not set up, and marked with the step's date
+ * so a rescheduled step is reminded about again.
+ * @returns {Promise<number>} how many milestones were reminded about
+ */
+export async function runReminders({ db, mailer, today = pacificToday() }) {
+  if (!mailer.configured) return 0;
+  const { rows } = await db.transaction((sys) => sys.query(
+    `SELECT DISTINCT ON (p.id) p.id, p.company_id AS "companyId", p.title, p.amount_cents::float8 AS "amountCents",
+            t.title AS step, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate",
+            pr.name AS "jobName", pr.client_name AS "clientName", COALESCE(NULLIF(pr.client_email, ''), pr.client_pm_email, '') AS "clientEmail",
+            c.name AS "companyName", pl.modules AS "planModules", c.modules_off AS "modulesOff",
+            ARRAY(SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
+                   WHERE m.company_id = c.id AND m.role = 'owner' AND m.status = 'active') AS owners,
+            (SELECT row_to_json(w) FROM (SELECT subject, body FROM templates WHERE company_id = c.id AND slot = 'milestone_reminder') w) AS wording
+       FROM project_payments p
+       JOIN projects pr ON pr.id = p.project_id AND pr.archived_at IS NULL
+       JOIN companies c ON c.id = p.company_id
+       JOIN plans pl ON pl.id = c.plan_id
+       JOIN project_tasks t ON t.project_id = p.project_id AND lower(t.title) = lower(p.invoice_step) AND NOT t.is_done AND t.due_date IS NOT NULL
+      WHERE p.invoice_step <> '' AND p.billed_on IS NULL AND p.amount_cents > 0 AND c.reminder_days > 0
+        AND t.due_date BETWEEN $1::date AND $1::date + c.reminder_days
+        AND p.reminded_for IS DISTINCT FROM t.due_date
+        AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.payment_id = p.id)
+      ORDER BY p.id, t.due_date`,
+    [today],
+  ));
+  let reminded = 0;
+  for (const r of rows) {
+    // A company whose plan lacks invoicing, or whose owner switched it off, gets nothing.
+    if (!enabledModules(r.planModules, r.modulesOff).includes('invoicing')) continue;
+    const values = { Client: r.clientName, Company: r.companyName, 'Job name': r.jobName, Step: r.step, Date: longDay(r.dueDate), Payment: r.title, Amount: dollars(r.amountCents) };
+    const wording = r.wording ? fillMessage(r.wording, values) : null;
+    let sent = false;
+    for (const to of new Set([...r.owners, r.clientEmail].filter(Boolean))) {
+      sent = (await mailer.send(reminderEmail({ to, replyTo: r.owners[0], companyName: r.companyName, wording, values }))) || sent;
+    }
+    if (!sent) continue;
+    await db.transaction((sys) => sys.query('UPDATE project_payments SET reminded_for = $3::date WHERE company_id = $1 AND id = $2', [r.companyId, r.id, r.dueDate]));
+    reminded += 1;
+  }
+  return reminded;
+}

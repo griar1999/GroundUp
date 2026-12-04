@@ -530,11 +530,25 @@ function go(hash, message = null) {
   else location.hash = hash;
 }
 
+/** A short confirmation ("Saved.") that floats over the screen for four
+    seconds and takes no room on the page. Problems are never shown this way:
+    they stay on the page until the person has dealt with them. */
+function toast(text) {
+  document.querySelector('.toast')?.remove();
+  const node = el('p', { class: 'toast', role: 'status' }, text);
+  document.body.append(node);
+  setTimeout(() => node.remove(), 4000);
+}
+
 async function route() {
   const me = session;
   if (!me?.current) return;
-  const message = flash;
+  let message = flash;
   flash = null;
+  if (message && !message.classList.contains('error')) {
+    toast(message.textContent);
+    message = null;
+  }
   const [, section, id, action, sub] = location.hash.split('/');
   try {
     if (section === 'admin' && me.admin) return await adminScreen(me, id);
@@ -928,7 +942,7 @@ function jobForm(job, labels, onSave, extra) {
         e.preventDefault();
         const data = Object.fromEntries(new FormData(form));
         // An empty date box or "none" choice means "not set", which the API takes as null.
-        for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate', 'walkthroughDate']) data[key] = data[key] || null;
+        for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate']) data[key] = data[key] || null;
         submitting(form, () => onSave(data));
       },
     },
@@ -944,7 +958,6 @@ function jobForm(job, labels, onSave, extra) {
     el('label', {}, 'City', input('city', { maxlength: 80 })),
     el('div', { class: 'grid-2' }, el('label', {}, 'State', input('state', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('zip', { maxlength: 12, inputmode: 'numeric' }))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
-    el('label', {}, 'Walk-through date', input('walkthroughDate', { type: 'date' })),
     el('label', {}, 'Notes', notes),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), extra),
   );
@@ -1000,8 +1013,26 @@ async function editJobScreen(me, id) {
 /** A phone number as a link the phone can dial: digits and a leading + only. */
 const telHref = (phone) => `tel:${phone.replace(/(?!^\+)[^0-9]/g, '')}`;
 
-function jobSummary(job, labels, canEdit) {
+function jobSummary(job, labels, canEdit, reload) {
   const fact = (label, value) => value && el('div', {}, el('span', {}, label), value);
+  // Where the job stands is changed right here, without opening the edit form.
+  const status = (label, kind, field) => {
+    const options = ofKind(labels, kind);
+    if (options.length === 0) return null;
+    const pick = el(
+      'select',
+      {
+        'aria-label': label,
+        onchange: async () => {
+          await api('PATCH', `/api/projects/${job.id}`, { [field]: pick.value || null });
+          await reload();
+        },
+      },
+      el('option', { value: '' }, 'Not set'),
+      options.map((o) => el('option', { value: o.id, selected: o.id === job[field] }, o.label)),
+    );
+    return el('label', {}, label, pick);
+  };
   return el(
     'section',
     { class: 'card', 'aria-label': 'Job details' },
@@ -1011,6 +1042,7 @@ function jobSummary(job, labels, canEdit) {
       el('div', { class: 'row' }, el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`), tintChip(labelById(labels, job.phaseId)), tintChip(labelById(labels, job.signatureStatusId))),
       canEdit && iconButton('pencil', 'Edit job details', { href: `#/jobs/${job.id}/edit` }),
     ),
+    canEdit && el('div', { class: 'grid-2 status' }, status('Phase', 'phase', 'phaseId'), status('Group', 'group', 'groupId')),
     el(
       'div',
       { class: 'facts' },
@@ -1023,9 +1055,8 @@ function jobSummary(job, labels, canEdit) {
       fact('City', [job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')),
       fact('Type', labelById(labels, job.typeId)?.label),
       fact('Address', job.address),
-      fact('Group', labelById(labels, job.groupId)?.label),
+      !canEdit && fact('Group', labelById(labels, job.groupId)?.label),
       fact('Dates', dateRange(job)),
-      fact('Walk-through', job.walkthroughDate && day(job.walkthroughDate)),
     ),
     job.notes && el('p', { class: 'notes' }, job.notes),
   );
@@ -1453,7 +1484,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones) 
   const row = (p) => {
     const filed = clipFor(clips, 'payment', p.id, p.title, canEdit);
     const waited = p.billedOn && !p.receivedOn ? daysBetween(p.billedOn, today()) : 0;
-    const state = p.receivedOn ? `Received ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : 'Not billed';
+    const stage = p.receivedOn ? `Received ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : 'Not billed';
+    const state = p.isChangeOrder ? `Change order · ${stage}` : stage;
     const next = p.receivedOn ? { billedOn: null } : p.billedOn ? { receivedOn: today() } : { billedOn: today() };
     const nextWord = p.receivedOn ? 'not billed' : p.billedOn ? 'received' : 'billed';
     return el(
@@ -1475,7 +1507,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones) 
   return el(
     'section',
     { class: 'card', 'aria-label': 'Payments' },
-    cardHead('Payments', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))], 'Add a payment'),
+    cardHead('Payments', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))], 'Add a change order or payment'),
     contractForm,
     contract !== null &&
       el('span', { class: 'pay' }, el('span', {}, `Received ${contract ? Math.round((received / contract) * 100) : 0}%`), bar(received, contract), el('span', {}, `${dollars(received)} of ${dollars(contract)}`)),
@@ -1490,14 +1522,36 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones) 
     canEdit && adding.has(key) &&
       addForm(
         key,
-        el(
-          'div',
-          { class: 'grid-2' },
-          el('label', {}, 'Payment', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Change order 1' })),
-          el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
-        ),
+        [
+          // Two different things are added here, so the form says which:
+          // a change order is extra money on top of the contract, a payment
+          // is a share of the contract (deposit, progress payment).
+          el(
+            'label',
+            {},
+            'Type',
+            el(
+              'select',
+              {
+                name: 'lineType',
+                onchange: (e) => {
+                  e.target.form.title.placeholder = e.target.value === 'change' ? 'Change order 1' : 'Deposit';
+                },
+              },
+              // Once the contract is split into payments, what gets added later is usually a change order.
+              el('option', { value: 'change', selected: payments.length > 0 }, 'Change order (adds to contract)'),
+              el('option', { value: 'share', selected: payments.length === 0 }, 'Payment (part of contract)'),
+            ),
+          ),
+          el(
+            'div',
+            { class: 'grid-2' },
+            el('label', {}, 'Name', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: payments.length > 0 ? 'Change order 1' : 'Deposit' })),
+            el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
+          ),
+        ],
         async (form) => {
-          await api('POST', `/api/projects/${job.id}/payments`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the payment amount') });
+          await api('POST', `/api/projects/${job.id}/payments`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the amount'), changeOrder: form.lineType.value === 'change' });
         },
       ),
   );
@@ -1614,7 +1668,7 @@ async function jobScreen(me, id, message) {
       el('a', { class: 'back', href: '#/jobs' }, '‹ All jobs'),
       message,
       job.archived && notice('This job is archived.'),
-      jobSummary(job, statuses, canEdit),
+      jobSummary(job, statuses, canEdit, reload),
       schedule(job, canEdit, reload, files),
       crewCard(job, crew, canEdit, reload),
       money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones),

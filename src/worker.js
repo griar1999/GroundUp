@@ -12,6 +12,10 @@
 //                              no email is sent and links are shared by hand
 //   EMAIL_FROM         var     optional sender address (src/services/email.js)
 //
+// Besides requests, the Worker runs once a day (triggers.crons in
+// wrangler.jsonc, 16:00 UTC = morning in California) to send the milestone
+// reminders of src/services/invoices.js.
+//
 // A database pool is opened per request and closed after the response,
 // because a Worker cannot keep a connection alive between requests.
 
@@ -21,6 +25,7 @@ import { createAuth } from './auth/routes.js';
 import { createWorkos } from './auth/workos.js';
 import { poolDb } from './db/postgres.js';
 import { createMailer } from './services/email.js';
+import { runReminders } from './services/invoices.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -31,6 +36,18 @@ export default {
       const auth = createAuth({ db, workos });
       const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) });
       return await app.fetch(request, env, ctx);
+    } finally {
+      ctx.waitUntil(db.end());
+    }
+  },
+
+  async scheduled(event, env, ctx) {
+    if (!env.DATABASE_URL) return;
+    const db = poolDb(new Pool({ connectionString: env.DATABASE_URL }));
+    try {
+      const reminded = await runReminders({ db, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) });
+      // A count only: never names, amounts or addresses in the logs.
+      console.log(`Milestone reminders sent: ${reminded}`);
     } finally {
       ctx.waitUntil(db.end());
     }

@@ -37,9 +37,12 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const COLUMNS = `project_id AS "projectId", contract_amount_cents::float8 AS "contractAmountCents", payment_status_id AS "paymentStatusId"`;
 const PAYMENT_COLUMNS = `id, title, amount_cents::float8 AS "amountCents", to_char(billed_on, 'YYYY-MM-DD') AS "billedOn",
-  to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder", is_change_order AS "isChangeOrder", paid_cents::float8 AS "paidCents"`;
+  to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder", is_change_order AS "isChangeOrder", paid_cents::float8 AS "paidCents",
+  invoice_step AS "invoiceStep"`;
 const COST_COLUMNS = `id, description, amount_cents::float8 AS "amountCents", paid_by AS "paidBy", to_char(cost_date, 'YYYY-MM-DD') AS "costDate"`;
-const MILESTONE_COLUMNS = `id, label, percent::float8 AS percent, sort_order AS "sortOrder"`;
+// stepLabel: the schedule step whose completion raises this milestone's invoice (0022).
+const MILESTONE_COLUMNS = `id, label, percent::float8 AS percent, sort_order AS "sortOrder", step_id AS "stepId",
+  (SELECT s.label FROM status_options s WHERE s.id = payment_milestones.step_id) AS "stepLabel"`;
 const EMPTY = { contractAmountCents: null, paymentStatusId: null };
 
 /**
@@ -166,13 +169,31 @@ export async function createMilestone(tx, ctx, { label, percent }) {
   return rows[0];
 }
 
-export async function updateMilestone(tx, ctx, id, { label, percent }) {
+export async function updateMilestone(tx, ctx, id, { label, percent, stepId }) {
+  // stepId: undefined leaves the tie as it is, null removes it. The step must
+  // be one of this company's own schedule steps (row-level security hides others).
+  if (stepId !== undefined && stepId !== null) {
+    const found = typeof stepId === 'string' && /^[0-9a-f-]{36}$/i.test(stepId)
+      && (await tx.query("SELECT 1 FROM status_options WHERE id = $1 AND kind = 'step'", [stepId])).rows.length > 0;
+    if (!found) throw new HttpError(400, 'invalid_milestone', 'Choose one of your schedule steps.');
+  }
   const { rows } = await tx.query(
-    `UPDATE payment_milestones SET label = COALESCE($2, label), percent = COALESCE($3, percent)
+    `UPDATE payment_milestones SET label = COALESCE($2, label), percent = COALESCE($3, percent),
+            step_id = CASE WHEN $4 THEN $5::uuid ELSE step_id END
       WHERE id = $1 RETURNING ${MILESTONE_COLUMNS}`,
-    [id, label === undefined ? null : cleanMilestoneLabel(label), percent === undefined ? null : cleanPercent(percent)],
+    [id, label === undefined ? null : cleanMilestoneLabel(label), percent === undefined ? null : cleanPercent(percent), stepId !== undefined, stepId ?? null],
   );
   if (rows.length === 0) throw new HttpError(404, 'milestone_not_found');
+  // Jobs whose payments were filled in before the tie was made pick it up
+  // too, as long as the line still carries the milestone's name and has not
+  // been billed. (Only people who may change money can touch those lines;
+  // for anyone else row-level security makes this a no-op.)
+  if (stepId !== undefined) {
+    await tx.query(
+      'UPDATE project_payments SET invoice_step = $1 WHERE title = $2 AND billed_on IS NULL AND NOT is_change_order',
+      [rows[0].stepLabel ?? '', `${rows[0].label} (${rows[0].percent}%)`.slice(0, 120)],
+    );
+  }
   await audit(tx, ctx, 'milestone.updated', rows[0].label);
   return rows[0];
 }
@@ -240,8 +261,9 @@ export async function addMilestonePayments(tx, ctx, projectId) {
     runningHundredths += Math.round(m.percent * 100);
     const upTo = Math.round((contract * runningHundredths) / 10000);
     await tx.query(
-      'INSERT INTO project_payments (company_id, project_id, title, amount_cents, sort_order) VALUES ($1, $2, $3, $4, $5)',
-      [ctx.companyId, projectId, `${m.label} (${m.percent}%)`.slice(0, 120), upTo - billedSoFar, index],
+      // invoice_step: the step that raises this line's invoice when checked off (0022).
+      'INSERT INTO project_payments (company_id, project_id, title, amount_cents, sort_order, invoice_step) VALUES ($1, $2, $3, $4, $5, $6)',
+      [ctx.companyId, projectId, `${m.label} (${m.percent}%)`.slice(0, 120), upTo - billedSoFar, index, m.stepLabel ?? ''],
     );
     billedSoFar = upTo;
   }

@@ -17,7 +17,12 @@ import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
 
 export const DOCUMENT_FIELDS = ['Client', 'Client PM', 'Job name', 'Job number', 'Job address', 'Company', 'Today', 'Contract total', 'Amount', 'New contract total', 'Description'];
-export const MESSAGE_FIELDS = ['Client', 'Company', 'Document'];
+// Which fields each email occasion can use. Mirrored by MESSAGE_FIELDS in public/app.js.
+export const MESSAGE_FIELDS = {
+  signature_request: ['Client', 'Company', 'Document'],
+  invoice: ['Client', 'Company', 'Job name', 'Invoice number', 'Payment', 'Amount'],
+  milestone_reminder: ['Client', 'Company', 'Job name', 'Step', 'Date', 'Payment', 'Amount'],
+};
 const DOC_KINDS = ['contract', 'change_order', 'other'];
 
 const COLUMNS = `id, kind, name, doc_kind AS "docKind", slot, subject, body, is_starter AS "isStarter"`;

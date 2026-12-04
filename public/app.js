@@ -906,18 +906,75 @@ function attention(job, money) {
   return lines;
 }
 
-/** One job on the board. The whole card is a link, so a tap anywhere opens it. */
-function jobCard(job, money, labels) {
-  const type = labelById(labels, job.typeId);
+/**
+ * One job on the board. A tap anywhere opens the job, except on the two
+ * pickers: people who may edit jobs change the phase and the status (the
+ * board group) right on the card. Everyone else sees them as plain chips.
+ * The card is a focusable block rather than a link, because a picker cannot
+ * sit inside a link.
+ */
+function jobCard(job, money, labels, canEdit, redraw) {
   const flags = attention(job, money);
   const late = job.nextDue && job.nextDue < today();
   const contract = money?.contractAmountCents ?? null;
   const paid = contract ? Math.round((money.receivedCents / contract) * 100) : 0;
+  const open = () => { location.hash = `#/jobs/${job.id}`; };
+  const tint = (node, label) => {
+    // 8-digit hex = the color at low strength, so dark text stays readable on it.
+    const on = PHASE_COLOR.test(label?.color ?? '');
+    node.style.background = on ? `${label.color}33` : '';
+    node.style.borderColor = on ? `${label.color}66` : '';
+  };
+  const picker = (name, kind, field, empty) => {
+    const options = ofKind(labels, kind);
+    const current = labelById(labels, job[field]);
+    if (!canEdit) return kind === 'phase' ? tintChip(current) : current && el('span', { class: 'chip' }, current.label);
+    if (options.length === 0) return null;
+    const pick = el(
+      'select',
+      {
+        class: 'pill',
+        'aria-label': `${name} of ${job.name}`,
+        onclick: (e) => e.stopPropagation(),
+        onkeydown: (e) => e.stopPropagation(),
+        onchange: async () => {
+          const before = job[field];
+          try {
+            await api('PATCH', `/api/projects/${job.id}`, { [field]: pick.value || null });
+            job[field] = pick.value || null;
+            toast(`${name}: ${labelById(labels, job[field])?.label ?? empty}`);
+            redraw();
+          } catch (err) {
+            pick.value = before ?? '';
+            toast(err.message);
+          }
+        },
+      },
+      el('option', { value: '' }, empty),
+      options.map((o) => el('option', { value: o.id, selected: o.id === job[field] }, o.label)),
+    );
+    if (kind === 'phase') tint(pick, current);
+    return pick;
+  };
+  const phasePick = picker('Phase', 'phase', 'phaseId', 'No phase');
+  const statusPick = picker('Status', 'group', 'groupId', 'No status');
   return el(
-    'a',
-    { class: 'card job', href: `#/jobs/${job.id}` },
-    el('div', { class: 'row' }, el('span', { class: 'name' }, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`), tintChip(labelById(labels, job.phaseId))),
-    (job.clientName || job.city || type) && el('span', { class: 'meta' }, [job.clientName, job.city, type?.label].filter(Boolean).join(' · ')),
+    'div',
+    {
+      class: 'card job',
+      role: 'link',
+      tabindex: '0',
+      'aria-label': job.name,
+      onclick: open,
+      onkeydown: (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          open();
+        }
+      },
+    },
+    el('div', { class: 'row' }, el('span', { class: 'name' }, job.name), job.clientName && el('span', { class: 'chip' }, job.clientName), phasePick),
+    (job.city || statusPick) && el('div', { class: 'row picks' }, job.city && el('span', { class: 'meta' }, job.city), statusPick),
     job.taskCount > 0 && stepStrip(job.doneCount, job.taskCount),
     job.nextDue && !late && el('span', { class: 'banner' }, `Next: ${job.nextTitle} · ${day(job.nextDue)}`),
     flags.map((text) => el('span', { class: 'banner late' }, text)),
@@ -987,7 +1044,7 @@ async function jobsScreen(me, message) {
       board.replaceChildren(el('p', { class: 'card meta center' }, text));
       return;
     }
-    board.replaceChildren(...shown.map((job) => jobCard(job, moneyByJob.get(job.id), labels)));
+    board.replaceChildren(...shown.map((job) => jobCard(job, moneyByJob.get(job.id), labels, canEdit, draw)));
   };
 
   const search = el('input', {

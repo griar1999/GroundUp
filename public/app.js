@@ -2005,6 +2005,8 @@ async function jobScreen(me, id, message) {
 // them: section > category > item, each with a bid amount and a comment.
 // Amounts are typed in dollars and sent in whole cents. An Excel bid on the
 // same form is read here in the browser (readBid) and only its rows are sent.
+// Going the other way, fillBid writes the estimate into the client's own
+// Excel form, also in the browser, and downloads it.
 
 /** Categories left open, kept while the job page redraws. */
 const estimateOpen = new Set();
@@ -2082,6 +2084,160 @@ async function readBid(file) {
   throw new Error('No bid form was found in that file.');
 }
 
+/** Every entry of a zip as bytes, in the archive's own order. */
+async function unzipAll(buffer) {
+  const view = new DataView(buffer);
+  let end = buffer.byteLength - 22;
+  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end -= 1;
+  if (end < 0) throw new Error('That file is not an Excel workbook.');
+  const entries = [];
+  let at = view.getUint32(end + 16, true);
+  for (let n = view.getUint16(end + 10, true); n > 0 && view.getUint32(at, true) === 0x02014b50; n -= 1) {
+    const nameLength = view.getUint16(at + 28, true);
+    const local = view.getUint32(at + 42, true);
+    const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+    const packed = new Uint8Array(buffer, start, view.getUint32(at + 20, true));
+    const stream = view.getUint16(at + 10, true) === 0 ? new Blob([packed]).stream() : new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    entries.push({ name: new TextDecoder().decode(new Uint8Array(buffer, at + 46, nameLength)), bytes: new Uint8Array(await new Response(stream).arrayBuffer()) });
+    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+  }
+  return entries;
+}
+
+/** Packs entries into a zip without compressing them: a bid form is small, and stored entries need no deflate here. */
+function zipStored(entries) {
+  const table = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
+  const crcOf = (bytes) => { let c = 0xffffffff; for (const b of bytes) c = table[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  for (const { name, bytes } of entries) {
+    const nameBytes = new TextEncoder().encode(name);
+    const head = (signature, extra) => {
+      const b = new DataView(new ArrayBuffer(extra));
+      b.setUint32(0, signature, true);
+      return b;
+    };
+    const crc = crcOf(bytes);
+    const local = head(0x04034b50, 30);
+    local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true); local.setUint32(14, crc, true); local.setUint32(18, bytes.length, true); local.setUint32(22, bytes.length, true); local.setUint16(26, nameBytes.length, true);
+    const entry = head(0x02014b50, 46);
+    entry.setUint16(4, 20, true); entry.setUint16(6, 20, true); entry.setUint16(8, 0x0800, true); entry.setUint32(16, crc, true); entry.setUint32(20, bytes.length, true); entry.setUint32(24, bytes.length, true); entry.setUint16(28, nameBytes.length, true); entry.setUint32(42, offset, true);
+    chunks.push(local, nameBytes, bytes);
+    central.push(entry, nameBytes);
+    offset += 30 + nameBytes.length + bytes.length;
+  }
+  const size = central.reduce((sum, part) => sum + part.byteLength, 0);
+  const tail = new DataView(new ArrayBuffer(22));
+  tail.setUint32(0, 0x06054b50, true); tail.setUint16(8, entries.length, true); tail.setUint16(10, entries.length, true); tail.setUint32(12, size, true); tail.setUint32(16, offset, true);
+  return new Blob([...chunks, ...central, tail], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+/**
+ * Writes the estimate into the client's own Excel form (a blank one, or an
+ * older bid): the Bid and Comments cells of each line, matched the same way
+ * an Excel bid is read in (form order, because category names repeat).
+ * Everything else in the workbook is left as it is. Totals in the form are
+ * formulas; their old results are dropped and the workbook is marked to
+ * recalculate, so a stale total can never be read off the sheet.
+ * @returns {{ blob: Blob, filled: number, left: number }} left = lines with money that the form has no row for
+ */
+async function fillBid(file, lines) {
+  const entries = await unzipAll(await file.arrayBuffer());
+  const text = (entry) => new TextDecoder().decode(entry.bytes);
+  const xml = (source) => new DOMParser().parseFromString(source, 'application/xml');
+  const write = (entry, doc) => {
+    const out = new XMLSerializer().serializeToString(doc);
+    entry.bytes = new TextEncoder().encode(out.startsWith('<?xml') ? out : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${out}`);
+  };
+  const stringsEntry = entries.find((x) => x.name === 'xl/sharedStrings.xml');
+  const strings = stringsEntry ? [...xml(text(stringsEntry)).getElementsByTagName('si')].map((si) => [...si.getElementsByTagName('t')].filter((t) => t.parentNode.localName !== 'rPh').map((t) => t.textContent).join('')) : [];
+  const key = (value) => String(value ?? '').split(/[(:]/)[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+  const letters = (ref) => ref.replace(/\d+/g, '');
+  // Column letters compare by length first: Z comes before AA.
+  const before = (a, b) => a.length < b.length || (a.length === b.length && a < b);
+  const sheets = entries.filter((x) => /^xl\/worksheets\/sheet\d+\.xml$/.test(x.name)).sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name));
+  for (const sheet of sheets) {
+    const doc = xml(text(sheet));
+    const ns = doc.documentElement.namespaceURI;
+    const rows = [...doc.getElementsByTagName('row')];
+    const valueOf = (c) => {
+      if (!c) return undefined;
+      const v = c.getElementsByTagName('v')[0]?.textContent;
+      const type = c.getAttribute('t');
+      const value = type === 's' ? strings[Number(v)] : type === 'inlineStr' ? c.textContent : v;
+      return typeof value === 'string' && value.trim() !== '' ? value.replace(/\s+/g, ' ').trim() : undefined;
+    };
+    const cellsOf = (row) => Object.fromEntries([...row.getElementsByTagName('c')].map((c) => [letters(c.getAttribute('r')), c]));
+    const top = rows.findIndex((row) => Object.values(cellsOf(row)).some((c) => /item and\/or activity/i.test(valueOf(c) ?? '')));
+    if (top < 0) continue;
+    const heads = cellsOf(rows[top]);
+    const column = (pattern) => Object.keys(heads).find((k) => pattern.test(valueOf(heads[k]) ?? ''));
+    const [cat, item, bid, note] = [column(/^category/i), column(/item and\/or activity/i), column(/^bid$/i), column(/^comments?$/i)];
+    if (!item || !bid) continue;
+    // The cell at a column of a row, made in column order if the form left it out.
+    const cellAt = (row, cells, col) => {
+      if (cells[col]) return cells[col];
+      const c = doc.createElementNS(ns, 'c');
+      c.setAttribute('r', `${col}${row.getAttribute('r')}`);
+      row.insertBefore(c, [...row.getElementsByTagName('c')].find((other) => before(col, letters(other.getAttribute('r')))) ?? null);
+      return c;
+    };
+    const put = (c, value) => {
+      if (c.getElementsByTagName('f').length > 0) return;
+      c.replaceChildren();
+      c.removeAttribute('t');
+      if (typeof value === 'number') {
+        c.append(Object.assign(doc.createElementNS(ns, 'v'), { textContent: String(value) }));
+      } else if (value) {
+        c.setAttribute('t', 'inlineStr');
+        const t = doc.createElementNS(ns, 't');
+        t.textContent = value;
+        const is = doc.createElementNS(ns, 'is');
+        is.append(t);
+        c.append(is);
+      }
+    };
+    const used = new Set();
+    let from = 0;
+    let category = '';
+    for (const row of rows.slice(top + 1)) {
+      const cells = cellsOf(row);
+      const [rowCategory, rowItem] = [valueOf(cells[cat]), valueOf(cells[item])];
+      const label = `${rowCategory ?? ''} ${rowItem ?? ''}`;
+      if (/grand total|^\s*totals\s*$/i.test(label)) break;
+      if (rowCategory !== undefined && rowItem !== undefined) category = rowCategory;
+      if (rowItem === undefined || /category total|sub-?total/i.test(label) || cells[bid]?.getElementsByTagName('f').length > 0) continue;
+      const same = (l, i) => !used.has(i) && key(l.category) === key(category) && key(l.item) === key(rowItem);
+      let hit = lines.findIndex((l, i) => i >= from && same(l, i));
+      if (hit < 0) hit = lines.findIndex(same);
+      if (hit < 0) continue;
+      used.add(hit);
+      from = hit + 1;
+      put(cellAt(row, cells, bid), lines[hit].bidCents ? lines[hit].bidCents / 100 : '');
+      if (note) put(cellAt(row, cellsOf(row), note), lines[hit].comment);
+    }
+    if (used.size === 0) continue;
+    for (const f of [...doc.getElementsByTagName('f')]) for (const v of [...f.parentNode.getElementsByTagName('v')]) v.remove();
+    write(sheet, doc);
+    const book = entries.find((x) => x.name === 'xl/workbook.xml');
+    if (book) {
+      const bookDoc = xml(text(book));
+      let calc = bookDoc.getElementsByTagName('calcPr')[0];
+      if (!calc) {
+        calc = bookDoc.createElementNS(bookDoc.documentElement.namespaceURI, 'calcPr');
+        // calcPr has a fixed place in the workbook part: after the sheets and names, before anything later.
+        const after = ['sheets', 'functionGroups', 'externalReferences', 'definedNames'].map((n) => bookDoc.getElementsByTagName(n)[0]).filter(Boolean).pop();
+        after ? after.after(calc) : bookDoc.documentElement.append(calc);
+      }
+      calc.setAttribute('fullCalcOnLoad', '1');
+      write(book, bookDoc);
+    }
+    return { blob: zipStored(entries), filled: lines.filter((l, i) => used.has(i) && (l.bidCents || l.comment)).length, left: lines.filter((l, i) => !used.has(i) && l.bidCents).length };
+  }
+  throw new Error('No bid form was found in that file.');
+}
+
 function estimateCards(job, data, canEdit, reload) {
   const at = `/api/projects/${job.id}/estimate`;
   const problem = el('div', {});
@@ -2130,6 +2286,23 @@ function estimateCards(job, data, canEdit, reload) {
       await reload();
     }),
   });
+  // The filled form is made in the browser from the form the person picks; nothing is stored.
+  const formInput = el('input', {
+    type: 'file',
+    accept: '.xlsx',
+    hidden: true,
+    'aria-label': 'Blank Excel form',
+    onchange: () => attempt(async () => {
+      const file = formInput.files[0];
+      formInput.value = '';
+      if (!file) return;
+      const { blob, filled, left } = await fillBid(file, e.lines);
+      const link = el('a', { href: URL.createObjectURL(blob), download: `${job.name} Bid.xlsx` });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      toast(left ? `${filled} lines filled, ${left} not on the form` : `${filled} lines filled`);
+    }),
+  });
   const header = el('form', { class: 'est-head', 'aria-label': 'Estimate details', onsubmit: (ev) => ev.preventDefault() });
   const saveHeader = () => attempt(async () => {
     const sizeSf = header.elements.sizeSf.value.trim();
@@ -2154,6 +2327,8 @@ function estimateCards(job, data, canEdit, reload) {
       el('span', { class: 'spacer' }),
       canEdit && fileInput,
       canEdit && iconButton('up', 'Fill from an Excel bid', { onclick: () => fileInput.click() }),
+      formInput,
+      iconButton('down', 'Download on an Excel form', { onclick: () => formInput.click() }),
       canEdit && iconButton('trash', 'Remove estimate', { onclick: () => confirm('Remove this estimate?') && attempt(async () => { await api('DELETE', at); await reload(); }) }),
     ),
     el('div', { class: 'row' }, el('span', { class: 'chip' }, e.templateName), flagsOf(e.lines).map(([name, pattern, tone]) => el('span', { class: `chip ${tone}`.trim() }, `${name} ${e.lines.filter((l) => pattern.test(l.comment)).length}`)), el('span', { class: 'spacer' }), el('span', { class: 'meta' }, 'Per SF '), perSf),

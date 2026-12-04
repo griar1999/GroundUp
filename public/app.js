@@ -17,6 +17,11 @@
 //                            /api/project-money)
 //   #/jobs/id/edit        -> change a job's details, archive it (PATCH
 //                            /api/projects/:id)
+//   #/jobs/id/docs/docId  -> one contract or change order: its signing link,
+//                            and once signed the signature record
+//                            (/api/projects/:id/documents, /api/documents/:id)
+//   /sign#secret          -> the client's signing page, no login
+//                            (/api/public/sign/:token)
 //   #/schedule            -> Schedule: every dated open step across jobs
 //                            (GET /api/schedule)
 //   #/team                -> Team: members, and for owners the invite form
@@ -73,6 +78,7 @@ const ERROR_TEXT = {
   project_not_found: 'That job could not be found. It may belong to another company.',
   task_not_found: 'That schedule step no longer exists.',
   payment_not_found: 'That payment no longer exists.',
+  document_not_found: 'That document could not be found.',
   cost_not_found: 'That cost no longer exists.',
   milestone_not_found: 'That milestone no longer exists.',
   no_milestones: 'Your company has no payment milestones yet. Add them under Settings, or add payments by hand below.',
@@ -474,13 +480,14 @@ async function route() {
   if (!me?.current) return;
   const message = flash;
   flash = null;
-  const [, section, id, action] = location.hash.split('/');
+  const [, section, id, action, sub] = location.hash.split('/');
   try {
     if (section === 'team') return await teamScreen(me, message);
     if (section === 'schedule') return await scheduleScreen(me);
     if (section === 'settings') return await settingsScreen(me, message);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
     if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
+    if (section === 'jobs' && id && action === 'docs' && sub) return await documentScreen(me, id, sub);
     if (section === 'jobs' && id) return await jobScreen(me, id, message);
     return await jobsScreen(me, message);
   } catch (err) {
@@ -558,6 +565,9 @@ const ICONS = {
   restore: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
   check: 'M5 12.5l4.5 4.5L19 7.5',
   list: 'M5 7h14M5 12h14M5 17h14',
+  share: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6',
+  file: 'M7 3h7l4 4v14H7zM14 3v4h4',
+  copy: 'M9 9h10v11H9zM5 15V4h10',
 };
 
 function icon(name) {
@@ -1179,12 +1189,13 @@ async function jobScreen(me, id, message) {
   const canSeeMoney = me.current.permissions.includes('financials.view');
   // Money is not even requested for people who may not see it.
   const moneyCall = (path) => (canSeeMoney ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, money, payments, costs] = await Promise.all([
+  const [job, statuses, money, payments, costs, documents] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     moneyCall('money'),
     moneyCall('payments'),
     moneyCall('costs'),
+    moneyCall('documents'),
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1206,9 +1217,331 @@ async function jobScreen(me, id, message) {
       jobSummary(job, statuses, canEdit),
       schedule(job, canEdit, reload),
       money && paymentsCard(job, money, payments, canEditMoney, reload),
+      money && documentsCard(job, documents, canEditMoney),
       money && costsCard(job, costs, canEditMoney, reload),
     ),
   );
+}
+
+// --- Contracts and change orders (same audience as the money) -----------------
+// Sent to the client as a private signing link; the signed record comes back
+// to the job. See src/services/documents.js for the rules.
+
+const KIND_WORDS = { contract: 'Contract', change_order: 'Change order' };
+// 5 MB, the same limit the server applies.
+const MAX_PDF_BYTES = 5 * 1024 * 1024;
+
+// Signing links made in this tab, by document id. The server keeps only a
+// scrambled copy, so a link can be shown again only while this page is open;
+// after that a new link is made with one tap.
+const freshLinks = new Map();
+const signUrl = (token) => `${location.origin}/sign#${token}`;
+
+/** A date and time where the reader is: "Dec 4, 2026, 3:12 PM". */
+const moment = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+function documentState(d) {
+  if (d.status === 'signed') return `Signed by ${d.signedName} · ${moment(d.signedAt)}`;
+  if (d.status === 'void') return 'Cancelled';
+  return new Date(d.expiresAt) < new Date() ? 'Link expired · not signed' : `Waiting for signature · sent ${day(d.sentOn)}`;
+}
+
+/** A change order's amount in words: it can add to the contract or take off it. */
+const changeWords = (cents) => (cents < 0 ? `Takes ${dollars(-cents)} off the contract` : `Adds ${dollars(cents)} to the contract`);
+
+/** A chosen file as base64, read in pieces so a large PDF does not overflow the call stack. */
+async function fileBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** The Documents card on a job. */
+function documentsCard(job, documents, canEdit) {
+  const key = `${job.id}:documents`;
+  const row = (d) =>
+    el(
+      'li',
+      {},
+      el(
+        'a',
+        { class: 'line', href: `#/jobs/${job.id}/docs/${d.id}` },
+        tick(d.status === 'signed' ? 'done' : d.status === 'sent' ? 'now' : '', documentState(d)),
+        el('div', { class: 'what' }, el('b', {}, d.title), el('span', {}, `${KIND_WORDS[d.kind]} · ${documentState(d)}`)),
+        d.amountCents !== null && el('span', { class: d.status === 'signed' ? 'when amount' : 'when' }, dollars(d.amountCents)),
+      ),
+    );
+  const amountField = el('label', { hidden: true }, 'Amount ($)', el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '1500 or -250' }));
+  const kind = el('select', { name: 'kind', onchange: () => (amountField.hidden = kind.value !== 'change_order') }, el('option', { value: 'contract' }, 'Contract'), el('option', { value: 'change_order' }, 'Change order'));
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Documents' },
+    cardHead('Documents', key, canEdit, [hiddenChip()], 'Send a document for signature', false),
+    documents.length === 0 && el('p', { class: 'meta' }, canEdit ? 'No contracts or change orders yet. Tap + to send one for signature.' : 'No contracts or change orders yet.'),
+    documents.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Documents' }, documents.map(row)),
+    canEdit && adding.has(key) &&
+      addForm(
+        key,
+        [
+          el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
+          el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
+          el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off' })),
+          el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
+          el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 3, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
+        ],
+        async (form) => {
+          const file = form.file.files[0];
+          if (file && file.size > MAX_PDF_BYTES) throw new Error('The PDF must be 5 MB or smaller.');
+          const isChange = form.kind.value === 'change_order';
+          // A change order may be negative, so the sign is taken off before the digits are read.
+          const typed = form.amount.value.trim();
+          const cents = isChange ? parseDollars(typed.replace(/^-/, '')) : null;
+          if (isChange && cents == null) throw new Error('Enter the change order amount, for example 1500 or -250.');
+          const sent = await api('POST', `/api/projects/${job.id}/documents`, {
+            kind: form.kind.value,
+            title: form.title.value,
+            recipientName: form.recipientName.value,
+            body: form.body.value,
+            amountCents: isChange ? (typed.startsWith('-') ? -cents : cents) : undefined,
+            fileName: file?.name,
+            fileBase64: file ? await fileBase64(file) : undefined,
+          });
+          freshLinks.set(sent.id, signUrl(sent.token));
+          // Straight to the document, where the link is waiting to be shared.
+          location.hash = `#/jobs/${job.id}/docs/${sent.id}`;
+        },
+      ),
+  );
+}
+
+/** The drawn signature, rebuilt from its pen strokes. */
+function signatureDrawing(strokes) {
+  const svg = document.createElementNS(SVG, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 1000 300', class: 'signature', role: 'img', 'aria-label': 'Drawn signature' })) svg.setAttribute(k, v);
+  for (const stroke of strokes) {
+    const line = document.createElementNS(SVG, 'polyline');
+    // A single tap is one point; doubling it makes the dot visible.
+    line.setAttribute('points', (stroke.length === 1 ? [stroke[0], stroke[0]] : stroke).map(([x, y]) => `${x},${y}`).join(' '));
+    svg.append(line);
+  }
+  return svg;
+}
+
+/** The signing link, ready to send: share sheet on a phone, copy elsewhere. */
+function linkBox(doc, link, companyName) {
+  const said = el('span', { class: 'meta', role: 'status' });
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      said.textContent = 'Copied';
+    } catch {
+      said.textContent = 'Press and hold the link to copy it.';
+    }
+  };
+  const share = async () => {
+    // The phone's own share sheet (Messages, Mail); not every browser has one.
+    if (!navigator.share) return copy();
+    try {
+      await navigator.share({ title: doc.title, text: `${companyName} sent you “${doc.title}” to review and sign.`, url: link });
+    } catch {
+      // Closed without sharing: nothing to do.
+    }
+  };
+  return el(
+    'div',
+    { class: 'form' },
+    notice('Send this link to the client by text or email. It works for 30 days, until it is signed.'),
+    el(
+      'div',
+      { class: 'row nowrap' },
+      el('input', { class: 'link-box', readonly: true, value: link, 'aria-label': 'Signing link', onfocus: (e) => e.target.select() }),
+      iconButton('share', 'Share the signing link', { onclick: share }),
+      iconButton('copy', 'Copy the signing link', { onclick: copy }),
+    ),
+    said,
+  );
+}
+
+async function documentScreen(me, jobId, id) {
+  if (!me.current.permissions.includes('financials.view')) return go(`#/jobs/${jobId}`);
+  const canEdit = me.current.permissions.includes('financials.edit');
+  const doc = await api('GET', `/api/documents/${id}`);
+  const problem = el('div', {});
+  const act = async (work) => {
+    try {
+      await work();
+      await redraw();
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  };
+  const waiting = doc.status === 'sent';
+  const link = waiting && freshLinks.get(doc.id);
+  const fact = (label, value) => value && el('div', {}, el('span', {}, label), value);
+
+  // The PDF needs the same company header as every other request, so it is
+  // fetched here and then opened, rather than linked to directly.
+  const openPdf = async () => {
+    const headers = {};
+    const companyId = localStorage.getItem(COMPANY_KEY);
+    if (companyId) headers['x-company-id'] = companyId;
+    const res = await fetch(`/api/documents/${doc.id}/file`, { headers });
+    if (!res.ok) throw new Error('The PDF could not be opened.');
+    location.assign(URL.createObjectURL(await res.blob()));
+  };
+
+  show(
+    header(doc.title, me),
+    nav('jobs'),
+    el(
+      'main',
+      { class: 'main' },
+      el('a', { class: 'back', href: `#/jobs/${jobId}` }, '‹ Back to job'),
+      el(
+        'section',
+        { class: 'card', 'aria-label': 'Document' },
+        el(
+          'div',
+          { class: 'head' },
+          el('div', { class: 'row' }, el('h2', {}, doc.title), el('span', { class: 'chip' }, KIND_WORDS[doc.kind])),
+          canEdit && waiting && !link &&
+            iconButton('share', 'Make a new signing link', {
+              onclick: () =>
+                act(async () => {
+                  // The earlier link stops working; only the newest one signs.
+                  const { token } = await api('POST', `/api/documents/${doc.id}/link`);
+                  freshLinks.set(doc.id, signUrl(token));
+                }),
+            }),
+          canEdit && waiting &&
+            iconButton('trash', 'Cancel this document', {
+              onclick: () => {
+                if (confirm(`Cancel “${doc.title}”? The client’s link will stop working.`)) act(() => api('POST', `/api/documents/${doc.id}/void`));
+              },
+            }),
+        ),
+        el('span', { class: doc.status === 'signed' ? 'banner ok' : doc.status === 'void' ? 'banner late' : 'banner' }, documentState(doc)),
+        problem,
+        el('div', { class: 'facts' }, fact('Client', doc.recipientName), fact('Amount', doc.amountCents !== null && changeWords(doc.amountCents)), fact('Sent', day(doc.sentOn)), fact('PDF', doc.hasFile && doc.fileName)),
+        doc.body && el('p', { class: 'notes' }, doc.body),
+        doc.hasFile && el('button', { type: 'button', class: 'link', onclick: (e) => openPdf().catch((err) => e.target.after(notice(err.message, 'error'))) }, 'Open the PDF'),
+        link && linkBox(doc, link, me.current.companyName),
+        waiting && !link && canEdit && el('p', { class: 'meta' }, 'For safety the link is only shown when it is made. Tap the share icon for a new one; the earlier link then stops working.'),
+      ),
+      doc.status === 'signed' &&
+        el(
+          'section',
+          { class: 'card', 'aria-label': 'Signature' },
+          el('h2', {}, 'Signature'),
+          signatureDrawing(doc.signatureStrokes),
+          el(
+            'div',
+            { class: 'facts' },
+            fact('Signed by', doc.signedName),
+            fact('When', moment(doc.signedAt)),
+            fact('Network address', doc.signedIp),
+          ),
+          doc.signedUserAgent && el('p', { class: 'meta fingerprint' }, `Device: ${doc.signedUserAgent}`),
+          doc.fileSha256 && el('p', { class: 'meta fingerprint' }, `PDF fingerprint (SHA-256): ${doc.fileSha256}`),
+          el('p', { class: 'meta' }, 'The signer agreed to sign electronically. This record cannot be changed.'),
+        ),
+    ),
+  );
+}
+
+// --- The client's signing page (no login) ------------------------------------------
+// Opened from a signing link: /sign#<secret>. The secret sits after the #, so
+// it is never sent to the server in the page address or kept in server logs;
+// it only travels in the requests this page makes on purpose.
+
+/** A box to draw a signature in. Strokes are kept as points on a 1000 x 300 grid. */
+function signaturePad() {
+  const canvas = el('canvas', { class: 'pad', width: '1000', height: '300', role: 'img', 'aria-label': 'Draw your signature here' });
+  const ctx = canvas.getContext('2d');
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#181c1f';
+  const strokes = [];
+  let current = null;
+  // Where the finger is, on the pad's own grid whatever size it is shown at.
+  const at = (e) => {
+    const box = canvas.getBoundingClientRect();
+    const clamp = (n, max) => Math.max(0, Math.min(max, Math.round(n)));
+    return [clamp(((e.clientX - box.left) / box.width) * 1000, 1000), clamp(((e.clientY - box.top) / box.height) * 300, 300)];
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    current = [at(e)];
+    strokes.push(current);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!current) return;
+    const point = at(e);
+    const last = current[current.length - 1];
+    if (point[0] === last[0] && point[1] === last[1]) return;
+    ctx.beginPath();
+    ctx.moveTo(...last);
+    ctx.lineTo(...point);
+    ctx.stroke();
+    current.push(point);
+  });
+  const end = () => (current = null);
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  const clear = () => {
+    strokes.length = 0;
+    ctx.clearRect(0, 0, 1000, 300);
+  };
+  return { canvas, strokes, clear };
+}
+
+async function signScreen() {
+  const token = location.hash.slice(1);
+  const page = (...nodes) => show(el('header', { class: 'header' }, brand()), el('main', { class: 'main narrow' }, ...nodes));
+  let doc;
+  try {
+    doc = await api('GET', `/api/public/sign/${encodeURIComponent(token)}`);
+  } catch {
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have expired, been replaced or been cancelled. Ask the company that sent it for a new link.')));
+  }
+  document.title = `${doc.title} · ${doc.companyName}`;
+  const details = [
+    el('span', { class: 'meta' }, `${doc.companyName} · ${doc.jobName}`),
+    el('div', { class: 'row' }, el('h2', {}, doc.title), el('span', { class: 'chip' }, KIND_WORDS[doc.kind])),
+    doc.amountCents !== null && el('p', { class: 'amount' }, changeWords(doc.amountCents)),
+    doc.body && el('p', { class: 'notes' }, doc.body),
+    doc.hasFile && el('a', { class: 'button', href: `/api/public/sign/${encodeURIComponent(token)}/file`, target: '_blank', rel: 'noopener' }, icon('file'), ' Read the document (PDF)'),
+  ];
+  if (doc.status === 'signed') {
+    return page(el('section', { class: 'card' }, details, el('span', { class: 'banner ok' }, `Signed by ${doc.signedName} · ${moment(doc.signedAt)}`), el('p', { class: 'meta' }, 'Thank you. You can close this page.')));
+  }
+
+  const pad = signaturePad();
+  const name = el('input', { name: 'name', required: true, maxlength: 120, autocomplete: 'name', value: doc.recipientName });
+  const agree = el('input', { type: 'checkbox', name: 'agree', required: true });
+  const form = el(
+    'form',
+    {
+      class: 'form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          if (pad.strokes.reduce((n, s) => n + s.length, 0) < 8) throw new Error('Draw your signature in the box.');
+          await api('POST', `/api/public/sign/${encodeURIComponent(token)}`, { name: name.value, strokes: pad.strokes, agree: agree.checked });
+          await signScreen();
+        });
+      },
+    },
+    el('label', {}, 'Your full name', name),
+    el('div', { class: 'row' }, el('span', { class: 'meta' }, 'Draw your signature'), el('span', { class: 'spacer' }), iconButton('restore', 'Clear the signature', { onclick: pad.clear })),
+    pad.canvas,
+    el('label', { class: 'check' }, agree, el('span', {}, 'I have read this document and agree to sign it electronically. My electronic signature has the same effect as signing on paper.')),
+    el('button', { type: 'submit', class: 'primary' }, 'Sign'),
+  );
+  page(el('section', { class: 'card' }, details), el('section', { class: 'card' }, form));
 }
 
 // --- Schedule (every job) -----------------------------------------------------
@@ -1566,6 +1899,8 @@ function captureInvite() {
 }
 
 async function start() {
+  // A client opening a signing link has no account: skip sign-in entirely.
+  if (location.pathname === '/sign') return signScreen();
   captureInvite();
   let me;
   try {

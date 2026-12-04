@@ -267,44 +267,96 @@ a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height
 .filter[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .filter[aria-pressed="true"] .count { color: #c9cfd3; }
 .filter.flagged:not([aria-pressed="true"]) { border-color: var(--danger); color: var(--danger); }
+/* One column that may be narrower than its content asks for: without this a
+   row that does not wrap (the toolbar) would push the page wider than a phone. */
+.main { grid-template-columns: minmax(0, 1fr); }
+.toolbar { flex-wrap: nowrap; }
+.toolbar input { flex: 1 1 0; min-width: 0; }
+
+/* Icon actions (UI standard): a small drawing in a 40px touch area. Quiet by
+   default so a card reads as content, not as a row of buttons. */
+.icon-btn {
+  width: 40px; height: 40px; min-height: 40px; padding: 0; flex: 0 0 40px;
+  border-color: transparent; background: transparent; color: var(--muted); border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.icon-btn:hover, .icon-btn[aria-pressed="true"] { background: var(--bg); color: var(--text); }
+.icon-btn.primary { background: var(--action); border-color: var(--action); color: var(--action-text); }
+.icon-btn:disabled { opacity: 0.35; }
+/* A card's heading: title and chips wrap on the left, icons hold the corner
+   without adding height. */
+.head { display: flex; align-items: flex-start; gap: 2px; }
+.head > .row { flex: 1 1 0; min-width: 0; min-height: 24px; }
+.head .icon-btn { margin: -8px 0; }
+.head .icon-btn:last-child { margin-right: -8px; }
+.card .head h2 { font-size: 16px; }
 
 /* Something late or waited on too long. Always said in words as well. */
 .flag { color: var(--danger); font-weight: 600; }
-.chip.ok { color: #0b6b3a; border-color: #0b6b3a; background: var(--surface); }
+h2.flag { font-weight: 700; }
 
-/* Thin progress bars on cards (steps done, money received). */
-.bar { appearance: none; -webkit-appearance: none; flex: 1 1 80px; min-width: 60px; max-width: 160px; height: 8px; border: 0; border-radius: 999px; background: var(--border); overflow: hidden; }
+/* A chip tinted with a label's own colour (set from script); dark text on a
+   light wash stays readable whatever colour the company picked. */
+.chip.tint { color: var(--text); font-weight: 600; }
+
+/* Job card: step strip, what is next or late, and for owners the money bar. */
+a.card.job { gap: 6px; }
+.strip { display: flex; gap: 4px; }
+.seg { flex: 1 1 0; height: 6px; border-radius: 3px; background: var(--border); }
+.seg.done { background: #17a05a; }
+.seg.now { background: var(--action); }
+.banner { background: #fff1d6; color: #7a4b00; border-radius: 8px; padding: 6px 10px; font-size: 14px; font-weight: 600; }
+.banner.late { background: #fde7e9; color: var(--danger); }
+.pay { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.bar { appearance: none; -webkit-appearance: none; flex: 1 1 60px; min-width: 40px; height: 8px; border: 0; border-radius: 999px; background: var(--border); overflow: hidden; }
 .bar::-webkit-progress-bar { background: var(--border); border-radius: 999px; }
 .bar::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
 .bar::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
-.bar.paid::-webkit-progress-value { background: #0b6b3a; }
-.bar.paid::-moz-progress-bar { background: #0b6b3a; }
+.amount { font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.amount.total { font-size: 15px; }
 
-/* Schedule rows: tick and name, then the date and Remove; they wrap on phones. */
-.tasks .task { flex-wrap: wrap; }
-.tasks .task .check { flex: 1 1 110px; }
-.task-date { width: 150px; min-width: 0; flex: 0 0 150px; padding: 8px; }
-/* From 360px up a step is one row: name, date, remove. A grid, because date
-   boxes refuse to shrink inside a wrapping flex row on some phones. */
-@media (min-width: 360px) {
-  .tasks .task:has(.task-date) { display: grid; grid-template-columns: minmax(0, 1fr) 150px 40px; }
+/* Job facts: small label over its value, two across. */
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; font-size: 14px; }
+.facts span { display: block; color: var(--muted); font-size: 12px; }
+.facts:empty { display: none; }
+
+/* Lines inside a card (schedule steps, payments, costs): tick, what, when. */
+.lines { list-style: none; margin: 0; padding: 0; }
+.lines > li { border-top: 1px solid #eceff0; }
+.lines > li:first-child { border-top: 0; }
+.line { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-height: 48px; color: inherit; text-decoration: none; }
+.line .what { flex: 1 1 0; min-width: 0; display: grid; }
+.line .what b { font-weight: 600; }
+.line .what span { color: var(--muted); font-size: 13px; }
+.line .what span.flag { color: var(--danger); }
+.line .when { font-size: 13px; color: var(--muted); text-align: right; white-space: nowrap; }
+.line .when.amount { font-size: 14px; color: var(--text); }
+.line .when.flag { color: var(--danger); }
+
+/* The round tick. The button is a 40px touch area; the ring is drawn inside it. */
+.tick {
+  width: 40px; height: 40px; min-height: 40px; padding: 0; flex: 0 0 40px; margin-left: -9px;
+  border: 0; background: transparent; display: inline-flex; align-items: center; justify-content: center; color: #fff;
 }
-/* A square "remove" button: 40px touch target, named for screen readers. */
-button.icon { width: 40px; padding: 0; flex: 0 0 40px; color: var(--muted); }
-.grid-2.end { align-items: end; }
-/* Step name and its date share a row on phones too. */
-@media (min-width: 360px) and (max-width: 559px) {
-  .form.inline { grid-template-columns: minmax(0, 1fr) 150px; align-items: end; }
-  .form.inline input { min-width: 0; padding: 8px; }
-  .form.inline > button, .form.inline > .notice { grid-column: 1 / -1; }
-}
+.tick::before { content: ""; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #b9c0c4; box-sizing: border-box; position: absolute; }
+.tick { position: relative; }
+.tick.now::before { border-color: var(--action); background: #fff1d6; }
+.tick.done::before { border-color: #17a05a; background: #17a05a; }
+.tick svg { position: relative; width: 14px; height: 14px; stroke-width: 3; }
 
-/* Payment and cost rows: name and amount on top, state and actions beneath. */
-.amount { font-weight: 600; font-variant-numeric: tabular-nums; }
-.list > li.money-row { gap: 6px; }
-a.button.small { padding: 4px 12px; font-size: 14px; }
+/* A date shown as words; tapping it opens the phone's date picker, which
+   belongs to the invisible date box behind it. */
+.date-wrap { position: relative; flex: 0 0 auto; }
+.date-btn { border-color: transparent; background: transparent; padding: 4px 8px; font-size: 13px; font-weight: 500; color: var(--muted); min-width: 56px; justify-content: flex-end; }
+.date-btn:hover { background: var(--bg); color: var(--text); }
+input.picker { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
 
-/* Settings: a milestone is a name, its percent, and Remove, on one row. */
+/* An add form opened inside a card. */
+.form.add { border-top: 1px solid #eceff0; padding-top: 10px; }
+.grid-2 input, .grid-3 input { min-width: 0; }
+button.link { border: 0; background: transparent; color: var(--focus); font-weight: 600; padding: 0 2px; justify-self: start; text-decoration: underline; }
+
+/* Settings: a milestone is a name, its percent, and remove, on one row. */
 .milestone-main { display: flex; align-items: center; gap: 8px; }
 .milestone-main input:first-child { flex: 1 1 auto; min-width: 0; }
 .milestone-main input:nth-child(2) { flex: 0 0 76px; width: 76px; }

@@ -146,6 +146,20 @@ export async function listProjects(tx, { archived = false } = {}) {
   return rows;
 }
 
+/**
+ * Every dated step that is still open, on jobs that are on the board, in date
+ * order: the Schedule tab. No money, so everyone who can see jobs can see it.
+ */
+export async function listSchedule(tx) {
+  const { rows } = await tx.query(
+    `SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", p.id AS "projectId", p.name AS "projectName", p.city
+       FROM project_tasks t JOIN projects p ON p.id = t.project_id
+      WHERE NOT t.is_done AND t.due_date IS NOT NULL AND p.archived_at IS NULL
+      ORDER BY t.due_date, lower(p.name), t.sort_order`,
+  );
+  return rows;
+}
+
 export async function getProject(tx, id) {
   const project = (await tx.query(`SELECT ${PROJECT_COLUMNS} FROM projects p WHERE p.id = $1`, [id])).rows[0];
   if (!project) throw new HttpError(404, 'project_not_found');

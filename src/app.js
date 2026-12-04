@@ -188,6 +188,8 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.get('/api/projects', tenant('projects.view', (c, tx) => projects.listProjects(tx, { archived: c.req.query('archived') === '1' })));
 
+  app.get('/api/schedule', tenant('projects.view', (c, tx) => projects.listSchedule(tx)));
+
   app.get('/api/projects/:id', tenant('projects.view', (c, tx) => projects.getProject(tx, idParam(c, 'project_not_found'))));
 
   const projectFields = (body) => ({

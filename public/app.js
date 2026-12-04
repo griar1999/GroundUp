@@ -34,6 +34,8 @@
 //                            POST/DELETE /api/invitations)
 //   job page, paper clips -> files on a step, payment or cost
 //                            (/api/projects/:id/attachments, /api/attachments/:id)
+//   #/checks              -> Checks: the check register, owners only
+//                            (/api/checks, /api/checks/attachments)
 //   #/settings            -> Settings: the company's lists (owner, office) and company
 //                            details (owner) (/api/settings/statuses,
 //                            /api/settings/milestones, GET/PATCH /api/company)
@@ -498,7 +500,16 @@ function nav(active) {
   const tab = (key, label) => el('a', { class: 'tab', href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, label);
   // Settings is shown only to people who can use it (owner and office).
   const settings = session?.current?.permissions.includes('settings.manage');
-  return el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), tab('schedule', 'Schedule'), tab('team', 'Team'), settings && tab('settings', 'Settings'));
+  // The check register is money: only people who may see money get the tab.
+  const money = session?.current?.permissions.includes('financials.view');
+  const strip = el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), tab('schedule', 'Schedule'), money && tab('checks', 'Checks'), tab('team', 'Team'), settings && tab('settings', 'Settings'));
+  // On a narrow phone the strip slides; keep the current tab in view.
+  // Only the strip moves (scrollIntoView would also scroll the page).
+  queueMicrotask(() => {
+    const current = strip.querySelector('[aria-current]');
+    if (current) strip.scrollLeft = Math.max(0, current.offsetLeft + current.offsetWidth - strip.clientWidth);
+  });
+  return strip;
 }
 
 /** Goes to a screen, optionally with a message to show there. */
@@ -521,6 +532,7 @@ async function route() {
     if (!section && me.current.role === 'crew') return await myWorkScreen(me, message);
     if (section === 'schedule') return await scheduleScreen(me);
     if (section === 'settings') return await settingsScreen(me, message, id);
+    if (section === 'checks') return await checksScreen(me, message);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
     if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
     if (section === 'jobs' && id && action === 'docs' && sub) return await documentScreen(me, id, sub);
@@ -1156,10 +1168,12 @@ async function shrinkPhoto(file) {
 /**
  * The clip and file list for one line. Returns { clip, list }: the clip goes
  * beside the line's name, the list (or null) under the line.
- * @param ctx { job, files, reload, fail } shared by every line of the page
+ * @param ctx { job, files, reload, fail } shared by every line of the page (job is not needed for checks)
  */
 function clipFor(ctx, kind, id, name, canEdit) {
-  const column = { task: 'taskId', payment: 'paymentId', cost: 'costId' }[kind];
+  const column = { task: 'taskId', payment: 'paymentId', cost: 'costId', check: 'checkId' }[kind];
+  // Checks have their own route because a check may have no job.
+  const upload = (body) => (kind === 'check' ? api('POST', `/api/checks/${id}/attachments`, body) : api('POST', `/api/projects/${ctx.job.id}/attachments`, { ownerKind: kind, ownerId: id, ...body }));
   const files = ctx.files.filter((f) => f[column] === id);
   const key = `${kind}:${id}`;
   const picker = el('input', {
@@ -1172,7 +1186,7 @@ function clipFor(ctx, kind, id, name, canEdit) {
       try {
         const file = await shrinkPhoto(chosen);
         if (file.size > MAX_FILE_BYTES) throw new Error('Files can be up to 5 MB.');
-        await api('POST', `/api/projects/${ctx.job.id}/attachments`, { ownerKind: kind, ownerId: id, fileName: file.name, fileBase64: await fileBase64(file) });
+        await upload({ fileName: file.name, fileBase64: await fileBase64(file) });
         openClips.add(key);
         await ctx.reload();
       } catch (err) {
@@ -1329,6 +1343,27 @@ function crewCard(job, crew, canEdit, reload) {
   );
 }
 
+/** "#2318 · ABC Flooring", or just the payee when the check has no number. */
+const checkTitle = (c) => (c.checkNumber ? `#${c.checkNumber} · ${c.payee}` : c.payee);
+
+/** What the job has made so far: the contract (signed change orders are
+    already added into it) less everything spent, costs and checks alike. */
+function profitCard(money, costs, checks) {
+  const contract = money.contractAmountCents;
+  const spent = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0);
+  if (contract === null) return null;
+  const left = contract - spent;
+  const line = (label, value, cls = '') => el('div', { class: `sum ${cls}`.trim() }, el('span', {}, label), el('b', {}, value));
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Profit' },
+    el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Profit'), hiddenChip())),
+    line('Contract + change orders', dollars(contract)),
+    line('Costs so far', `− ${dollars(spent)}`),
+    line('Left', `${left < 0 ? '− ' : ''}${dollars(Math.abs(left))}${contract > 0 ? ` · ${Math.round((left / contract) * 100)}%` : ''}`, left < 0 ? 'total over' : 'total'),
+  );
+}
+
 // --- Job money (owner-only unless granted) ----------------------------------
 // The server works in whole cents; people type and read dollars.
 
@@ -1455,10 +1490,11 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones) 
 }
 
 /** The Costs card on a job: what was spent and who paid. Same audience as Payments. */
-function costsCard(job, costs, canEdit, reload, files) {
+function costsCard(job, costs, canEdit, reload, files, checks) {
   const key = `${job.id}:costs`;
   const isEditing = canEdit && editing.has(key);
-  const total = costs.reduce((sum, c) => sum + c.amountCents, 0);
+  // Costs typed in here plus the job's checks from the register.
+  const total = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0);
   const problem = el('div', {});
   const remove = async (c) => {
     if (!confirm(`Remove the cost "${c.description}"?`)) return;
@@ -1481,14 +1517,27 @@ function costsCard(job, costs, canEdit, reload, files) {
       filed.list,
     );
   };
+  // A check is changed on the Checks screen, so here it is a link to it.
+  const checkRow = (c) =>
+    el(
+      'li',
+      {},
+      el(
+        'a',
+        { class: 'line', href: '#/checks' },
+        el('div', { class: 'what' }, el('b', {}, checkTitle(c)), el('span', {}, ['Check', c.category, day(c.checkDate)].filter(Boolean).join(' · '))),
+        el('span', { class: 'when' }, dollars(c.amountCents)),
+      ),
+    );
+  const count = costs.length + checks.length;
   return el(
     'section',
     { class: 'card', 'aria-label': 'Costs' },
     // The pencil only removes, so it is left out until there is a cost to remove.
-    cardHead('Costs', key, canEdit, [hiddenChip(), costs.length > 0 && el('span', { class: 'amount total' }, dollars(total))], 'Add a cost', costs.length > 0),
-    costs.length === 0 && el('p', { class: 'meta' }, canEdit ? 'No costs recorded yet.' : 'No costs recorded.'),
+    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))], 'Add a cost', costs.length > 0),
+    count === 0 && el('p', { class: 'meta' }, canEdit ? 'No costs recorded yet.' : 'No costs recorded.'),
     problem,
-    costs.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row)),
+    count > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row), checks.map(checkRow)),
     canEdit && adding.has(key) &&
       addForm(
         key,
@@ -1519,7 +1568,7 @@ async function jobScreen(me, id, message) {
   const canSeeMoney = me.current.permissions.includes('financials.view');
   // Money is not even requested for people who may not see it.
   const moneyCall = (path) => (canSeeMoney ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, files, money, payments, costs, documents, milestones] = await Promise.all([
+  const [job, statuses, crew, files, money, payments, costs, documents, milestones, checks] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
@@ -1529,6 +1578,7 @@ async function jobScreen(me, id, message) {
     moneyCall('costs'),
     moneyCall('documents'),
     canSeeMoney ? api('GET', '/api/settings/milestones') : null,
+    moneyCall('checks'),
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1552,7 +1602,8 @@ async function jobScreen(me, id, message) {
       crewCard(job, crew, canEdit, reload),
       money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones),
       money && documentsCard(job, documents, canEditMoney),
-      money && costsCard(job, costs, canEditMoney, reload, files),
+      money && costsCard(job, costs, canEditMoney, reload, files, checks),
+      money && profitCard(money, costs, checks),
     ),
   );
 }
@@ -1993,6 +2044,176 @@ async function myWorkScreen(me, message) {
   );
 }
 
+// --- Checks (the check register) ------------------------------------------------
+// Every check the company writes, each tied to a job. Money, so only people
+// with financials.view get here; the server enforces it (src/services/checks.js).
+// Reads /api/checks, /api/checks/attachments and /api/projects (for the job
+// list); writes /api/checks and /api/checks/:id.
+
+// What the screen is showing: search text, job filter ('' all, 'none' no job,
+// or a job id), the check being edited and whether the add form is open.
+const checksView = { query: '', job: '', editing: null, adding: false };
+
+/** "2026-12" -> "December", with the year when it is not this year. */
+function monthName(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  const options = { month: 'long' };
+  if (y !== new Date().getFullYear()) options.year = 'numeric';
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, options);
+}
+
+/** The add / edit form for one check. Fields follow the spreadsheet register. */
+function checkForm(check, jobs, onDone) {
+  const input = (name, attrs = {}) => el('input', { name, value: check[name] ?? '', autocomplete: 'off', ...attrs });
+  // Active jobs, plus the check's own job if that one has since been archived.
+  const options = jobs.some((j) => j.id === check.projectId) || !check.projectId ? jobs : [...jobs, { id: check.projectId, name: check.projectName, jobNumber: check.jobNumber }];
+  const job = el(
+    'select',
+    { name: 'projectId' },
+    el('option', { value: '' }, 'No job'),
+    options.map((j) => el('option', { value: j.id, selected: j.id === check.projectId }, j.jobNumber ? `${j.jobNumber} · ${j.name}` : j.name)),
+  );
+  const form = el(
+    'form',
+    {
+      class: 'form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          const body = {
+            checkDate: form.checkDate.value,
+            checkNumber: form.checkNumber.value,
+            payee: form.payee.value,
+            amountCents: needDollars(form.amount.value, 'the amount'),
+            category: form.category.value,
+            description: form.description.value,
+            invoice: form.invoice.value,
+            projectId: job.value || null,
+          };
+          if (check.id) await api('PATCH', `/api/checks/${check.id}`, body);
+          else await api('POST', '/api/checks', body);
+          await onDone();
+        });
+      },
+    },
+    el('div', { class: 'grid-2' }, el('label', {}, 'Date', input('checkDate', { type: 'date', required: true, value: check.checkDate ?? today() })), el('label', {}, 'Check #', input('checkNumber', { maxlength: 20 }))),
+    el('label', {}, 'Payable to', input('payee', { required: true, maxlength: 120 })),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: check.amountCents == null ? '' : (check.amountCents / 100).toFixed(2) })), el('label', {}, 'Category', input('category', { maxlength: 80 }))),
+    el('label', {}, 'Job', job),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Description', input('description', { maxlength: 200 })), el('label', {}, 'Invoice', input('invoice', { maxlength: 60 }))),
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { type: 'submit', class: 'primary' }, 'Save'),
+      el('button', { type: 'button', onclick: () => onDone() }, 'Cancel'),
+      check.id &&
+        iconButton('trash', `Remove check ${checkTitle(check)}`, {
+          onclick: async () => {
+            if (!confirm(`Remove the check "${checkTitle(check)}"?`)) return;
+            await api('DELETE', `/api/checks/${check.id}`);
+            await onDone();
+          },
+        }),
+    ),
+  );
+  return form;
+}
+
+async function checksScreen(me, message) {
+  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  const canEdit = me.current.permissions.includes('financials.edit');
+  const [checks, files, jobs] = await Promise.all([api('GET', '/api/checks'), api('GET', '/api/checks/attachments'), api('GET', '/api/projects')]);
+  const problem = el('div', {});
+  const clips = { files, reload: redraw, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
+  const done = async () => {
+    checksView.editing = null;
+    checksView.adding = false;
+    await redraw();
+  };
+
+  // The checks left after the job filter and the search words.
+  const matching = () => {
+    const q = checksView.query.trim().toLowerCase();
+    return checks.filter((c) => {
+      if (checksView.job === 'none' ? c.projectId : checksView.job && c.projectId !== checksView.job) return false;
+      return !q || [c.payee, c.checkNumber, c.invoice, c.description, c.category, c.projectName, c.jobNumber].some((v) => (v ?? '').toLowerCase().includes(q));
+    });
+  };
+
+  // One filter per job that has checks, plus "No job" when some are untagged.
+  const jobsWithChecks = [...new Map(checks.filter((c) => c.projectId).map((c) => [c.projectId, c.projectName])).entries()];
+  const filter = (key, label, flagged) =>
+    el('button', { type: 'button', class: flagged ? 'filter flagged' : 'filter', 'aria-pressed': String(checksView.job === key), onclick: () => { checksView.job = key; redraw(); } }, label);
+
+  const search = el('input', {
+    type: 'search',
+    value: checksView.query,
+    placeholder: 'Search payee, check #, invoice',
+    'aria-label': 'Search checks',
+    oninput: () => {
+      checksView.query = search.value;
+      list.replaceChildren(...groups());
+    },
+  });
+
+  const card = (c) => {
+    if (canEdit && checksView.editing === c.id) return el('section', { class: 'card', 'aria-label': `Edit check ${checkTitle(c)}` }, checkForm(c, jobs, done));
+    const filed = clipFor(clips, 'check', c.id, checkTitle(c), canEdit);
+    return el(
+      'section',
+      { class: 'card', 'aria-label': checkTitle(c) },
+      el('div', { class: 'row' }, el('span', { class: 'name' }, checkTitle(c)), filed.clip, el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(c.amountCents))),
+      el(
+        'div',
+        { class: 'row' },
+        c.projectId ? el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName) : el('span', { class: 'chip off' }, 'No job'),
+        c.category && el('span', { class: 'chip tint' }, c.category),
+        el('span', { class: 'spacer' }),
+        canEdit && iconButton('pencil', `Edit check ${checkTitle(c)}`, { onclick: () => { checksView.editing = c.id; checksView.adding = false; redraw(); } }),
+      ),
+      el('span', { class: 'meta' }, [day(c.checkDate), c.description, c.invoice && `Inv ${c.invoice}`].filter(Boolean).join(' · ')),
+      filed.list,
+    );
+  };
+
+  // Newest month first, each under its own total.
+  const groups = () => {
+    const rows = matching();
+    if (rows.length === 0) return [el('p', { class: 'card meta center' }, checks.length === 0 ? 'No checks yet.' : 'No checks match.')];
+    const months = [...new Set(rows.map((c) => c.checkDate.slice(0, 7)))];
+    return months.flatMap((ym) => {
+      const inMonth = rows.filter((c) => c.checkDate.startsWith(ym));
+      return [
+        el('div', { class: 'card sum total' }, el('span', {}, `${monthName(ym)} · ${inMonth.length === 1 ? '1 check' : `${inMonth.length} checks`}`), el('b', {}, dollars(inMonth.reduce((sum, c) => sum + c.amountCents, 0)))),
+        ...inMonth.map(card),
+      ];
+    });
+  };
+  const list = el('div', { class: 'stack' }, groups());
+
+  show(
+    header('Checks', me),
+    nav('checks'),
+    el(
+      'main',
+      { class: 'main' },
+      message,
+      el('div', { class: 'toolbar' }, search, canEdit && iconButton('plus', 'Add a check', { class: 'primary', 'aria-pressed': String(checksView.adding), onclick: () => { checksView.adding = !checksView.adding; checksView.editing = null; redraw(); } })),
+      canEdit && checksView.adding && el('section', { class: 'card', 'aria-label': 'Add a check' }, checkForm({ projectId: checksView.job && checksView.job !== 'none' ? checksView.job : null }, jobs, done)),
+      (jobsWithChecks.length > 0 || checks.some((c) => !c.projectId)) &&
+        el(
+          'div',
+          { class: 'filters', role: 'group', 'aria-label': 'Show' },
+          filter('', 'All jobs'),
+          jobsWithChecks.map(([id, name]) => filter(id, name)),
+          checks.some((c) => !c.projectId) && filter('none', 'No job', true),
+        ),
+      problem,
+      list,
+    ),
+  );
+}
+
 // --- Settings ---------------------------------------------------------------
 // The company's own lists (owner and office) and company details (owner only).
 
@@ -2208,6 +2429,16 @@ async function settingsScreen(me, message, jumpTo) {
       el('p', { class: 'meta' }, 'These lists are your company’s own. Changes save as you make them.'),
       LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
       milestonesCard(milestones, reload),
+      // Where the check register is kept. The Google Sheet choice is shown so
+      // owners know it is coming; it cannot be picked until the Google
+      // connection exists, and the server has no setting for it yet.
+      el(
+        'section',
+        { class: 'card', 'aria-label': 'Check register' },
+        el('h2', {}, 'Check register'),
+        el('div', { class: 'opt on', role: 'img', 'aria-label': 'Kept in GroundUp: selected' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Kept in GroundUp'))),
+        el('div', { class: 'opt', role: 'img', 'aria-label': 'Synced from a Google Sheet: not connected yet' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Synced from a Google Sheet'), el('span', { class: 'meta' }, 'Not connected'))),
+      ),
       el(
         'section',
         { class: 'card' },

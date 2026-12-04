@@ -1,8 +1,9 @@
 // src/services/attachments.js
-// Files clipped to one line of a job: a schedule step, a payment or a cost.
+// Files clipped to one line: a schedule step, a payment or a cost on a job,
+// or a check in the check register (which may have no job).
 // Shown as the paper clip beside each line on the job page (public/app.js).
 // Serves /api/projects/:id/attachments and /api/attachments/:id in src/app.js.
-// Reads/writes: attachments (0013, 0014), audit_log; looks up project_tasks,
+// Reads/writes: attachments (0013, 0014, 0017), audit_log; looks up project_tasks,
 // project_payments and project_costs to find the line.
 //
 // Business rules:
@@ -28,8 +29,11 @@ const OWNERS = {
   task: { table: 'project_tasks', column: 'task_id', label: 'title' },
   payment: { table: 'project_payments', column: 'payment_id', label: 'title' },
   cost: { table: 'project_costs', column: 'cost_id', label: 'description' },
+  check: { table: 'checks', column: 'check_id', label: 'payee' },
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const LIST_COLUMNS = 'id, task_id AS "taskId", payment_id AS "paymentId", cost_id AS "costId", check_id AS "checkId", file_name AS "fileName", mime, size_bytes AS "sizeBytes"';
 
 const invalid = (message) => new HttpError(400, 'invalid_attachment', message);
 const notFound = () => new HttpError(404, 'attachment_not_found', 'This file no longer exists.');
@@ -72,23 +76,33 @@ function sniff(bytes, fileName) {
 export async function listAttachments(tx, projectId) {
   if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0) throw new HttpError(404, 'project_not_found');
   const { rows } = await tx.query(
-    `SELECT id, task_id AS "taskId", payment_id AS "paymentId", cost_id AS "costId", file_name AS "fileName", mime, size_bytes AS "sizeBytes"
-       FROM attachments WHERE project_id = $1 ORDER BY created_at`,
+    `SELECT ${LIST_COLUMNS} FROM attachments WHERE project_id = $1 ORDER BY created_at`,
     [projectId],
   );
   return rows;
 }
 
+/** Every file clipped to a check, for the Checks screen (money: row-level security requires financials.view). */
+export async function listCheckAttachments(tx) {
+  return (await tx.query(`SELECT ${LIST_COLUMNS} FROM attachments WHERE check_id IS NOT NULL ORDER BY created_at`)).rows;
+}
+
 /**
- * Clips a file to a step, payment or cost of this job.
- * @param input { ownerKind: 'task'|'payment'|'cost', ownerId, fileName, fileBase64 }
+ * Clips a file to a step, payment or cost of this job, or to a check.
+ * @param projectId the job; null only for ownerKind 'check', whose job (if any) is read from the check
+ * @param input { ownerKind: 'task'|'payment'|'cost'|'check', ownerId, fileName, fileBase64 }
  */
 export async function addAttachment(tx, ctx, projectId, input) {
   const owner = OWNERS[input.ownerKind];
-  if (!owner || typeof input.ownerId !== 'string' || !UUID.test(input.ownerId)) throw invalid('Choose the line to attach the file to.');
-  // The line must be one this person can see, on this job. Row-level security
-  // hides other companies' lines and, for money lines, everyone without financials.view.
-  const line = (await tx.query(`SELECT ${owner.label} AS label FROM ${owner.table} WHERE id = $1 AND project_id = $2`, [input.ownerId, projectId])).rows[0];
+  if (!owner || (input.ownerKind === 'check') !== (projectId === null) || typeof input.ownerId !== 'string' || !UUID.test(input.ownerId)) {
+    throw invalid('Choose the line to attach the file to.');
+  }
+  // The line must be one this person can see (and, for a job's lines, on this
+  // job). Row-level security hides other companies' lines and, for money
+  // lines, everyone without financials.view.
+  const line = projectId === null
+    ? (await tx.query('SELECT payee AS label, project_id FROM checks WHERE id = $1', [input.ownerId])).rows[0]
+    : (await tx.query(`SELECT ${owner.label} AS label, project_id FROM ${owner.table} WHERE id = $1 AND project_id = $2`, [input.ownerId, projectId])).rows[0];
   if (!line) throw new HttpError(404, 'line_not_found', 'That line no longer exists.');
 
   const fileName = typeof input.fileName === 'string' ? input.fileName.trim().slice(0, 200) : '';
@@ -104,8 +118,8 @@ export async function addAttachment(tx, ctx, projectId, input) {
   const { rows } = await tx.query(
     `INSERT INTO attachments (company_id, project_id, ${owner.column}, file_name, mime, size_bytes, file_base64, uploaded_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING id, task_id AS "taskId", payment_id AS "paymentId", cost_id AS "costId", file_name AS "fileName", mime, size_bytes AS "sizeBytes"`,
-    [ctx.companyId, projectId, input.ownerId, fileName, mime, bytes.length, input.fileBase64, ctx.userId],
+     RETURNING ${LIST_COLUMNS}`,
+    [ctx.companyId, line.project_id, input.ownerId, fileName, mime, bytes.length, input.fileBase64, ctx.userId],
   );
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'attachment.added', target: `${line.label}: ${fileName}` });
   return rows[0];

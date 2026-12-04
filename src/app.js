@@ -34,6 +34,7 @@ import * as projects from './services/projects.js';
 import * as money from './services/project-money.js';
 import * as documents from './services/documents.js';
 import * as attachments from './services/attachments.js';
+import * as checks from './services/checks.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
 
@@ -415,6 +416,39 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
     return pdf(c, await withTenant(db, ctx, (tx) => documents.getDocumentFile(tx, idParam(c, 'document_not_found'))));
   });
 
+  // --- Check register (money: same audience as payments and costs) -----------
+  const checkFields = (body) => ({
+    checkDate: body.checkDate,
+    checkNumber: body.checkNumber,
+    payee: body.payee,
+    amountCents: body.amountCents,
+    category: body.category,
+    description: body.description,
+    invoice: body.invoice,
+    projectId: body.projectId,
+  });
+
+  app.get('/api/checks', tenant('financials.view', (c, tx) => checks.listChecks(tx)));
+
+  // Registered before /api/checks/:id so "attachments" is not read as an id.
+  app.get('/api/checks/attachments', tenant('financials.view', (c, tx) => attachments.listCheckAttachments(tx)));
+
+  app.post('/api/checks', tenant('financials.edit', async (c, tx, ctx) => checks.createCheck(tx, ctx, checkFields(await jsonBody(c)))));
+
+  app.patch('/api/checks/:id', tenant('financials.edit', async (c, tx, ctx) =>
+    checks.updateCheck(tx, ctx, idParam(c, 'check_not_found'), checkFields(await jsonBody(c)))));
+
+  app.delete('/api/checks/:id', tenant('financials.edit', async (c, tx, ctx) => {
+    await checks.deleteCheck(tx, ctx, idParam(c, 'check_not_found'));
+  }));
+
+  app.post('/api/checks/:id/attachments', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return attachments.addAttachment(tx, ctx, null, { ownerKind: 'check', ownerId: idParam(c, 'check_not_found'), fileName: body.fileName, fileBase64: body.fileBase64 });
+  }));
+
+  app.get('/api/projects/:id/checks', tenant('financials.view', (c, tx) => checks.listChecks(tx, { projectId: idParam(c, 'project_not_found') })));
+
   // --- Files clipped to a step, payment or cost ------------------------------
   // A file is as visible as its line. The permission needed depends on the
   // kind of line, so these routes check it themselves; row-level security in
@@ -426,6 +460,8 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer() })
   app.post('/api/projects/:id/attachments', tenant('projects.view', async (c, tx, ctx) => {
     const body = await jsonBody(c);
     if (!mayChangeLine(ctx, body.ownerKind)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    // Checks have their own route above; this one is for a job's own lines.
+    if (body.ownerKind === 'check') throw new HttpError(400, 'invalid_attachment', 'Choose the line to attach the file to.');
     return attachments.addAttachment(tx, ctx, idParam(c, 'project_not_found'), {
       ownerKind: body.ownerKind,
       ownerId: body.ownerId,

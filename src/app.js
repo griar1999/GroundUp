@@ -403,7 +403,8 @@ export function createApp({ db, resolveSession, auth }) {
     const file = await withTenant(db, ctx, (tx) => attachments.getAttachmentFile(tx, idParam(c, 'attachment_not_found')));
     return c.body(file.bytes, 200, {
       'Content-Type': file.mime,
-      'Content-Disposition': `inline; filename="${file.fileName.replace(/[^\w. -]/g, '_')}"`,
+      // Only PDFs and pictures are shown in the browser; spreadsheets download.
+      'Content-Disposition': `${attachments.INLINE_TYPES.includes(file.mime) ? 'inline' : 'attachment'}; filename="${file.fileName.replace(/[^\w. -]/g, '_')}"`,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     });

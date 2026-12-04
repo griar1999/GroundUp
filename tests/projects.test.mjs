@@ -467,6 +467,21 @@ test('files clip to a step, payment or cost and are as visible as their line', a
   // The type comes from the file itself, and other files are refused.
   assert.equal((await attach('alice', 'task', step.id, 'page.pdf', b64('<html><script>alert(1)</script>'))).body.error, 'invalid_attachment');
   assert.equal((await attach('alice', 'task', step.id, 'big.pdf', pdf + 'A'.repeat(7 * 1024 * 1024))).status, 400);
+  // Excel and CSV are kept too, and always come back as a download.
+  const xlsx = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 1, 2]).toString('base64');
+  const sheet = (await attach('alice', 'task', step.id, 'takeoff.xlsx', xlsx)).body;
+  assert.equal(sheet.mime, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  const csv = (await attach('alice', 'task', step.id, 'Bid.CSV', b64('item,qty\nstuds,40\n'))).body;
+  assert.equal(csv.mime, 'text/csv');
+  const got = await call('alice', 'GET', `/api/attachments/${csv.id}/file`);
+  assert.match(got.headers.get('content-disposition'), /^attachment; filename="Bid.CSV"$/);
+  assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+  // A zip or a program renamed to look like a spreadsheet is refused.
+  assert.equal((await attach('alice', 'task', step.id, 'tool.zip', xlsx)).status, 400);
+  assert.equal((await attach('alice', 'task', step.id, 'fake.xlsx', b64('MZ program'))).status, 400);
+  assert.equal((await attach('alice', 'task', step.id, 'fake.csv', Buffer.from([0x4d, 0x5a, 0, 0, 1]).toString('base64'))).status, 400);
+  for (const id of [sheet.id, csv.id]) await call('alice', 'DELETE', `/api/attachments/${id}`);
+
   // The line must belong to the job named, and to a real kind of line.
   assert.equal((await attach('alice', 'task', step.id, 'x.pdf', pdf, other.id)).status, 404);
   assert.equal((await attach('alice', 'job', step.id, 'x.pdf', pdf)).status, 400);

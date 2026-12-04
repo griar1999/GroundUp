@@ -1027,14 +1027,25 @@ function addForm(key, fields, onSave) {
 const openClips = new Set();
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
-/** Opens a file that needs the company header, so it cannot be a plain link. */
-async function openFile(path) {
+// File types the phone's file chooser offers for a clip.
+const CLIP_TYPES = 'application/pdf,image/jpeg,image/png,.xlsx,.xls,.csv,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/** Opens a file that needs the company header, so it cannot be a plain link.
+    PDFs and pictures open in the browser; anything else (spreadsheets) is
+    saved to the device under its own name. */
+async function openFile(path, fileName) {
   const headers = {};
   const companyId = localStorage.getItem(COMPANY_KEY);
   if (companyId) headers['x-company-id'] = companyId;
   const res = await fetch(path, { headers });
   if (!res.ok) throw new Error('The file could not be opened.');
-  location.assign(URL.createObjectURL(await res.blob()));
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  if (['application/pdf', 'image/jpeg', 'image/png'].includes(blob.type)) return location.assign(url);
+  const link = el('a', { href: url, download: fileName });
+  document.body.append(link);
+  link.click();
+  link.remove();
 }
 
 /** Phone photos are often over the 5 MB limit; shrink big ones to a size that
@@ -1064,7 +1075,7 @@ function clipFor(ctx, kind, id, name, canEdit) {
   const key = `${kind}:${id}`;
   const picker = el('input', {
     type: 'file',
-    accept: 'application/pdf,image/jpeg,image/png',
+    accept: CLIP_TYPES,
     hidden: true,
     onchange: async () => {
       const chosen = picker.files[0];
@@ -1099,7 +1110,7 @@ function clipFor(ctx, kind, id, name, canEdit) {
             el(
               'li',
               {},
-              el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`).catch(ctx.fail) }, f.fileName),
+              el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`, f.fileName).catch(ctx.fail) }, f.fileName),
               canEdit &&
                 iconButton('trash', `Remove ${f.fileName}`, {
                   onclick: async () => {

@@ -31,11 +31,13 @@ test('a job can be created, edited, given checklist items and archived', async (
   const [permits, , construction] = await phases('alice');
 
   const made = await call('alice', 'POST', '/api/projects', {
-    name: '  Maple St. Remodel ', jobNumber: '24-017', clientName: 'J. Ortiz', address: '12 Maple St',
+    name: '  Maple St. Remodel ', jobNumber: '24-017', clientName: 'G Riar', address: '12 Maple St', state: 'CA', zip: '93311',
     phaseId: permits.id, startDate: '2026-03-03', endDate: '2026-05-15', notes: 'Kitchen and bath',
   });
   assert.equal(made.status, 200);
   assert.equal(made.body.name, 'Maple St. Remodel');
+  // Spaces inside a name are kept; only the ends are trimmed.
+  assert.deepEqual([made.body.clientName, made.body.state, made.body.zip], ['G Riar', 'CA', '93311']);
   // Dates come back exactly as entered, with no time-zone shift.
   assert.equal(made.body.startDate, '2026-03-03');
   assert.equal(made.body.endDate, '2026-05-15');
@@ -62,7 +64,7 @@ test('a job can be created, edited, given checklist items and archived', async (
   const board = (await call('alice', 'GET', '/api/projects')).body;
   assert.equal(board.length, 1);
   // Two added here plus the company's five starter steps.
-  assert.equal(board[0].taskCount, 7);
+  assert.equal(board[0].taskCount, 3);
   assert.equal(board[0].doneCount, 1);
 
   assert.equal((await call('alice', 'DELETE', `/api/tasks/${t2.id}`)).status, 204);
@@ -111,7 +113,7 @@ test('crew can see jobs but cannot change them, in the API or in the database', 
   const task = (await call('alice', 'POST', `/api/projects/${job.id}/tasks`, { title: 'Demo' })).body;
 
   assert.equal((await call('dana', 'GET', '/api/projects')).body.length, 1);
-  assert.equal((await call('dana', 'GET', `/api/projects/${job.id}`)).body.tasks.length, 6);
+  assert.equal((await call('dana', 'GET', `/api/projects/${job.id}`)).body.tasks.length, 2);
   assert.equal((await call('dana', 'POST', '/api/projects', { name: 'Mine' })).status, 403);
   assert.equal((await call('dana', 'PATCH', `/api/projects/${job.id}`, { name: 'Changed' })).status, 403);
   assert.equal((await call('dana', 'POST', `/api/projects/${job.id}/tasks`, { title: 'X' })).status, 403);
@@ -277,7 +279,8 @@ test('jobs sit in board groups and carry type, city, client PM, signature and wa
 test('a new job starts with the company\'s starter steps, and the board says what is next', async () => {
   const { call } = await setup();
   const steps = (await call('alice', 'GET', '/api/settings/statuses')).body.filter((l) => l.kind === 'step');
-  assert.ok(steps.length >= 3);
+  // A new company starts with a single starter step and writes its own.
+  assert.deepEqual(steps.map((s) => s.label), ['Construction start']);
   // The company can write its own steps; the next job uses them.
   assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'step', label: 'Final inspection' })).status, 200);
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626' })).body;
@@ -439,4 +442,66 @@ test('a crew member can be limited to assigned jobs, in the API and in the datab
   const aliceMember = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'alice@example.com');
   await call('alice', 'PATCH', `/api/members/${aliceMember.id}`, { jobScope: 'assigned' });
   assert.equal((await call('alice', 'GET', '/api/projects')).body.length, 2);
+});
+
+test('files clip to a step, payment or cost and are as visible as their line', async () => {
+  const { db, call, ctxFor } = await setup();
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Job one' })).body;
+  const other = (await call('alice', 'POST', '/api/projects', { name: 'Job two' })).body;
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractCents: 1000000 });
+  const payment = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Deposit', amountCents: 150000 })).body;
+  const cost = (await call('alice', 'POST', `/api/projects/${job.id}/costs`, { description: 'Permit', amountCents: 25000 })).body;
+  const step = job.tasks[0];
+  const b64 = (text) => Buffer.from(text, 'latin1').toString('base64');
+  const pdf = b64('%PDF-1.4 permit');
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64');
+  const attach = (user, ownerKind, ownerId, fileName, fileBase64, jobId = job.id) => call(user, 'POST', `/api/projects/${jobId}/attachments`, { ownerKind, ownerId, fileName, fileBase64 });
+
+  const onStep = await attach('alice', 'task', step.id, 'permit.pdf', pdf);
+  assert.equal(onStep.status, 200);
+  assert.deepEqual([onStep.body.taskId, onStep.body.mime, onStep.body.fileName], [step.id, 'application/pdf', 'permit.pdf']);
+  const onPayment = (await attach('alice', 'payment', payment.id, 'check.png', png)).body;
+  assert.equal(onPayment.mime, 'image/png');
+  const onCost = (await attach('alice', 'cost', cost.id, 'receipt.pdf', pdf)).body;
+
+  // The type comes from the file itself, and other files are refused.
+  assert.equal((await attach('alice', 'task', step.id, 'page.pdf', b64('<html><script>alert(1)</script>'))).body.error, 'invalid_attachment');
+  assert.equal((await attach('alice', 'task', step.id, 'big.pdf', pdf + 'A'.repeat(7 * 1024 * 1024))).status, 400);
+  // The line must belong to the job named, and to a real kind of line.
+  assert.equal((await attach('alice', 'task', step.id, 'x.pdf', pdf, other.id)).status, 404);
+  assert.equal((await attach('alice', 'job', step.id, 'x.pdf', pdf)).status, 400);
+
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/attachments`)).body.length, 3);
+  // Crew see the step's file, never the money files, and cannot add or remove.
+  const crewList = (await call('dana', 'GET', `/api/projects/${job.id}/attachments`)).body;
+  assert.deepEqual(crewList.map((a) => a.id), [onStep.body.id]);
+  const opened = await call('dana', 'GET', `/api/attachments/${onStep.body.id}/file`);
+  assert.deepEqual([opened.status, opened.body, opened.headers.get('content-type'), opened.headers.get('x-content-type-options')], [200, '%PDF-1.4 permit', 'application/pdf', 'nosniff']);
+  assert.equal((await call('dana', 'GET', `/api/attachments/${onPayment.id}/file`)).status, 404);
+  assert.equal((await call('dana', 'GET', `/api/attachments/${onCost.id}/file`)).status, 404);
+  assert.equal((await attach('dana', 'task', step.id, 'x.pdf', pdf)).status, 403);
+  assert.equal((await attach('dana', 'payment', payment.id, 'x.pdf', pdf)).status, 403);
+  assert.equal((await call('dana', 'DELETE', `/api/attachments/${onStep.body.id}`)).status, 404);
+  const ctx = await ctxFor('dana');
+  await withTenant(db, { ...ctx, jobScope: 'all' }, async (tx) => {
+    assert.equal((await tx.query('SELECT id FROM attachments')).rows.length, 1);
+  });
+  await assert.rejects(
+    withTenant(db, { ...ctx, jobScope: 'all' }, (tx) => tx.query(
+      "INSERT INTO attachments (company_id, project_id, task_id, file_name, mime, size_bytes, file_base64) VALUES ($1, $2, $3, 'x.pdf', 'application/pdf', 1, 'JQ==')",
+      [ctx.companyId, job.id, step.id])),
+    /row-level security/,
+  );
+  // A crew member limited to assigned jobs loses the file with the job.
+  await withTenant(db, { ...ctx, jobScope: 'assigned' }, async (tx) => {
+    assert.equal((await tx.query('SELECT id FROM attachments')).rows.length, 0);
+  });
+  // Another company sees nothing and cannot open the file.
+  assert.equal((await call('bob', 'GET', `/api/attachments/${onStep.body.id}/file`)).status, 404);
+  assert.equal((await call('bob', 'GET', `/api/projects/${job.id}/attachments`)).status, 404);
+
+  // Removing a file, and removing a line takes its files with it.
+  assert.equal((await call('alice', 'DELETE', `/api/attachments/${onPayment.id}`)).status, 204);
+  assert.equal((await call('alice', 'DELETE', `/api/costs/${cost.id}`)).status, 204);
+  assert.deepEqual((await call('alice', 'GET', `/api/projects/${job.id}/attachments`)).body.map((a) => a.id), [onStep.body.id]);
 });

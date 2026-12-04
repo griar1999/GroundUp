@@ -32,7 +32,9 @@ export function testApp(db, sessions) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();
-    return { status: res.status, body: text ? JSON.parse(text) : null, headers: res.headers };
+    // Files come back as bytes, not JSON; hand those to the test as text.
+    const isJson = (res.headers.get('content-type') ?? '').includes('json');
+    return { status: res.status, body: text ? (isJson ? JSON.parse(text) : text) : null, headers: res.headers };
   };
   return { app, call };
 }

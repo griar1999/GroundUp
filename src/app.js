@@ -33,6 +33,7 @@ import * as settings from './services/settings.js';
 import * as projects from './services/projects.js';
 import * as money from './services/project-money.js';
 import * as documents from './services/documents.js';
+import * as attachments from './services/attachments.js';
 import { listAudit } from './services/audit.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -242,6 +243,8 @@ export function createApp({ db, resolveSession, auth }) {
     clientName: body.clientName,
     address: body.address,
     city: body.city,
+    state: body.state,
+    zip: body.zip,
     clientPm: body.clientPm,
     clientPmPhone: body.clientPmPhone,
     groupId: body.groupId,
@@ -371,6 +374,46 @@ export function createApp({ db, resolveSession, auth }) {
     if (!ctx.permissions.includes('financials.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     return pdf(c, await withTenant(db, ctx, (tx) => documents.getDocumentFile(tx, idParam(c, 'document_not_found'))));
   });
+
+  // --- Files clipped to a step, payment or cost ------------------------------
+  // A file is as visible as its line. The permission needed depends on the
+  // kind of line, so these routes check it themselves; row-level security in
+  // 0013 enforces the same rule again.
+  const mayChangeLine = (ctx, kind) => ctx.permissions.includes(kind === 'task' ? 'projects.edit' : 'financials.edit');
+
+  app.get('/api/projects/:id/attachments', tenant('projects.view', (c, tx) => attachments.listAttachments(tx, idParam(c, 'project_not_found'))));
+
+  app.post('/api/projects/:id/attachments', tenant('projects.view', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    if (!mayChangeLine(ctx, body.ownerKind)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return attachments.addAttachment(tx, ctx, idParam(c, 'project_not_found'), {
+      ownerKind: body.ownerKind,
+      ownerId: body.ownerId,
+      fileName: body.fileName,
+      fileBase64: body.fileBase64,
+    });
+  }));
+
+  // Bytes, not JSON, so this route does the tenant steps itself. The type sent
+  // is the one the server worked out when the file was attached, and nosniff
+  // stops the browser from guessing another.
+  app.get('/api/attachments/:id/file', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const file = await withTenant(db, ctx, (tx) => attachments.getAttachmentFile(tx, idParam(c, 'attachment_not_found')));
+    return c.body(file.bytes, 200, {
+      'Content-Type': file.mime,
+      'Content-Disposition': `inline; filename="${file.fileName.replace(/[^\w. -]/g, '_')}"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+  });
+
+  // Removing needs the same permission as attaching; without it the database
+  // hides the row from the delete and the answer is "not found".
+  app.delete('/api/attachments/:id', tenant('projects.view', async (c, tx, ctx) => {
+    await attachments.deleteAttachment(tx, ctx, idParam(c, 'attachment_not_found'));
+  }));
 
   app.post('/api/documents/:id/link', tenant('financials.edit', (c, tx, ctx) => documents.renewLink(tx, ctx, idParam(c, 'document_not_found'))));
 

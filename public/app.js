@@ -32,6 +32,8 @@
 //   #/team                -> Team: members, and for owners the invite form
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
+//   job page, paper clips -> files on a step, payment or cost
+//                            (/api/projects/:id/attachments, /api/attachments/:id)
 //   #/settings            -> Settings: the company's lists (owner, office) and company
 //                            details (owner) (/api/settings/statuses,
 //                            /api/settings/milestones, GET/PATCH /api/company)
@@ -119,7 +121,20 @@ async function api(method, path, body) {
   const companyId = localStorage.getItem(COMPANY_KEY);
   if (companyId) headers['x-company-id'] = companyId;
   if (body !== undefined) headers['content-type'] = 'application/json';
-  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const send = () => fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  let res;
+  try {
+    res = await send();
+  } catch {
+    // The request never got an answer. Phones often drop an idle connection
+    // (Safari reports "Load failed"), so try once more before telling the person.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    try {
+      res = await send();
+    } catch {
+      throw new ApiError(0, 'offline', 'GroundUp could not be reached. Check your connection and try again.');
+    }
+  }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(res.status, data?.error, data?.message);
@@ -505,7 +520,7 @@ async function route() {
     // Crew open the app to find out where to be, so that is their first screen.
     if (!section && me.current.role === 'crew') return await myWorkScreen(me, message);
     if (section === 'schedule') return await scheduleScreen(me);
-    if (section === 'settings') return await settingsScreen(me, message);
+    if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
     if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
     if (section === 'jobs' && id && action === 'docs' && sub) return await documentScreen(me, id, sub);
@@ -596,6 +611,7 @@ const ICONS = {
   share: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6',
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
   copy: 'M9 9h10v11H9zM5 15V4h10',
+  clip: 'M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5',
   pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
   phone: 'M6 3h3l2 5-2.5 1.5a11 11 0 0 0 5 5L15 12l5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 4 5a2 2 0 0 1 2-2z',
@@ -811,8 +827,10 @@ function jobForm(job, labels, submitLabel, onSave, extra) {
     el('div', { class: 'grid-2' }, el('label', {}, 'Group', pick('groupId', 'group', 'No group')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Client', input('clientName', { maxlength: 120 })), el('label', {}, 'Client PM', input('clientPm', { maxlength: 120 }))),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Client PM phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'Job address', input('address', { maxlength: 200 }))),
-    el('div', { class: 'grid-2' }, el('label', {}, 'City', input('city', { maxlength: 80 })), el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set'))),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Client PM phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set'))),
+    el('label', {}, 'Job address', input('address', { maxlength: 200 })),
+    el('label', {}, 'City', input('city', { maxlength: 80 })),
+    el('div', { class: 'grid-2' }, el('label', {}, 'State', input('state', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('zip', { maxlength: 12, inputmode: 'numeric' }))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
     el('label', {}, 'Walk-through date', input('walkthroughDate', { type: 'date' })),
     el('label', {}, 'Notes', notes),
@@ -827,7 +845,7 @@ async function newJobScreen(me) {
   // A new job starts in the first board group, so it never lands under "No group" by accident.
   const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, 'Create job', async (body) => {
     const job = await api('POST', '/api/projects', body);
-    go(`#/jobs/${job.id}`, notice('Job created. Tap a dash on the schedule to set its date.'));
+    go(`#/jobs/${job.id}`);
   }, el('a', { class: 'button', href: '#/jobs' }, 'Cancel'));
   show(header('New job', me), nav('jobs'), el('main', { class: 'main' }, el('section', { class: 'card' }, form)));
   form.querySelector('input').focus();
@@ -887,7 +905,7 @@ function jobSummary(job, labels, canEdit) {
       fact('Client', job.clientName),
       fact('Client PM', job.clientPm),
       fact('Client PM phone', job.clientPmPhone && el('a', { href: telHref(job.clientPmPhone) }, job.clientPmPhone)),
-      fact('City', job.city),
+      fact('City', [job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')),
       fact('Type', labelById(labels, job.typeId)?.label),
       fact('Address', job.address),
       fact('Group', labelById(labels, job.groupId)?.label),
@@ -920,32 +938,41 @@ function tick(state, label, onclick) {
 }
 
 /**
- * A step's day shown as words ("Jan 7") that opens the phone's own date and
- * time picker when tapped, with no edit step in between. The real box sits
- * invisibly behind the words. A step always gets a day and a time together
- * (crew plan their morning around the time), so one picker sets both.
+ * A step's day shown as words ("Jan 7", or a dash when not set) that opens
+ * the phone's own date and time picker when tapped, with no edit step in
+ * between. The real date box lies invisibly over the words and takes the tap
+ * itself: iPhones only open a picker from a tap on the box, not from script.
+ * A step always gets a day and a time together (crew plan their morning
+ * around the time), so one picker sets both.
  */
 function dateButton(date, time, label, onPick) {
   const input = el('input', {
     type: 'datetime-local',
     class: 'picker',
     value: date ? `${date}T${time ?? '07:00'}` : '',
-    tabindex: '-1',
     'aria-label': label,
+    // Saved when the picker closes, not on every wheel turn while choosing.
+    onblur: () => commit(),
     onchange: () => {
-      const [d, t] = input.value.split('T');
-      onPick(d ? { dueDate: d, dueTime: t.slice(0, 5) } : { dueDate: null });
+      // Desktop browsers have no "close": a full value is the answer.
+      if (document.activeElement !== input) commit();
+    },
+    onclick: () => {
+      // Desktop browsers open the picker only from its small icon; ask for it.
+      try {
+        input.showPicker();
+      } catch {
+        // Not supported: the tap on the box has already opened it.
+      }
     },
   });
-  const open = () => {
-    // showPicker is missing on older phones; focusing the box opens it there.
-    try {
-      input.showPicker();
-    } catch {
-      input.focus();
-    }
+  const before = input.value;
+  const commit = () => {
+    if (input.value === before) return;
+    const [d, t] = input.value.split('T');
+    onPick(d ? { dueDate: d, dueTime: t.slice(0, 5) } : { dueDate: null });
   };
-  return el('span', { class: 'date-wrap' }, el('button', { type: 'button', class: 'date-btn', 'aria-label': `${label}: ${date ? day(date) : 'not set'}. Change`, onclick: open }, date ? day(date) : '—'), input);
+  return el('span', { class: 'date-wrap' }, el('span', { class: 'date-btn', 'aria-hidden': 'true' }, date ? day(date) : '—'), input);
 }
 
 /** The heading row of a job card: title, extras, then the add and edit icons. */
@@ -991,9 +1018,107 @@ function addForm(key, fields, onSave) {
   return form;
 }
 
+// --- Files clipped to a line ---------------------------------------------------
+// A paper clip beside each step, payment and cost: grey with no file, green
+// with one. Reads /api/projects/:id/attachments; the server decides who may
+// see or change which files (src/services/attachments.js).
+
+// Which lines have their file list open, as "<kind>:<line id>".
+const openClips = new Set();
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+/** Opens a file that needs the company header, so it cannot be a plain link. */
+async function openFile(path) {
+  const headers = {};
+  const companyId = localStorage.getItem(COMPANY_KEY);
+  if (companyId) headers['x-company-id'] = companyId;
+  const res = await fetch(path, { headers });
+  if (!res.ok) throw new Error('The file could not be opened.');
+  location.assign(URL.createObjectURL(await res.blob()));
+}
+
+/** Phone photos are often over the 5 MB limit; shrink big ones to a size that
+    still reads clearly (longest side 2000 px). Anything else is left alone. */
+async function shrinkPhoto(file) {
+  if (!file.type.startsWith('image/') || file.size < 1500000) return file;
+  try {
+    const picture = await createImageBitmap(file);
+    const scale = Math.min(1, 2000 / Math.max(picture.width, picture.height));
+    const canvas = el('canvas', { width: Math.round(picture.width * scale), height: Math.round(picture.height * scale) });
+    canvas.getContext('2d').drawImage(picture, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+    return blob ? new File([blob], file.name.replace(/\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  } catch {
+    return file;
+  }
+}
+
+/**
+ * The clip and file list for one line. Returns { clip, list }: the clip goes
+ * beside the line's name, the list (or null) under the line.
+ * @param ctx { job, files, reload, fail } shared by every line of the page
+ */
+function clipFor(ctx, kind, id, name, canEdit) {
+  const column = { task: 'taskId', payment: 'paymentId', cost: 'costId' }[kind];
+  const files = ctx.files.filter((f) => f[column] === id);
+  const key = `${kind}:${id}`;
+  const picker = el('input', {
+    type: 'file',
+    accept: 'application/pdf,image/jpeg,image/png',
+    hidden: true,
+    onchange: async () => {
+      const chosen = picker.files[0];
+      if (!chosen) return;
+      try {
+        const file = await shrinkPhoto(chosen);
+        if (file.size > MAX_FILE_BYTES) throw new Error('Files can be up to 5 MB.');
+        await api('POST', `/api/projects/${ctx.job.id}/attachments`, { ownerKind: kind, ownerId: id, fileName: file.name, fileBase64: await fileBase64(file) });
+        openClips.add(key);
+        await ctx.reload();
+      } catch (err) {
+        ctx.fail(err);
+      }
+    },
+  });
+  const count = files.length === 1 ? '1 file' : `${files.length} files`;
+  let clip;
+  if (files.length > 0) {
+    clip = iconButton('clip', `${name}: ${count}. Show`, { class: 'clip has', 'aria-expanded': String(openClips.has(key)), onclick: () => { openClips.has(key) ? openClips.delete(key) : openClips.add(key); redraw(); } });
+  } else if (canEdit) {
+    // Nothing attached yet: one tap goes straight to choosing a file.
+    clip = iconButton('clip', `Attach a file to ${name}`, { class: 'clip', onclick: () => picker.click() });
+  } else {
+    clip = el('span', { class: 'clip', role: 'img', 'aria-label': `${name}: no files` }, icon('clip'));
+  }
+  const list =
+    files.length > 0 && openClips.has(key)
+      ? el(
+          'ul',
+          { class: 'files', 'aria-label': `Files on ${name}` },
+          files.map((f) =>
+            el(
+              'li',
+              {},
+              el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`).catch(ctx.fail) }, f.fileName),
+              canEdit &&
+                iconButton('trash', `Remove ${f.fileName}`, {
+                  onclick: async () => {
+                    if (!confirm(`Remove the file "${f.fileName}"?`)) return;
+                    await api('DELETE', `/api/attachments/${f.id}`).catch(ctx.fail);
+                    await ctx.reload();
+                  },
+                }),
+            ),
+          ),
+          canEdit && el('li', {}, iconButton('plus', `Attach another file to ${name}`, { onclick: () => picker.click() })),
+        )
+      : null;
+  return { clip: [clip, picker], list };
+}
+
 /** The job's schedule: its steps in order, each with a tick and a date. One
     list replaces separate "scheduled" date and "delivered" status columns. */
-function schedule(job, canEdit, reload) {
+function schedule(job, canEdit, reload, files) {
   const key = `${job.id}:schedule`;
   const isEditing = canEdit && editing.has(key);
   const problem = el('div', {});
@@ -1009,7 +1134,10 @@ function schedule(job, canEdit, reload) {
   // The first step not yet done is the one in hand.
   const current = job.tasks.find((t) => !t.isDone);
 
+  const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
+
   const item = (task) => {
+    const filed = clipFor(clips, 'task', task.id, task.title, canEdit);
     const late = !task.isDone && task.dueDate && task.dueDate < today();
     const word = task.isDone ? 'Done' : late ? 'Late' : task.dueDate === today() ? 'Today' : task.dueDate ? 'Scheduled' : 'Not scheduled';
     const state = task.dueTime && !task.isDone ? `${word} · ${clock(task.dueTime)}` : word;
@@ -1024,13 +1152,19 @@ function schedule(job, canEdit, reload) {
       el(
         'div',
         { class: 'what' },
-        isEditing
-          ? el('input', { value: task.title, maxlength: 200, 'aria-label': `Name of step ${task.title}`, onchange: (e) => (e.target.value.trim() ? patch(task, { title: e.target.value }) : reload()) })
-          : el('b', {}, task.title),
+        el(
+          'div',
+          { class: 'title' },
+          isEditing
+            ? el('input', { value: task.title, maxlength: 200, 'aria-label': `Name of step ${task.title}`, onchange: (e) => (e.target.value.trim() ? patch(task, { title: e.target.value }) : reload()) })
+            : el('b', {}, task.title),
+          filed.clip,
+        ),
         el('span', { class: late ? 'flag' : '' }, state),
       ),
       canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
       isEditing && iconButton('trash', `Remove ${task.title}`, { onclick: () => act(() => api('DELETE', `/api/tasks/${task.id}`)) }),
+      filed.list,
     );
   };
 
@@ -1039,7 +1173,7 @@ function schedule(job, canEdit, reload) {
     { class: 'card', 'aria-label': 'Schedule' },
     cardHead('Schedule', key, canEdit, [], 'Add a step'),
     problem,
-    job.tasks.length === 0 && el('p', { class: 'meta' }, canEdit ? 'Nothing on the schedule yet. Tap + to add a step.' : 'Nothing on the schedule.'),
+    job.tasks.length === 0 && el('p', { class: 'meta' }, canEdit ? 'Nothing on the schedule yet.' : 'Nothing on the schedule.'),
     job.tasks.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Schedule' }, job.tasks.map(item)),
     canEdit && adding.has(key) &&
       addForm(
@@ -1077,7 +1211,7 @@ function crewCard(job, crew, canEdit, reload) {
     { class: 'card', 'aria-label': 'Crew' },
     cardHead('Crew', key, canEdit),
     problem,
-    !isEditing && on.length === 0 && el('p', { class: 'meta' }, canEdit ? 'Nobody is on this job yet. Tap the pencil to pick people.' : 'Nobody is on this job yet.'),
+    !isEditing && on.length === 0 && el('p', { class: 'meta' }, 'Nobody is on this job yet.'),
     !isEditing && on.length > 0 && el('div', { class: 'row' }, on.map((c) => el('span', { class: 'chip' }, c.name))),
     isEditing &&
       el(
@@ -1126,7 +1260,7 @@ const hiddenChip = () => el('span', { class: 'chip' }, 'Hidden from crew');
  * own milestones (Settings) or added by hand. Tapping a bill's tick moves it
  * one stage on: not billed -> billed -> received -> not billed.
  */
-function paymentsCard(job, money, payments, canEdit, reload) {
+function paymentsCard(job, money, payments, canEdit, reload, files, milestones) {
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
@@ -1165,7 +1299,10 @@ function paymentsCard(job, money, payments, canEdit, reload) {
       el('button', { type: 'submit', class: 'primary' }, 'Save'),
     );
 
+  const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
+
   const row = (p) => {
+    const filed = clipFor(clips, 'payment', p.id, p.title, canEdit);
     const waited = p.billedOn && !p.receivedOn ? daysBetween(p.billedOn, today()) : 0;
     const state = p.receivedOn ? `Received ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : 'Not billed';
     const next = p.receivedOn ? { billedOn: null } : p.billedOn ? { receivedOn: today() } : { billedOn: today() };
@@ -1174,7 +1311,7 @@ function paymentsCard(job, money, payments, canEdit, reload) {
       'li',
       { class: 'line' },
       tick(p.receivedOn ? 'done' : p.billedOn ? 'now' : '', canEdit ? `Mark ${p.title} ${nextWord}` : `${p.title}: ${state}`, canEdit && (() => act(() => api('PATCH', `/api/payments/${p.id}`, next)))),
-      el('div', { class: 'what' }, el('b', {}, p.title), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
+      el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
       el('span', { class: p.receivedOn ? 'when amount' : 'when' }, dollars(p.amountCents)),
       isEditing &&
         iconButton('trash', `Remove ${p.title}`, {
@@ -1182,6 +1319,7 @@ function paymentsCard(job, money, payments, canEdit, reload) {
             if (confirm(`Remove the payment "${p.title}"?`)) act(() => api('DELETE', `/api/payments/${p.id}`));
           },
         }),
+      filed.list,
     );
   };
 
@@ -1194,9 +1332,12 @@ function paymentsCard(job, money, payments, canEdit, reload) {
       el('span', { class: 'pay' }, el('span', {}, `Received ${contract ? Math.round((received / contract) * 100) : 0}%`), bar(received, contract), el('span', {}, `${dollars(received)} of ${dollars(contract)}`)),
     problem,
     payments.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, payments.map(row)),
-    // One tap splits the contract by the company's own milestones.
-    canEdit && payments.length === 0 && contract !== null &&
-      el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Fill in from your payment milestones'),
+    // With milestones set up, one tap splits the contract by them. Without,
+    // the same spot leads to where they are set up (Settings).
+    canEdit && payments.length === 0 && contract !== null && milestones.length > 0 &&
+      el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Use Milestone Payments'),
+    canEdit && payments.length === 0 && contract !== null && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
+      el('a', { class: 'link', href: '#/settings/milestones' }, 'Setup Milestone Payments'),
     canEdit && adding.has(key) &&
       addForm(
         key,
@@ -1214,7 +1355,7 @@ function paymentsCard(job, money, payments, canEdit, reload) {
 }
 
 /** The Costs card on a job: what was spent and who paid. Same audience as Payments. */
-function costsCard(job, costs, canEdit, reload) {
+function costsCard(job, costs, canEdit, reload, files) {
   const key = `${job.id}:costs`;
   const isEditing = canEdit && editing.has(key);
   const total = costs.reduce((sum, c) => sum + c.amountCents, 0);
@@ -1228,14 +1369,18 @@ function costsCard(job, costs, canEdit, reload) {
       problem.replaceChildren(notice(err.message, 'error'));
     }
   };
-  const row = (c) =>
-    el(
+  const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
+  const row = (c) => {
+    const filed = clipFor(clips, 'cost', c.id, c.description, canEdit);
+    return el(
       'li',
       { class: 'line' },
-      el('div', { class: 'what' }, el('b', {}, c.description), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate)].filter(Boolean).join(' · '))),
+      el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, c.description), filed.clip), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate)].filter(Boolean).join(' · '))),
       el('span', { class: 'when' }, dollars(c.amountCents)),
       isEditing && iconButton('trash', `Remove ${c.description}`, { onclick: () => remove(c) }),
+      filed.list,
     );
+  };
   return el(
     'section',
     { class: 'card', 'aria-label': 'Costs' },
@@ -1274,14 +1419,16 @@ async function jobScreen(me, id, message) {
   const canSeeMoney = me.current.permissions.includes('financials.view');
   // Money is not even requested for people who may not see it.
   const moneyCall = (path) => (canSeeMoney ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, money, payments, costs, documents] = await Promise.all([
+  const [job, statuses, crew, files, money, payments, costs, documents, milestones] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
     api('GET', `/api/projects/${id}/crew`),
+    api('GET', `/api/projects/${id}/attachments`),
     moneyCall('money'),
     moneyCall('payments'),
     moneyCall('costs'),
     moneyCall('documents'),
+    canSeeMoney ? api('GET', '/api/settings/milestones') : null,
   ]);
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
@@ -1301,11 +1448,11 @@ async function jobScreen(me, id, message) {
       message,
       job.archived && notice('This job is archived.'),
       jobSummary(job, statuses, canEdit),
-      schedule(job, canEdit, reload),
+      schedule(job, canEdit, reload, files),
       crewCard(job, crew, canEdit, reload),
-      money && paymentsCard(job, money, payments, canEditMoney, reload),
+      money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones),
       money && documentsCard(job, documents, canEditMoney),
-      money && costsCard(job, costs, canEditMoney, reload),
+      money && costsCard(job, costs, canEditMoney, reload, files),
     ),
   );
 }
@@ -1365,7 +1512,7 @@ function documentsCard(job, documents, canEdit) {
     'section',
     { class: 'card', 'aria-label': 'Documents' },
     cardHead('Documents', key, canEdit, [hiddenChip()], 'Send a document for signature', false),
-    documents.length === 0 && el('p', { class: 'meta' }, canEdit ? 'No contracts or change orders yet. Tap + to send one for signature.' : 'No contracts or change orders yet.'),
+    documents.length === 0 && el('p', { class: 'meta' }, canEdit ? 'No contracts or change orders yet.' : 'No contracts or change orders yet.'),
     documents.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Documents' }, documents.map(row)),
     canEdit && adding.has(key) &&
       addForm(
@@ -1697,7 +1844,7 @@ async function myWorkScreen(me, message) {
   };
   const card = (list) => {
     const job = list[0];
-    const place = [job.address, job.city].filter(Boolean).join(', ');
+    const place = [job.address, job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
     return el(
       'section',
       { class: 'card', 'aria-label': job.projectName },
@@ -1900,7 +2047,7 @@ function milestonesCard(milestones, reload) {
   );
   return el(
     'section',
-    { class: 'card', 'aria-label': 'Payment milestones' },
+    { class: 'card', 'aria-label': 'Payment milestones', 'data-card': 'milestones' },
     el('h2', {}, 'Payment milestones'),
     el('p', { class: 'meta' }, 'How you bill a contract, in order. Each is a share of the contract; a job’s payments are filled in from these and can then be changed on the job.'),
     problem,
@@ -1911,7 +2058,7 @@ function milestonesCard(milestones, reload) {
   );
 }
 
-async function settingsScreen(me, message) {
+async function settingsScreen(me, message, jumpTo) {
   if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
   const isOwner = me.current.role === 'owner';
   const [labels, company, milestones] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company'), api('GET', '/api/settings/milestones')]);
@@ -1962,6 +2109,8 @@ async function settingsScreen(me, message) {
       ),
     ),
   );
+  // Arriving from a job's "Setup Milestone Payments" link: go straight to that card.
+  if (jumpTo === 'milestones') document.querySelector('[data-card="milestones"]')?.scrollIntoView();
 }
 
 // --- Team -------------------------------------------------------------------

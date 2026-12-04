@@ -2,7 +2,7 @@
 // Jobs and their checklist items: the job board. Serves /api/projects and
 // /api/tasks in src/app.js, shown by the Jobs screens in public/app.js.
 // Reads/writes: projects, project_tasks, status_options (labels and starter
-// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010.
+// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010, 0012, 0013.
 //
 // Business rules:
 //   * Everyone in the company can see jobs (crew need them on site). Changing
@@ -32,6 +32,8 @@ const TEXT_FIELDS = [
   ['clientName', 'client_name', 120],
   ['address', 'address', 200],
   ['city', 'city', 80],
+  ['state', 'state', 40],
+  ['zip', 'zip', 12],
   ['clientPm', 'client_pm', 120],
   ['clientPmPhone', 'client_pm_phone', 40],
   ['notes', 'notes', 4000],
@@ -48,7 +50,7 @@ const LABEL_FIELDS = [
 
 const PROJECT_COLUMNS = `
   p.id, p.job_number AS "jobNumber", p.name, p.client_name AS "clientName", p.address,
-  p.city, p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
+  p.city, p.state, p.zip, p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
   p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
   p.notes, p.archived_at IS NOT NULL AS archived`;
@@ -172,7 +174,7 @@ export async function listProjects(tx, { archived = false } = {}) {
 export async function listSchedule(tx) {
   const { rows } = await tx.query(
     `SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", to_char(t.due_time, 'HH24:MI') AS "dueTime",
-            p.id AS "projectId", p.name AS "projectName", p.address, p.city, p.phase_id AS "phaseId",
+            p.id AS "projectId", p.name AS "projectName", p.address, p.city, p.state, p.zip, p.phase_id AS "phaseId",
             p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone",
             EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine
        FROM project_tasks t JOIN projects p ON p.id = t.project_id

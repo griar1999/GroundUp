@@ -113,7 +113,8 @@ export async function loadIdentity(db, session) {
       `SELECT m.company_id AS "companyId", c.name AS "companyName", m.role, m.title, m.granted_permissions AS grants,
               -- Only crew can be limited to their own jobs; anyone who runs
               -- jobs has to see them all, whatever an old setting says.
-              CASE WHEN m.role = 'crew' THEN m.job_scope ELSE 'all' END AS "jobScope",
+              -- An outside collaborator is always limited to the jobs they are put on.
+              CASE WHEN m.role = 'guest' THEN 'assigned' WHEN m.role = 'crew' THEN m.job_scope ELSE 'all' END AS "jobScope",
               p.name AS plan, p.modules AS "planModules", c.modules_off AS "modulesOff"
          FROM memberships m JOIN companies c ON c.id = m.company_id JOIN plans p ON p.id = c.plan_id
         WHERE m.user_id = $1 AND m.status = 'active'

@@ -15,10 +15,13 @@
 //   * Managing members and billing can never be granted. Only owners decide who
 //     has access, so nobody can grant access to themselves.
 
-export const ROLES = ['owner', 'office', 'pm', 'crew'];
+// 'guest' is an outside collaborator (architect, subcontractor, owner's rep):
+// sees only the jobs they are put on, never money, settings or the team
+// list, and cannot be granted more (db/migrations/0023_outside_collaborators.sql).
+export const ROLES = ['owner', 'office', 'pm', 'crew', 'guest'];
 
 const MATRIX = {
-  'projects.view': ['owner', 'office', 'pm', 'crew'],
+  'projects.view': ['owner', 'office', 'pm', 'crew', 'guest'],
   'projects.edit': ['owner', 'office', 'pm'],
   'financials.view': ['owner'],
   'financials.edit': ['owner'],
@@ -61,6 +64,7 @@ export function normalizeGrants(grants) {
 /** Role defaults plus this person's grants: what they may actually do. */
 export function effectivePermissions(role, grants = []) {
   if (!ROLES.includes(role)) return [];
-  const granted = new Set((grants ?? []).filter((g) => GRANTABLE.includes(g)));
+  // A guest never gets more than the role gives, whatever is stored.
+  const granted = new Set(role === 'guest' ? [] : (grants ?? []).filter((g) => GRANTABLE.includes(g)));
   return PERMISSIONS.filter((p) => can(role, p) || granted.has(p));
 }

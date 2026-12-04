@@ -6,6 +6,10 @@
 // Who may do what: every member can see the member list; only owners change
 // roles, titles, permission grants and job scope, disable people or invite. The API checks this first (permissions.js)
 // and row-level security enforces it again in the database.
+//
+// Outside collaborators (role 'guest') are invited to one job and put on it
+// when they accept; they see only their jobs and never the member list
+// (db/migrations/0023_outside_collaborators.sql).
 
 import { withSystem } from '../db/tenant.js';
 import { HttpError, isUniqueViolation } from '../errors.js';
@@ -73,6 +77,13 @@ export async function updateMember(tx, ctx, membershipId, { role, status, title,
 
   const owners = (await tx.query("SELECT count(*)::int AS n FROM memberships WHERE role = 'owner' AND status = 'active'")).rows[0].n;
   if (owners === 0) throw new HttpError(409, 'last_owner', 'A company must keep at least one active owner.');
+  // An outsider cannot hold extra permissions: someone turned into a guest
+  // loses their grants, and granting to a guest is refused.
+  if (rows[0].role === 'guest' && rows[0].grants.length > 0) {
+    if (grants !== undefined && cleanGrants.length > 0) throw new HttpError(400, 'guest_grants', 'An outside collaborator cannot be given extra permissions.');
+    await tx.query("UPDATE memberships SET granted_permissions = '{}' WHERE id = $1", [membershipId]);
+    rows[0].grants = [];
+  }
 
   await recordAudit(tx, {
     companyId: ctx.companyId,
@@ -88,18 +99,25 @@ export async function updateMember(tx, ctx, membershipId, { role, status, title,
  * Creates an invitation and returns the one-time token. The token is shown to
  * the caller once and only its hash is stored.
  */
-export async function createInvitation(tx, ctx, { email, role, jobScope = 'all' }) {
+export async function createInvitation(tx, ctx, { email, role, jobScope = 'all', projectId = null }) {
   if (!JOB_SCOPES.includes(jobScope)) throw new HttpError(400, 'invalid_job_scope');
   const cleanEmail = String(email ?? '').trim().toLowerCase();
   if (!EMAIL.test(cleanEmail) || cleanEmail.length > 254) throw new HttpError(400, 'invalid_email');
   if (!ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
+  // An outside collaborator is always invited to a job: without one they
+  // would join and see nothing.
+  const jobId = role === 'guest' ? projectId : null;
+  if (role === 'guest') {
+    const found = typeof jobId === 'string' && /^[0-9a-f-]{36}$/i.test(jobId) && (await tx.query('SELECT 1 FROM projects WHERE id = $1', [jobId])).rows.length > 0;
+    if (!found) throw new HttpError(400, 'job_required', 'Choose the job to invite them to.');
+  }
 
   const token = newToken();
   const { rows } = await tx.query(
-    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope)
-     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7)
-     RETURNING id, email, role, expires_at AS "expiresAt", job_scope AS "jobScope"`,
-    [ctx.companyId, cleanEmail, role, await sha256Hex(token), ctx.userId, INVITATION_DAYS, role === 'crew' ? jobScope : 'all'],
+    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope, project_id)
+     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7, $8)
+     RETURNING id, email, role, expires_at AS "expiresAt", job_scope AS "jobScope", project_id AS "projectId"`,
+    [ctx.companyId, cleanEmail, role, await sha256Hex(token), ctx.userId, INVITATION_DAYS, role === 'guest' ? 'assigned' : role === 'crew' ? jobScope : 'all', jobId],
   );
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invitation.created', target: cleanEmail, detail: { role } });
   return { ...rows[0], token };
@@ -107,7 +125,8 @@ export async function createInvitation(tx, ctx, { email, role, jobScope = 'all' 
 
 export async function listInvitations(tx) {
   const { rows } = await tx.query(
-    `SELECT id, email, role, job_scope AS "jobScope", expires_at AS "expiresAt", created_at AS "createdAt"
+    `SELECT id, email, role, job_scope AS "jobScope", expires_at AS "expiresAt", created_at AS "createdAt",
+            (SELECT p.name FROM projects p WHERE p.id = invitations.project_id) AS "jobName"
        FROM invitations WHERE accepted_at IS NULL AND expires_at > now() ORDER BY created_at DESC`,
   );
   return rows;
@@ -136,7 +155,7 @@ export async function acceptInvitation(db, session, token) {
   return withSystem(db, async (tx) => {
     const inv = (
       await tx.query(
-        `SELECT id, company_id, email, role, job_scope FROM invitations
+        `SELECT id, company_id, email, role, job_scope, project_id FROM invitations
           WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now() FOR UPDATE`,
         [tokenHash],
       )
@@ -149,6 +168,10 @@ export async function acceptInvitation(db, session, token) {
     } catch (err) {
       if (isUniqueViolation(err)) throw new HttpError(409, 'already_member', 'You are already a member of this company.');
       throw err;
+    }
+    // A guest lands on the job they were invited to.
+    if (inv.project_id) {
+      await tx.query('INSERT INTO project_assignments (company_id, project_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [inv.company_id, inv.project_id, user.id]);
     }
     await tx.query('UPDATE invitations SET accepted_at = now() WHERE id = $1', [inv.id]);
     await recordAudit(tx, { companyId: inv.company_id, actorUserId: user.id, action: 'invitation.accepted', target: inv.email, detail: { role: inv.role } });

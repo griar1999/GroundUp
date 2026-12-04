@@ -75,7 +75,8 @@ const SETUP_KEY = 'gu_setup';
 // localStorage: '1' when this device chose "Remember me" on the welcome screen.
 const REMEMBER_KEY = 'gu_remember';
 
-const ROLE_LABELS = { owner: 'Owner', office: 'Office', pm: 'Project manager', crew: 'Crew' };
+// guest: an architect, subcontractor or owner's rep who sees only their jobs.
+const ROLE_LABELS = { owner: 'Owner', office: 'Office', pm: 'Project manager', crew: 'Crew', guest: 'Outside collaborator' };
 
 // Suggestions only. The trade field is free text, so a company whose work is
 // not listed simply types it.
@@ -388,17 +389,23 @@ function companyStep(me, message) {
 
 // --- Invitations (shared by set-up step 2 and the Team screen) ---------------
 
-/** Email + role + Invite. Calls onCreated(link, email, emailed) after each invitation. */
-function inviteForm(onCreated) {
+/**
+ * Email + role + Invite. Calls onCreated(link, email, emailed) after each invitation.
+ * jobs: when given (Team screen), an outside collaborator can be invited to one of them.
+ */
+function inviteForm(onCreated, jobs = []) {
   const email = el('input', { type: 'email', name: 'email', required: true, autocomplete: 'off', inputmode: 'email' });
   // Crew is the default because most people a contractor invites are crew,
   // and it is the role that can see the least.
-  const role = el('select', { name: 'role' }, ['crew', 'pm', 'office', 'owner'].map((r) => el('option', { value: r }, ROLE_LABELS[r])));
+  const role = el('select', { name: 'role' }, ['crew', 'pm', 'office', 'owner', ...(jobs.length > 0 ? ['guest'] : [])].map((r) => el('option', { value: r }, ROLE_LABELS[r])));
   // Only crew can be limited to their own jobs; everyone else runs the
   // company's work and needs all of it, so the choice hides for other roles.
   const scope = scopeSelect('all');
   const scopeLabel = el('label', {}, 'Sees', scope);
-  role.addEventListener('change', () => { scopeLabel.hidden = role.value !== 'crew'; });
+  // An outside collaborator is invited to one job and sees nothing else.
+  const job = el('select', { name: 'projectId' }, jobs.map((j) => el('option', { value: j.id }, j.name)));
+  const jobLabel = el('label', { hidden: true }, 'Job', job);
+  role.addEventListener('change', () => { scopeLabel.hidden = role.value !== 'crew'; jobLabel.hidden = role.value !== 'guest'; });
   const form = el(
     'form',
     {
@@ -406,7 +413,7 @@ function inviteForm(onCreated) {
       onsubmit: (e) => {
         e.preventDefault();
         submitting(form, async () => {
-          const created = await api('POST', '/api/invitations', { email: email.value, role: role.value, jobScope: role.value === 'crew' ? scope.value : 'all' });
+          const created = await api('POST', '/api/invitations', { email: email.value, role: role.value, jobScope: role.value === 'crew' ? scope.value : 'all', projectId: role.value === 'guest' ? job.value : undefined });
           await onCreated(`${location.origin}/invite?token=${created.token}`, created.email, created.emailed);
         });
       },
@@ -414,6 +421,7 @@ function inviteForm(onCreated) {
     el('label', {}, 'Email', email),
     el('label', {}, 'Role', role),
     scopeLabel,
+    jobLabel,
     iconButton('plus', 'Invite', { type: 'submit', class: 'primary' }),
   );
   return form;
@@ -515,7 +523,7 @@ function nav(active) {
   const settings = session?.current?.permissions.includes('settings.manage');
   // The check register is money: only people who may see money get the tab.
   const money = session?.current?.permissions.includes('financials.view') && has('checks');
-  const strip = el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), tab('schedule', 'Schedule'), money && tab('checks', 'Checks'), tab('team', 'Team'), settings && tab('settings', 'Settings'));
+  const strip = el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('mywork', 'My work'), tab('jobs', 'Jobs'), tab('schedule', 'Schedule'), money && tab('checks', 'Checks'), session?.current?.permissions.includes('members.view') && tab('team', 'Team'), settings && tab('settings', 'Settings'));
   // On a narrow phone the strip slides; keep the current tab in view.
   // Only the strip moves (scrollIntoView would also scroll the page).
   queueMicrotask(() => {
@@ -557,7 +565,8 @@ async function route() {
     if (section === 'team') return await teamScreen(me, message);
     if (section === 'mywork') return await myWorkScreen(me, message);
     // Crew open the app to find out where to be, so that is their first screen.
-    if (!section && me.current.role === 'crew') return await myWorkScreen(me, message);
+    // Outside collaborators too: they are here for their own jobs.
+    if (!section && ['crew', 'guest'].includes(me.current.role)) return await myWorkScreen(me, message);
     if (section === 'schedule') return await scheduleScreen(me);
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings') return await settingsScreen(me, message, id);
@@ -3160,12 +3169,12 @@ function memberItem(member, me, canManage, reload) {
   );
 }
 
-function inviteSection(reload, invitations, created) {
+function inviteSection(reload, invitations, created, jobs) {
   return el(
     'section',
     { class: 'card' },
     el('h2', {}, 'Invite someone'),
-    inviteForm((link, email, emailed) => reload({ link, email, emailed })),
+    inviteForm((link, email, emailed) => reload({ link, email, emailed }), jobs),
     created && inviteLink(created.link, created.email, created.emailed),
     invitations.length > 0 &&
       el(
@@ -3181,6 +3190,7 @@ function inviteSection(reload, invitations, created) {
               el('span', { class: 'name' }, inv.email),
               el('span', { class: 'chip' }, ROLE_LABELS[inv.role] ?? inv.role),
               inv.role === 'crew' && el('span', { class: 'chip' }, SCOPE_LABELS[inv.jobScope]),
+              inv.jobName && el('span', { class: 'chip' }, inv.jobName),
               el('span', { class: 'spacer' }),
               iconButton('trash', `Cancel invitation for ${inv.email}`, {
                   onclick: async (e) => {
@@ -3198,10 +3208,13 @@ function inviteSection(reload, invitations, created) {
 }
 
 async function teamScreen(me, message, created) {
+  // Outside collaborators do not get the team list.
+  if (!me.current.permissions.includes('members.view')) return go('#/mywork');
   const canManage = me.current.permissions.includes('members.manage');
-  const [members, invitations] = await Promise.all([
+  const [members, invitations, jobs] = await Promise.all([
     api('GET', '/api/members'),
     canManage ? api('GET', '/api/invitations') : [],
+    canManage ? api('GET', '/api/projects') : [],
   ]);
   const reload = (justCreated) => teamScreen(me, null, justCreated);
   show(
@@ -3217,7 +3230,7 @@ async function teamScreen(me, message, created) {
         el('h2', {}, 'Members'),
         el('ul', { class: 'list', 'aria-label': 'Members' }, members.map((m) => memberItem(m, me, canManage, reload))),
       ),
-      canManage && inviteSection(reload, invitations, created),
+      canManage && inviteSection(reload, invitations, created, jobs),
     ),
   );
 }

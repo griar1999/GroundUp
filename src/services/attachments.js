@@ -1,0 +1,109 @@
+// src/services/attachments.js
+// Files clipped to one line of a job: a schedule step, a payment or a cost.
+// Shown as the paper clip beside each line on the job page (public/app.js).
+// Serves /api/projects/:id/attachments and /api/attachments/:id in src/app.js.
+// Reads/writes: attachments (0013), audit_log; looks up project_tasks,
+// project_payments and project_costs to find the line.
+//
+// Business rules:
+//   * A file is as visible as its line: step files follow the job (and a
+//     crew member's job scope); payment and cost files are money and need
+//     financials.view / financials.edit. Row-level security enforces this;
+//     this file only turns "nothing matched" into clear answers.
+//   * PDF, JPEG and PNG only, up to 5 MB. The type is decided from the file's
+//     first bytes, not from what the browser says, so a renamed file cannot
+//     be served as something it is not.
+//   * Files are added and removed, never edited.
+
+import { HttpError } from '../errors.js';
+import { recordAudit } from './audit.js';
+
+const MAX_BYTES = 5 * 1024 * 1024;
+// Which table each kind of line lives in, and the attachments column pointing at it.
+const OWNERS = {
+  task: { table: 'project_tasks', column: 'task_id', label: 'title' },
+  payment: { table: 'project_payments', column: 'payment_id', label: 'title' },
+  cost: { table: 'project_costs', column: 'cost_id', label: 'description' },
+};
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const invalid = (message) => new HttpError(400, 'invalid_attachment', message);
+const notFound = () => new HttpError(404, 'attachment_not_found', 'This file no longer exists.');
+
+function bytesOf(base64) {
+  let binary;
+  try {
+    binary = atob(base64);
+  } catch {
+    throw invalid('The file could not be read. Try attaching it again.');
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** The file's real type from its first bytes, or null if it is not one we keep. */
+function sniff(bytes) {
+  const starts = (...sig) => sig.every((b, i) => bytes[i] === b);
+  if (starts(0x25, 0x50, 0x44, 0x46)) return 'application/pdf';
+  if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+  return null;
+}
+
+/** Every file on a job that this person may see, without the file contents. */
+export async function listAttachments(tx, projectId) {
+  if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0) throw new HttpError(404, 'project_not_found');
+  const { rows } = await tx.query(
+    `SELECT id, task_id AS "taskId", payment_id AS "paymentId", cost_id AS "costId", file_name AS "fileName", mime, size_bytes AS "sizeBytes"
+       FROM attachments WHERE project_id = $1 ORDER BY created_at`,
+    [projectId],
+  );
+  return rows;
+}
+
+/**
+ * Clips a file to a step, payment or cost of this job.
+ * @param input { ownerKind: 'task'|'payment'|'cost', ownerId, fileName, fileBase64 }
+ */
+export async function addAttachment(tx, ctx, projectId, input) {
+  const owner = OWNERS[input.ownerKind];
+  if (!owner || typeof input.ownerId !== 'string' || !UUID.test(input.ownerId)) throw invalid('Choose the line to attach the file to.');
+  // The line must be one this person can see, on this job. Row-level security
+  // hides other companies' lines and, for money lines, everyone without financials.view.
+  const line = (await tx.query(`SELECT ${owner.label} AS label FROM ${owner.table} WHERE id = $1 AND project_id = $2`, [input.ownerId, projectId])).rows[0];
+  if (!line) throw new HttpError(404, 'line_not_found', 'That line no longer exists.');
+
+  const fileName = typeof input.fileName === 'string' ? input.fileName.trim().slice(0, 200) : '';
+  if (!fileName) throw invalid('The file needs a name.');
+  if (typeof input.fileBase64 !== 'string' || input.fileBase64.length === 0) throw invalid('Choose a file to attach.');
+  // Four base64 characters hold three bytes: refuse oversize before decoding.
+  if (input.fileBase64.length > Math.ceil(MAX_BYTES / 3) * 4) throw invalid('Files can be up to 5 MB.');
+  const bytes = bytesOf(input.fileBase64);
+  if (bytes.length < 1 || bytes.length > MAX_BYTES) throw invalid('Files can be up to 5 MB.');
+  const mime = sniff(bytes);
+  if (!mime) throw invalid('Attach a PDF, a JPEG photo or a PNG image.');
+
+  const { rows } = await tx.query(
+    `INSERT INTO attachments (company_id, project_id, ${owner.column}, file_name, mime, size_bytes, file_base64, uploaded_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING id, task_id AS "taskId", payment_id AS "paymentId", cost_id AS "costId", file_name AS "fileName", mime, size_bytes AS "sizeBytes"`,
+    [ctx.companyId, projectId, input.ownerId, fileName, mime, bytes.length, input.fileBase64, ctx.userId],
+  );
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'attachment.added', target: `${line.label}: ${fileName}` });
+  return rows[0];
+}
+
+/** The file itself, for someone who may see its line. */
+export async function getAttachmentFile(tx, id) {
+  const row = (await tx.query('SELECT file_name, mime, file_base64 FROM attachments WHERE id = $1', [id])).rows[0];
+  if (!row) throw notFound();
+  return { fileName: row.file_name, mime: row.mime, bytes: bytesOf(row.file_base64) };
+}
+
+export async function deleteAttachment(tx, ctx, id) {
+  const { rows } = await tx.query('DELETE FROM attachments WHERE id = $1 RETURNING file_name', [id]);
+  // Not found covers "not yours to remove" too: row-level security hides the row.
+  if (rows.length === 0) throw notFound();
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'attachment.removed', target: rows[0].file_name });
+}

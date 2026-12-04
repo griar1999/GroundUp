@@ -354,15 +354,18 @@ a.card.job { gap: 6px; }
 
 /* A date shown as words; tapping it opens the phone's date picker, which
    belongs to the invisible date box behind it. */
-.date-wrap { position: relative; flex: 0 0 auto; }
-.date-btn { border-color: transparent; background: transparent; padding: 4px 8px; font-size: 13px; font-weight: 500; color: var(--muted); min-width: 56px; justify-content: flex-end; }
-.date-btn:hover { background: var(--bg); color: var(--text); }
-input.picker { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+.date-wrap { position: relative; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: flex-end; min-width: 56px; min-height: 44px; border-radius: 8px; }
+.date-wrap:hover { background: var(--bg); }
+.date-wrap:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.date-btn { padding: 4px 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
+/* The real date box covers the words and is see-through, so the tap lands on
+   it and the phone opens its own picker. */
+input.picker { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; min-width: 0; padding: 0; border: 0; opacity: 0; cursor: pointer; -webkit-appearance: none; appearance: none; }
 
 /* An add form opened inside a card. */
 .form.add { border-top: 1px solid #eceff0; padding-top: 10px; }
 .grid-2 input, .grid-3 input { min-width: 0; }
-button.link { border: 0; background: transparent; color: var(--focus); font-weight: 600; padding: 0 2px; justify-self: start; text-decoration: underline; }
+button.link, a.link { border: 0; background: transparent; color: var(--focus); font-weight: 600; padding: 0 2px; justify-self: start; text-decoration: underline; }
 
 /* Settings: a milestone is a name, its percent, and remove, on one row. */
 .milestone-main { display: flex; align-items: center; gap: 8px; }
@@ -391,3 +394,26 @@ input[type="file"] { padding: 6px; }
 label.sees { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); margin-top: 4px; }
 label.sees select { flex: 0 1 220px; min-width: 0; }
 [hidden] { display: none !important; }
+
+/* iPhone date boxes size themselves by their contents and center the text,
+   which pushed "End date" off the screen. Make them behave like other boxes. */
+input[type="date"], input[type="datetime-local"], input[type="time"] { -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%; text-align: left; }
+input::-webkit-date-and-time-value { text-align: left; }
+.grid-2 > *, .grid-3 > *, .form > * { min-width: 0; }
+
+/* Job page: the back link sits close under the tabs. */
+a.back { margin: -10px 0 -8px; }
+
+/* Paper clip beside a line's name: grey with no file, green with one. */
+.line { flex-wrap: wrap; }
+.line .title { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.line .title b, .line .title input { min-width: 0; }
+.clip { color: #9aa0a6; border-color: transparent; background: transparent; margin: -8px 0; }
+.clip.has { color: #17803d; }
+span.clip { display: inline-flex; align-items: center; justify-content: center; width: 28px; }
+.clip svg { width: 18px; height: 18px; }
+.files { flex: 0 0 100%; list-style: none; margin: 0 0 6px; padding: 0 0 0 40px; display: grid; gap: 2px; }
+.files li { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.files .link { flex: 1 1 0; min-width: 0; text-align: left; overflow-wrap: anywhere; min-height: 40px; }
+a.link { display: inline-flex; align-items: center; min-height: 40px; }
+.files .link { justify-content: flex-start; }

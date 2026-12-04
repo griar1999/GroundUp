@@ -15,12 +15,10 @@ export const DEFAULT_STATUS_OPTIONS = [
   { kind: 'type', label: 'Remodel', color: '#fdab3d' },
 
   // Starter schedule: copied onto each new job (src/services/projects.js).
-  // Keep in step with the seed in db/migrations/0010_schedule_payments_costs.sql.
-  { kind: 'step', label: 'Permits approved', color: '#9aa0a6' },
-  { kind: 'step', label: 'Floor delivery', color: '#9aa0a6' },
+  // One step only, so a new company starts clean and adds its own under
+  // Settings. Companies that already existed keep the longer list they were
+  // given by db/migrations/0010_schedule_payments_costs.sql.
   { kind: 'step', label: 'Construction start', color: '#9aa0a6' },
-  { kind: 'step', label: 'Fixtures delivery', color: '#9aa0a6' },
-  { kind: 'step', label: 'Walk-through', color: '#9aa0a6' },
 
   { kind: 'phase', label: 'Permits w/ City', color: '#c4a484' },
   { kind: 'phase', label: 'Permits Approved', color: '#9acd32' },

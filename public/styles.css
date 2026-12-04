@@ -199,17 +199,12 @@ button.small { padding: 4px 12px; font-size: 14px; }
 label.check { display: flex; align-items: center; gap: 10px; min-height: 40px; text-align: left; color: var(--text); font-size: 15px; cursor: pointer; }
 label.check input { width: 22px; height: 22px; min-height: 0; padding: 0; flex: 0 0 auto; accent-color: var(--accent); }
 
-/* Section tabs under the header (Jobs, Team). Always visible: no menu to open. */
-/* Five tabs must stay on one line on a phone: names never break, the strip
-   tightens on narrow screens and, as a last resort, slides sideways by itself
-   without making the page scroll. */
-.tabs { display: flex; gap: 4px; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
-.tab { white-space: nowrap; flex: 0 0 auto; }
-@media (max-width: 420px) {
-  .tabs { gap: 0; padding: 0 2px; }
-  .tabs .tab { padding: 0 6px; font-size: 14px; }
-}
+/* A small tab strip under the header. Only the Metivo admin screen uses it
+   now (Companies, Plans); the app's own sections are in .menu further down. */
+.tabs { display: flex; gap: 4px; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .tab {
+  white-space: nowrap;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   min-height: 44px;

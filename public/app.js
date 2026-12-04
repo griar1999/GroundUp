@@ -3962,6 +3962,28 @@ function connectionsPanel(linked, base = '#/settings/connections') {
  * last synced, sync now, and which QuickBooks customer or project each job is.
  * Metivo matches jobs by project number; a person can change any of them.
  */
+/** The Google connection's check register: when the sheet was last read, and a sync icon (GET /api/sheets, POST /api/sheets/sync). */
+async function sheetSync(redraw) {
+  const s = await api('GET', '/api/sheets');
+  if (!s.hasSheet) return [];
+  const problem = el('div', {}, s.syncError && notice(s.syncError, 'error'));
+  const button = iconButton('refresh', 'Read the check register now', {
+    onclick: async () => {
+      button.disabled = true;
+      try {
+        const done = await api('POST', '/api/sheets/sync');
+        toast(`${done.added} added · ${done.duplicates} already there${done.skipped ? ` · ${done.skipped} skipped` : ''}`);
+        await redraw();
+      } catch (err) {
+        button.disabled = false;
+        problem.replaceChildren(notice(err.message, 'error'));
+      }
+    },
+  });
+  const when = s.syncedAt ? `Read ${new Date(s.syncedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Not read yet';
+  return [el('section', { class: 'card', 'aria-label': 'Check register' }, el('div', { class: 'row' }, el('h2', {}, 'Check register'), el('span', { class: 'meta' }, when), el('span', { class: 'spacer' }), button), problem)];
+}
+
 /** The Dropbox connection's status: job files copied, still waiting, and the last problem (GET /api/dropbox). */
 async function dropboxCopies() {
   const s = await api('GET', '/api/dropbox');
@@ -4095,6 +4117,7 @@ async function connectionScreen(me, provider) {
       ),
       ...(provider === 'quickbooks' && c.connected && manages ? await quickbooksLinks(() => connectionScreen(me, provider)) : []),
       ...(provider === 'dropbox' && c.connected && manages ? await dropboxCopies() : []),
+      ...(provider === 'gdrive' && c.connected && manages ? await sheetSync(() => connectionScreen(me, provider)) : []),
     ),
   );
 }

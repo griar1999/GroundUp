@@ -16,6 +16,8 @@
 //                              connected services (src/services/connections.js)
 //   DROPBOX_CLIENT_ID / DROPBOX_CLIENT_SECRET  secrets of Metivo's Dropbox app;
 //                              without them Dropbox cannot be connected
+//   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET  secrets of Metivo's Google sign-in
+//                              (Sheets read-only, Drive files it adds itself)
 //   QUICKBOOKS_CLIENT_ID / QUICKBOOKS_CLIENT_SECRET  secrets of Metivo's own Intuit
 //                              app (never Tobi's); QUICKBOOKS_ENV = "sandbox"
 //                              while they are development keys
@@ -34,6 +36,7 @@ import { createWorkos } from './auth/workos.js';
 import { poolDb } from './db/postgres.js';
 import { createConnectors } from './services/connections.js';
 import { copyAll } from './services/dropbox.js';
+import { importAll } from './services/sheets.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
 import { syncAll } from './services/quickbooks.js';
@@ -63,6 +66,8 @@ export default {
       // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.
       // Job files still waiting for their Dropbox copy (turned on later, or Dropbox was unreachable).
       console.log(`Files copied to Dropbox: ${await copyAll({ db, connectors: createConnectors(env), files: r2Storage(env.FILES) })}`);
+      // Check registers kept in Google Sheets are read in daily too.
+      console.log(`Checks read from Google Sheets: ${await importAll({ db, connectors: createConnectors(env) })}`);
       console.log(`QuickBooks companies synced: ${await syncAll({ db, connectors: createConnectors(env) })}`);
     } finally {
       ctx.waitUntil(db.end());

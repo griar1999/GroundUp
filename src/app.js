@@ -45,6 +45,7 @@ import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
 import * as dropbox from './services/dropbox.js';
+import * as sheets from './services/sheets.js';
 import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
 import { moduleForPath } from './modules.js';
@@ -722,6 +723,13 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
   // are written and cleared on the system path only: the app role cannot read them.
   const connectionPeople = ['settings.manage', 'projects.edit'];
   app.get('/api/dropbox', tenant('settings.manage', (c, tx) => dropbox.copyStatus(tx)));
+  // The check register kept in a Google Sheet (read-only; src/services/sheets.js).
+  app.get('/api/sheets', tenant('settings.manage', (c, tx) => sheets.status(tx)));
+  app.post('/api/sheets/sync', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('settings.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return c.json(await sheets.importChecks({ db, connectors }, ctx.companyId, ctx.userId));
+  });
   app.get('/api/connections', tenant(connectionPeople, (c, tx, ctx) => connections.listConnections(tx, ctx, connectors)));
   app.put('/api/connections/:provider', tenant(connectionPeople, async (c, tx, ctx) => connections.saveSettings(tx, ctx, c.req.param('provider'), await jsonBody(c))));
   app.post('/api/connections/:provider/connect', async (c) => {

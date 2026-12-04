@@ -17,7 +17,7 @@
 //   * A service can be connected only once Metivo is registered with it (its
 //     client id and secret are set on the server). Until then it is listed as
 //     not connected and "Connect" answers that it is not available yet.
-//     Dropbox and QuickBooks are wired up; the others get their sign-in
+//     Dropbox, QuickBooks and Google are wired up; the others get their sign-in
 //     added as each registration is done.
 //   * The choices on a connection's screen (settings) are saved now; the
 //     work they switch on (reading the bid folder, sending invoices to
@@ -32,7 +32,7 @@ const STATE_MINUTES = 10;
 export const PROVIDERS = {
   dropbox: { label: 'Dropbox', group: 'Files', options: { bidFolder: ['path', 'Folder for new bid plans'], copyJobFiles: ['switch', 'Copy job files to Dropbox'] } },
   box: { label: 'Box', group: 'Files', options: { copyJobFiles: ['switch', 'Copy job files to Box'] } },
-  gdrive: { label: 'Google Drive', group: 'Files', options: { copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
+  gdrive: { label: 'Google Drive', group: 'Files', options: { checkSheet: ['sheet', 'Check register spreadsheet'], copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
   gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { showOnJobs: ['switch', 'Show e-mail on jobs'] } },
   quickbooks: { label: 'QuickBooks', group: 'Accounting and bank', options: { invoices: ['switch', 'Invoices'], payments: ['switch', 'Payments received'], costs: ['switch', 'Costs and checks'] } },
   plaid: { label: 'Plaid', group: 'Accounting and bank', options: { matchPayments: ['switch', 'Match deposits to invoices'] } },
@@ -140,6 +140,51 @@ export function createConnectors(env = {}, fetchFn = fetch) {
           body: JSON.stringify({ token: tokens.refreshToken }),
         }),
     },
+    // Google (Drive and Sheets), one sign-in for both. Metivo asks to read
+    // spreadsheets (the check register) and to manage only the files it adds
+    // itself (drive.file); it cannot see the rest of the Drive. access_type
+    // "offline" with prompt "consent" is what makes Google hand back a
+    // refresh token every time.
+    gdrive: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && {
+      authorize: (state, redirect) =>
+        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.file', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+      async exchange(code, redirect) {
+        const res = await fetchFn('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ code, grant_type: 'authorization_code', redirect_uri: redirect, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Google did not accept the sign-in. Try again.');
+        const tokens = await res.json();
+        if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Metivo to stay connected. Try again.');
+        const who = await fetchFn('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tokens.access_token}` } });
+        const account = who.ok ? await who.json() : {};
+        return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token }, accountLabel: account.email || 'Google account' };
+      },
+      // A fresh one-hour access token; Google's refresh token stays the same.
+      async refresh(tokens) {
+        const res = await fetchFn('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Google Drive needs to be connected again.');
+        return { accessToken: (await res.json()).access_token, refreshToken: tokens.refreshToken };
+      },
+      // Read-only: a spreadsheet's tabs, as [{ gid, title }]. The id was checked to be letters, digits, - and _ only.
+      async tabs(tokens, id) {
+        const res = await fetchFn(`https://sheets.googleapis.com/v4/spreadsheets/${id}?fields=${encodeURIComponent('sheets.properties(sheetId,title)')}`, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (!res.ok) throw new HttpError(502, 'sheet_failed', res.status === 403 || res.status === 404 ? 'The connected Google account cannot open that spreadsheet.' : 'The spreadsheet could not be read. Try again.');
+        return ((await res.json()).sheets ?? []).map((s) => ({ gid: s.properties.sheetId, title: s.properties.title }));
+      },
+      // Read-only: every cell of one tab, as the text the sheet shows.
+      async values(tokens, id, title) {
+        const res = await fetchFn(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values/${encodeURIComponent(`'${title.replace(/'/g, "''")}'`)}`, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (!res.ok) throw new HttpError(502, 'sheet_failed', 'The spreadsheet could not be read. Try again.');
+        return (await res.json()).values ?? [];
+      },
+      revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
+    },
   };
   const key = env.CONNECTIONS_KEY ? crypto.subtle.importKey('raw', unb64(env.CONNECTIONS_KEY), 'AES-GCM', false, ['encrypt', 'decrypt']) : null;
   return {
@@ -193,7 +238,12 @@ export async function saveSettings(tx, ctx, provider, input) {
   for (const [key, [kind]] of Object.entries(p.options)) {
     const value = input?.[key];
     if (kind === 'switch') settings[key] = value === true;
-    else {
+    else if (kind === 'sheet') {
+      // The link from the browser's address bar; only a Google Sheets address is kept.
+      const link = typeof value === 'string' ? value.trim() : '';
+      if (link.length > 300 || (link && !/^https:\/\/docs\.google\.com\/spreadsheets\/d\/[A-Za-z0-9_-]{20,100}(?:[/?#]|$)/.test(link))) throw new HttpError(400, 'invalid_connection', 'Paste the link to the Google Sheet (it starts with https://docs.google.com/spreadsheets/d/).');
+      settings[key] = link;
+    } else {
       const path = typeof value === 'string' ? value.trim() : '';
       if (path.length > 300 || (path && !path.startsWith('/'))) throw new HttpError(400, 'invalid_connection', 'A folder starts with / and is at most 300 characters.');
       settings[key] = path;

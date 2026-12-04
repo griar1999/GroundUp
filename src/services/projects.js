@@ -193,7 +193,7 @@ export async function listSchedule(tx) {
 export async function getProject(tx, id) {
   const project = (await tx.query(`SELECT ${PROJECT_COLUMNS} FROM projects p WHERE p.id = $1`, [id])).rows[0];
   if (!project) throw new HttpError(404, 'project_not_found');
-  const tasks = (await tx.query(`SELECT ${TASK_COLUMNS} FROM project_tasks WHERE project_id = $1 ORDER BY sort_order, created_at`, [id])).rows;
+  const tasks = (await tx.query(`SELECT ${TASK_COLUMNS} FROM project_tasks WHERE project_id = $1 ORDER BY due_date NULLS LAST, due_time NULLS LAST, sort_order, created_at`, [id])).rows;
   return { ...project, tasks };
 }
 

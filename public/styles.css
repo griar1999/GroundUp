@@ -324,9 +324,14 @@ h2.flag { font-weight: 700; }
 .card.job { gap: 6px; }
 /* Phase and status pickers on the card: chip-shaped, as tall as any control.
    They may shrink (cutting the text with …) but never push the card wider. */
-select.pill { flex: 0 1 auto; width: auto; min-width: 0; max-width: 100%; min-height: 40px; padding: 0 4px 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; text-overflow: ellipsis; overflow: hidden; }
+/* A narrow pill with one small arrow, so two pickers fit beside the job name. The picker itself reaches a little past the pill above and below to keep a 40px touch target. */
+.pill.pick-over { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 100%; min-height: 32px; padding: 0 22px 0 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap; background: #fff url(/chevron.svg) no-repeat right 8px center / 10px 10px; }
+.pill.pick-over > span { overflow: hidden; text-overflow: ellipsis; }
+.pill.pick-over select { inset: -6px 0; height: calc(100% + 12px); }
 .card.job .row, .card.job .picks { min-width: 0; max-width: 100%; }
-.card.job .picks { justify-content: space-between; gap: 8px; }
+/* Short job names share the line with both pickers; a long name keeps its full text and the pickers drop below it. */
+.card.job .picks { flex-wrap: wrap; gap: 6px; }
+.card.job .picks .name { flex: 1 1 auto; }
 .card.job .chip { overflow-wrap: anywhere; }
 .strip { display: flex; gap: 4px; }
 .seg { flex: 1 1 0; height: 6px; border-radius: 3px; background: var(--border); }

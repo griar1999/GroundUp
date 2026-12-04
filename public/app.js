@@ -33,9 +33,9 @@
 //   #/schedule            -> Schedule: every dated open step across jobs
 //                            (GET /api/schedule)
 //   #/team                -> Team: members, and for owners the invite form
-//   #/more                -> More (phone): Checks, Team, Settings, company, Sign out
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
+//   #/more                -> More (phone): Checks, Team, Settings, company, Sign out
 //   job page, paper clips -> files on a step, payment or cost
 //                            (/api/projects/:id/attachments, /api/attachments/:id)
 //   #/admin, #/admin/plans -> Metivo admin (platform admin only): companies

@@ -34,6 +34,7 @@ import * as projects from './services/projects.js';
 import * as money from './services/project-money.js';
 import * as documents from './services/documents.js';
 import * as attachments from './services/attachments.js';
+import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -55,8 +56,10 @@ async function jsonBody(c) {
   throw new HttpError(400, 'invalid_json', 'Request body must be a JSON object.');
 }
 
-export function createApp({ db, resolveSession, auth }) {
+export function createApp({ db, resolveSession, auth, mailer = createMailer() }) {
   const app = new Hono();
+  // Links in emails point back at the address this request came in on.
+  const originOf = (c) => new URL(c.req.url).origin;
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.code, message: err.message }, err.status);
@@ -95,17 +98,17 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.post('/api/public/sign/:token', async (c) => {
     const body = await jsonBody(c);
-    return noStore(
-      c,
-      await documents.publicSign(
-        db,
-        c.req.param('token'),
-        { name: body.name, strokes: body.strokes, agree: body.agree },
-        // Kept with the signature as evidence of where it was made. The
-        // address comes from Cloudflare, not from anything the page sends.
-        { ip: c.req.header('cf-connecting-ip') ?? '', userAgent: c.req.header('user-agent') ?? '' },
-      ),
+    const { view, notify } = await documents.publicSign(
+      db,
+      c.req.param('token'),
+      { name: body.name, strokes: body.strokes, agree: body.agree },
+      // Kept with the signature as evidence of where it was made. The
+      // address comes from Cloudflare, not from anything the page sends.
+      { ip: c.req.header('cf-connecting-ip') ?? '', userAgent: c.req.header('user-agent') ?? '' },
     );
+    // Tell the sender it is signed. Best effort: the signature is already saved.
+    await mailer.send(signedEmail({ ...notify, link: `${originOf(c)}/#/jobs/${notify.projectId}/docs/${notify.documentId}` }));
+    return noStore(c, view);
   });
 
   app.use('/api/*', async (c, next) => {
@@ -218,10 +221,30 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.get('/api/invitations', tenant('members.manage', (c, tx) => members.listInvitations(tx)));
 
-  app.post('/api/invitations', tenant('members.manage', async (c, tx, ctx) => {
-    const body = await jsonBody(c);
-    return members.createInvitation(tx, ctx, { email: body.email, role: body.role, jobScope: body.jobScope });
-  }));
+  // Emails are sent after the database work is saved, so these routes do the
+  // tenant steps themselves. `emailed` tells the screen whether a message went
+  // out; the link is returned either way so it can still be shared by hand.
+  const tenantThen = (permission, work, afterSaved) => async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes(permission)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const saved = await withTenant(db, ctx, (tx) => work(c, tx, ctx));
+    return c.json({ ...saved, emailed: await afterSaved(c, ctx, saved) });
+  };
+
+  app.post('/api/invitations', tenantThen(
+    'members.manage',
+    async (c, tx, ctx) => {
+      const body = await jsonBody(c);
+      return members.createInvitation(tx, ctx, { email: body.email, role: body.role, jobScope: body.jobScope });
+    },
+    (c, ctx, created) => mailer.send(invitationEmail({
+      to: created.email,
+      companyName: ctx.companyName,
+      inviterName: c.get('session').name ?? '',
+      link: `${originOf(c)}/invite?token=${created.token}`,
+      days: members.INVITATION_DAYS,
+    })),
+  ));
 
   app.delete('/api/invitations/:id', tenant('members.manage', async (c, tx, ctx) => {
     await members.revokeInvitation(tx, ctx, idParam(c, 'invitation_not_found'));
@@ -356,7 +379,20 @@ export function createApp({ db, resolveSession, auth }) {
   // --- Contracts and change orders (same audience as the money) ----------------
   app.get('/api/projects/:id/documents', tenant('financials.view', (c, tx) => documents.listDocuments(tx, idParam(c, 'project_not_found'))));
 
-  app.post('/api/projects/:id/documents', tenant('financials.edit', async (c, tx, ctx) => {
+  const emailSigningLink = (c, ctx, doc) => (doc.recipientEmail
+    ? mailer.send(signingEmail({
+      to: doc.recipientEmail,
+      companyName: ctx.companyName,
+      title: doc.title,
+      recipientName: doc.recipientName,
+      link: `${originOf(c)}/sign#${doc.token}`,
+      days: documents.LINK_DAYS,
+      // A client who hits Reply reaches the person who sent it, not a dead mailbox.
+      replyTo: c.get('session').email,
+    }))
+    : false);
+
+  app.post('/api/projects/:id/documents', tenantThen('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
     return documents.createDocument(tx, ctx, idParam(c, 'project_not_found'), {
       kind: body.kind,
@@ -364,10 +400,11 @@ export function createApp({ db, resolveSession, auth }) {
       body: body.body,
       amountCents: body.amountCents,
       recipientName: body.recipientName,
+      recipientEmail: body.recipientEmail,
       fileName: body.fileName,
       fileBase64: body.fileBase64,
     });
-  }));
+  }, emailSigningLink));
 
   app.get('/api/documents/:id', tenant('financials.view', (c, tx) => documents.getDocument(tx, idParam(c, 'document_not_found'))));
 
@@ -419,7 +456,8 @@ export function createApp({ db, resolveSession, auth }) {
     await attachments.deleteAttachment(tx, ctx, idParam(c, 'attachment_not_found'));
   }));
 
-  app.post('/api/documents/:id/link', tenant('financials.edit', (c, tx, ctx) => documents.renewLink(tx, ctx, idParam(c, 'document_not_found'))));
+  // A new link is emailed again when the document has a client email.
+  app.post('/api/documents/:id/link', tenantThen('financials.edit', (c, tx, ctx) => documents.renewLink(tx, ctx, idParam(c, 'document_not_found')), emailSigningLink));
 
   app.post('/api/documents/:id/void', tenant('financials.edit', (c, tx, ctx) => documents.voidDocument(tx, ctx, idParam(c, 'document_not_found'))));
 

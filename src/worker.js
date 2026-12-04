@@ -8,6 +8,9 @@
 //   DATABASE_URL       secret  Neon connection string for the table-owning role
 //   WORKOS_API_KEY     secret  WorkOS API key
 //   WORKOS_CLIENT_ID   var     WorkOS client id (not secret; set in wrangler.jsonc)
+//   RESEND_API_KEY     secret  Resend API key for outgoing email; without it
+//                              no email is sent and links are shared by hand
+//   EMAIL_FROM         var     optional sender address (src/services/email.js)
 //
 // A database pool is opened per request and closed after the response,
 // because a Worker cannot keep a connection alive between requests.
@@ -17,6 +20,7 @@ import { createApp } from './app.js';
 import { createAuth } from './auth/routes.js';
 import { createWorkos } from './auth/workos.js';
 import { poolDb } from './db/postgres.js';
+import { createMailer } from './services/email.js';
 
 export default {
   async fetch(request, env, ctx) {
@@ -25,7 +29,7 @@ export default {
     try {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const auth = createAuth({ db, workos });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());

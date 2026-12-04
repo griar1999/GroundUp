@@ -7,13 +7,17 @@
    and only widens on larger screens. */
 
 :root {
-  --bg: #f5f6f4;
+  /* Brand: charcoal with hi-vis amber. Amber marks the one main action on a
+     screen and always carries dark text (white on amber is unreadable). */
+  --bg: #f4f5f5;
   --surface: #ffffff;
-  --border: #dfe5df;
-  --text: #1c2420;
-  --muted: #5b665f;
-  --accent: #1f6f4a;
+  --border: #dde1e3;
+  --text: #181c1f;
+  --muted: #5a6368;
+  --accent: #22272b;
   --accent-text: #ffffff;
+  --action: #f5a623;
+  --action-text: #181c1f;
   --danger: #a4262c;
   --focus: #0b57d0;
 }
@@ -41,15 +45,17 @@ body {
   align-items: center;
   gap: 10px;
   padding: 10px 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  background: var(--accent);
+  color: var(--accent-text);
 }
-.brand { font-weight: 700; color: var(--accent); }
+/* The blue focus ring disappears on charcoal, so the header uses amber. */
+.header :focus-visible { outline-color: var(--action); }
+.brand { font-weight: 700; }
 .page-name { font-weight: 600; margin: 0; font-size: 16px; }
 .header .spacer { flex: 1 1 0; min-width: 0; }
 .header > * { flex: 0 0 auto; }
 .header .who {
-  color: var(--muted);
+  color: #c9cfd3;
   font-size: 14px;
   flex: 0 1 auto;
   min-width: 0;
@@ -112,7 +118,7 @@ button, .button {
   justify-content: center;
   font-weight: 600;
 }
-button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.primary, .button.primary { background: var(--action); border-color: var(--action); color: var(--action-text); font-weight: 700; }
 button.quiet { font-weight: 500; }
 button:disabled { opacity: 0.6; cursor: default; }
 
@@ -120,7 +126,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .actions > * { flex: 1 1 140px; }
 
-.notice { border-left: 4px solid var(--accent); padding: 8px 12px; background: var(--bg); border-radius: 4px; font-size: 14px; }
+.notice { border-left: 4px solid var(--action); padding: 8px 12px; background: var(--bg); border-radius: 4px; font-size: 14px; }
 .notice.error { border-left-color: var(--danger); color: var(--danger); }
 .link-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 

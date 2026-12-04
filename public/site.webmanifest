@@ -4,6 +4,9 @@
   "start_url": "/",
   "scope": "/",
   "display": "browser",
+  "display_override": ["standalone"],
+  "id": "/",
+  "description": "Construction management for general contractors.",
   "background_color": "#f4f6fa",
   "theme_color": "#0a1f44",
   "icons": [

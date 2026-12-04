@@ -3,9 +3,11 @@
 // Serves POST /api/signup and the request middleware in src/app.js.
 // Reads/writes: users, companies, memberships, status_options, audit_log.
 //
-// Both functions run with withSystem (no company restriction) because they
-// happen before a company context exists. They take the identity from the
-// verified login session only, never from request input.
+// signUpCompany and loadIdentity run with withSystem (no company restriction)
+// because they happen before a company context exists. They take the identity
+// from the verified login session only, never from request input.
+// getCompany and updateCompany serve the Settings screen (/api/company) and
+// run inside the company's own transaction like every other request.
 
 import { withSystem } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
@@ -108,4 +110,35 @@ export async function loadIdentity(db, session) {
     );
     return { user, memberships: rows };
   });
+}
+
+const COMPANY_COLUMNS = `id, name, phone, address_line AS "addressLine", city, region,
+  postal_code AS "postalCode", license_number AS "licenseNumber", trade`;
+
+/** The current company's details. Row-level security returns only that one row. */
+export async function getCompany(tx) {
+  return (await tx.query(`SELECT ${COMPANY_COLUMNS} FROM companies`)).rows[0];
+}
+
+/**
+ * Changes the company's name and details. Owner only: the name appears on
+ * everything the company sends out, so it is treated like membership, not like
+ * an ordinary setting. Row-level security enforces the same rule.
+ */
+export async function updateCompany(tx, ctx, { companyName, ...details }) {
+  if (ctx.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only an owner can change company details.');
+  const name = String(companyName ?? '').trim();
+  if (name.length < 1 || name.length > 120) {
+    throw new HttpError(400, 'invalid_company_name', 'Company name must be 1 to 120 characters.');
+  }
+  const profile = cleanProfile(details);
+  const { rows } = await tx.query(
+    `UPDATE companies SET name = $1, phone = $2, address_line = $3, city = $4, region = $5,
+            postal_code = $6, license_number = $7, trade = $8
+      WHERE id = $9 RETURNING ${COMPANY_COLUMNS}`,
+    [name, ...profile, ctx.companyId],
+  );
+  if (rows.length === 0) throw new HttpError(403, 'forbidden', 'Only an owner can change company details.');
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'company.updated', target: name });
+  return rows[0];
 }

@@ -14,6 +14,9 @@
 //   #/team                -> Team: members, and for owners the invite form
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
+//   #/settings            -> Settings: job phases (owner, office) and company
+//                            details (owner) (/api/settings/statuses,
+//                            GET/PATCH /api/company)
 //   sign out              -> POST /auth/logout
 //
 // Loaded by public/index.html, styled by public/styles.css. Served as static
@@ -57,6 +60,8 @@ const ERROR_TEXT = {
   invitation_invalid: 'This invitation is not valid for the account you signed in with, or it has expired. Ask the person who invited you to send a new one.',
   already_member: 'You are already a member of this company.',
   forbidden: 'Your role does not allow this.',
+  label_exists: 'That name is already used by another phase.',
+  invalid_label: 'Enter a name of 1 to 60 characters.',
   project_not_found: 'That job could not be found. It may belong to another company.',
   task_not_found: 'That checklist item no longer exists.',
   two_factor_required: 'Two-factor sign-in is required. Sign out and sign in again with your passkey or authenticator app.',
@@ -133,7 +138,7 @@ async function signOut() {
 }
 
 function brand() {
-  return el('span', { class: 'brand' }, el('img', { src: '/logo-dark.svg', alt: '', width: 28, height: 28 }), 'GroundUp');
+  return el('span', { class: 'brand' }, el('img', { src: '/logo-dark.svg', alt: 'GroundUp', width: 28, height: 28 }), el('span', { class: 'brand-name', 'aria-hidden': 'true' }, 'GroundUp'));
 }
 
 function header(pageName, me) {
@@ -250,15 +255,45 @@ function field(labelText, attrs, hint) {
 
 // Step 1. Only the name is required: a new customer can get in with one field
 // and fill in the rest now or later.
+/**
+ * The company detail inputs, shared by set-up step 1 and Settings.
+ * @returns {{ nodes: Node[], read: () => object, first: HTMLInputElement }}
+ */
+function companyFields(values = {}) {
+  const name = field('Company name', { name: 'companyName', value: values.name ?? '', required: true, maxlength: 120, autocomplete: 'organization' });
+  const trade = field('Type of work', { name: 'trade', value: values.trade ?? '', maxlength: 60, list: 'trade-list', autocomplete: 'off' }, 'optional');
+  const phone = field('Phone', { name: 'phone', value: values.phone ?? '', type: 'tel', maxlength: 30, autocomplete: 'tel', inputmode: 'tel' }, 'optional');
+  const address = field('Street address', { name: 'addressLine', value: values.addressLine ?? '', maxlength: 120, autocomplete: 'street-address' }, 'optional');
+  const city = field('City', { name: 'city', value: values.city ?? '', maxlength: 80, autocomplete: 'address-level2' });
+  const region = field('State', { name: 'region', value: values.region ?? '', maxlength: 40, autocomplete: 'address-level1' });
+  const postal = field('ZIP', { name: 'postalCode', value: values.postalCode ?? '', maxlength: 12, autocomplete: 'postal-code', inputmode: 'numeric' });
+  const license = field('Contractor license number', { name: 'licenseNumber', value: values.licenseNumber ?? '', maxlength: 40, autocomplete: 'off' }, 'optional');
+  return {
+    first: name.input,
+    nodes: [
+      name.node,
+      trade.node,
+      el('datalist', { id: 'trade-list' }, TRADE_SUGGESTIONS.map((t) => el('option', { value: t }))),
+      phone.node,
+      address.node,
+      el('div', { class: 'grid-3' }, city.node, region.node, postal.node),
+      license.node,
+    ],
+    read: () => ({
+      companyName: name.input.value,
+      trade: trade.input.value,
+      phone: phone.input.value,
+      addressLine: address.input.value,
+      city: city.input.value,
+      region: region.input.value,
+      postalCode: postal.input.value,
+      licenseNumber: license.input.value,
+    }),
+  };
+}
+
 function companyStep(me, message) {
-  const name = field('Company name', { name: 'companyName', required: true, maxlength: 120, autocomplete: 'organization' });
-  const trade = field('Type of work', { name: 'trade', maxlength: 60, list: 'trade-list', autocomplete: 'off' }, 'optional');
-  const phone = field('Phone', { name: 'phone', type: 'tel', maxlength: 30, autocomplete: 'tel', inputmode: 'tel' }, 'optional');
-  const address = field('Street address', { name: 'addressLine', maxlength: 120, autocomplete: 'street-address' }, 'optional');
-  const city = field('City', { name: 'city', maxlength: 80, autocomplete: 'address-level2' });
-  const region = field('State', { name: 'region', maxlength: 40, autocomplete: 'address-level1' });
-  const postal = field('ZIP', { name: 'postalCode', maxlength: 12, autocomplete: 'postal-code', inputmode: 'numeric' });
-  const license = field('Contractor license number', { name: 'licenseNumber', maxlength: 40, autocomplete: 'off' }, 'optional');
+  const fields = companyFields();
 
   const form = el(
     'form',
@@ -267,29 +302,14 @@ function companyStep(me, message) {
       onsubmit: (e) => {
         e.preventDefault();
         submitting(form, async () => {
-          const result = await api('POST', '/api/signup', {
-            companyName: name.input.value,
-            trade: trade.input.value,
-            phone: phone.input.value,
-            addressLine: address.input.value,
-            city: city.input.value,
-            region: region.input.value,
-            postalCode: postal.input.value,
-            licenseNumber: license.input.value,
-          });
+          const result = await api('POST', '/api/signup', fields.read());
           localStorage.setItem(COMPANY_KEY, result.company.id);
           sessionStorage.setItem(SETUP_KEY, result.company.id);
           await start();
         });
       },
     },
-    name.node,
-    trade.node,
-    el('datalist', { id: 'trade-list' }, TRADE_SUGGESTIONS.map((t) => el('option', { value: t }))),
-    phone.node,
-    address.node,
-    el('div', { class: 'grid-3' }, city.node, region.node, postal.node),
-    license.node,
+    fields.nodes,
     el('button', { type: 'submit', class: 'primary' }, 'Continue'),
   );
   show(
@@ -309,7 +329,7 @@ function companyStep(me, message) {
       el('p', { class: 'meta center' }, 'Joining a company that already uses GroundUp? Open the invitation link you were sent instead.'),
     ),
   );
-  name.input.focus();
+  fields.first.focus();
 }
 
 // --- Invitations (shared by set-up step 2 and the Team screen) ---------------
@@ -413,7 +433,8 @@ function inviteStep(me) {
 
 // --- Sections and routing ---------------------------------------------------
 // The part after # in the address chooses the screen, so the phone's back
-// button and bookmarks work: #/jobs, #/jobs/new, #/jobs/<id>, #/team.
+// button and bookmarks work: #/jobs, #/jobs/new, #/jobs/<id>, #/team,
+// #/settings.
 
 /** The /api/me answer for the signed-in person; set by start(). */
 let session = null;
@@ -424,7 +445,9 @@ const jobsView = { archived: false, query: '' };
 
 function nav(active) {
   const tab = (key, label) => el('a', { class: 'tab', href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, label);
-  return el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('jobs', 'Jobs'), tab('team', 'Team'));
+  // Settings is shown only to people who can use it (owner and office).
+  const settings = session?.current?.permissions.includes('settings.manage');
+  return el('nav', { class: 'tabs', 'aria-label': 'Sections' }, tab('jobs', 'Jobs'), tab('team', 'Team'), settings && tab('settings', 'Settings'));
 }
 
 /** Goes to a screen, optionally with a message to show there. */
@@ -442,6 +465,7 @@ async function route() {
   const [, section, id] = location.hash.split('/');
   try {
     if (section === 'team') return await teamScreen(me, message);
+    if (section === 'settings') return await settingsScreen(me, message);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
     if (section === 'jobs' && id) return await jobScreen(me, id, message);
     return await jobsScreen(me, message);
@@ -764,6 +788,150 @@ async function jobScreen(me, id, message) {
       job.archived && notice('This job is archived.'),
       details,
       checklist(job, canEdit),
+    ),
+  );
+}
+
+// --- Settings ---------------------------------------------------------------
+// Board phases (owner and office) and company details (owner only).
+
+/** One phase row. Each control saves by itself when changed: no Save button. */
+function phaseRow(phase, index, phases, reload, fail) {
+  const save = async (change) => {
+    try {
+      await api('PATCH', `/api/settings/statuses/${phase.id}`, change);
+      await reload();
+    } catch (err) {
+      fail(err.message);
+    }
+  };
+  // Moving a phase swaps its place with its neighbour. Positions are
+  // renumbered from the list as shown, so old gaps or ties cannot get in the way.
+  const move = async (by) => {
+    const order = phases.map((p) => p.id);
+    [order[index], order[index + by]] = [order[index + by], order[index]];
+    try {
+      for (const [i, id] of order.entries()) {
+        if (phases.find((p) => p.id === id).sortOrder !== i) await api('PATCH', `/api/settings/statuses/${id}`, { sortOrder: i });
+      }
+    } catch (err) {
+      fail(err.message);
+    }
+    await reload();
+  };
+  return el(
+    'li',
+    { class: 'phase' },
+    el(
+      'div',
+      { class: 'phase-main' },
+      el('input', { type: 'color', value: phase.color, 'aria-label': `Colour for ${phase.label}`, onchange: (e) => save({ color: e.target.value }) }),
+      el('input', {
+        value: phase.label,
+        maxlength: 60,
+        'aria-label': `Name of phase ${index + 1}`,
+        onchange: (e) => (e.target.value.trim() ? save({ label: e.target.value }) : reload()),
+      }),
+    ),
+    el(
+      'div',
+      { class: 'phase-actions' },
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: phase.isClosed, title: 'Jobs in this phase count as finished work', onchange: (e) => save({ isClosed: e.target.checked }) }), 'Finished'),
+      el('span', { class: 'spacer' }),
+      el('button', { type: 'button', class: 'quiet small', disabled: index === 0, 'aria-label': `Move ${phase.label} up`, onclick: () => move(-1) }, 'Up'),
+      el('button', { type: 'button', class: 'quiet small', disabled: index === phases.length - 1, 'aria-label': `Move ${phase.label} down`, onclick: () => move(1) }, 'Down'),
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'quiet small',
+          'aria-label': `Remove ${phase.label}`,
+          onclick: async () => {
+            // Removing a phase cannot be undone, so it is the one place that asks first.
+            if (!confirm(`Remove the phase "${phase.label}"? Jobs in it stay on the board under "No phase".`)) return;
+            try {
+              await api('DELETE', `/api/settings/statuses/${phase.id}`);
+            } catch (err) {
+              fail(err.message);
+            }
+            await reload();
+          },
+        },
+        'Remove',
+      ),
+    ),
+  );
+}
+
+async function settingsScreen(me, message) {
+  if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
+  const isOwner = me.current.role === 'owner';
+  const [statuses, company] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company')]);
+  const phases = statuses.filter((s) => s.kind === 'phase');
+  const reload = () => settingsScreen(me);
+  const problem = el('div', {});
+  const fail = (text) => problem.replaceChildren(notice(text, 'error'));
+
+  const addForm = el(
+    'form',
+    {
+      class: 'form inline-2',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(addForm, async () => {
+          await api('POST', '/api/settings/statuses', { kind: 'phase', label: addForm.label.value });
+          await reload();
+        });
+      },
+    },
+    el('label', {}, 'Add a phase', el('input', { name: 'label', required: true, maxlength: 60, autocomplete: 'off' })),
+    el('button', { type: 'submit' }, 'Add'),
+  );
+
+  const fields = companyFields(company);
+  const companyForm = el(
+    'form',
+    {
+      class: 'form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(companyForm, async () => {
+          await api('PATCH', '/api/company', fields.read());
+          // The company name is shown in the header, so load it again.
+          session = await api('GET', '/api/me');
+          await settingsScreen(session, notice('Company details saved.'));
+        });
+      },
+    },
+    fields.nodes,
+    el('button', { type: 'submit', class: 'primary' }, 'Save company details'),
+  );
+  // Office staff can see the details but only an owner can change them.
+  if (!isOwner) for (const control of companyForm.querySelectorAll('input, button')) control.disabled = true;
+
+  show(
+    header('Settings', me),
+    nav('settings'),
+    el(
+      'main',
+      { class: 'main' },
+      message,
+      el(
+        'section',
+        { class: 'card' },
+        el('h2', {}, 'Job phases'),
+        el('p', { class: 'meta' }, 'The board groups jobs by these, in this order. Changes save as you make them.'),
+        problem,
+        el('ul', { class: 'list', 'aria-label': 'Job phases' }, phases.map((p, i) => phaseRow(p, i, phases, reload, fail))),
+        addForm,
+      ),
+      el(
+        'section',
+        { class: 'card' },
+        el('h2', {}, 'Company details'),
+        !isOwner && el('p', { class: 'meta' }, 'Only an owner can change these.'),
+        companyForm,
+      ),
     ),
   );
 }

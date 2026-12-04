@@ -304,3 +304,27 @@ test('signup stores optional company details and refuses bad ones', async () => 
   }
   assert.equal((await db.query("SELECT count(*)::int AS n FROM companies WHERE name = 'Bad Co'")).rows[0].n, 0);
 });
+
+test('company details: owners edit them, office can read, nobody else', async () => {
+  const { call, sessions } = await twoCompanies();
+  sessions.olga = person('olga');
+  sessions.dana = person('dana');
+  for (const [who, role] of [['olga', 'office'], ['dana', 'crew']]) {
+    const inv = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role })).body;
+    await call(who, 'POST', '/api/invitations/accept', { token: inv.token });
+  }
+  const saved = await call('alice', 'PATCH', '/api/company', { companyName: ' Alpha Builders Inc ', phone: '559-555-0100', city: 'Visalia' });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.name, 'Alpha Builders Inc');
+  assert.equal(saved.body.city, 'Visalia');
+  assert.equal((await call('alice', 'GET', '/api/me')).body.current.companyName, 'Alpha Builders Inc');
+  assert.equal((await call('alice', 'PATCH', '/api/company', { companyName: '' })).status, 400);
+  assert.equal((await call('alice', 'PATCH', '/api/company', { companyName: 'A', phone: 'x'.repeat(31) })).status, 400);
+
+  assert.equal((await call('olga', 'GET', '/api/company')).body.phone, '559-555-0100');
+  assert.equal((await call('olga', 'PATCH', '/api/company', { companyName: 'Taken over' })).status, 403);
+  assert.equal((await call('dana', 'GET', '/api/company')).status, 403);
+  // Bob's company is untouched and Alice only ever sees her own.
+  assert.equal((await call('bob', 'GET', '/api/company')).body.name, 'Beta Construction');
+  assert.ok((await call('alice', 'GET', '/api/audit')).body.some((a) => a.action === 'company.updated'));
+});

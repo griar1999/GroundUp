@@ -27,7 +27,7 @@ import { Hono } from 'hono';
 import { withTenant } from './db/tenant.js';
 import { HttpError } from './errors.js';
 import { effectivePermissions } from './permissions.js';
-import { loadIdentity, signUpCompany } from './services/companies.js';
+import { getCompany, loadIdentity, signUpCompany, updateCompany } from './services/companies.js';
 import * as members from './services/members.js';
 import * as settings from './services/settings.js';
 import * as projects from './services/projects.js';
@@ -219,6 +219,26 @@ export function createApp({ db, resolveSession, auth }) {
 
   app.delete('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
     await projects.deleteTask(tx, idParam(c, 'task_not_found'));
+  }));
+
+  // --- Company details (Settings) --------------------------------------------
+  // Reading needs settings.manage; changing is owner-only (checked in the
+  // service and by row-level security).
+
+  app.get('/api/company', tenant('settings.manage', (c, tx) => getCompany(tx)));
+
+  app.patch('/api/company', tenant('settings.manage', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return updateCompany(tx, ctx, {
+      companyName: body.companyName,
+      phone: body.phone,
+      addressLine: body.addressLine,
+      city: body.city,
+      region: body.region,
+      postalCode: body.postalCode,
+      licenseNumber: body.licenseNumber,
+      trade: body.trade,
+    });
   }));
 
   // --- Board labels ----------------------------------------------------------

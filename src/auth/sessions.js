@@ -17,8 +17,15 @@ import { withSystem } from '../db/tenant.js';
 export const IDLE_TIMEOUT_SECONDS = 8 * 60 * 60;
 export const MAX_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
 
+// "Remember me": the person ticked the box on the welcome
+// screen, so this browser stays signed in for 30 days, used or not, and then
+// must sign in with two-factor again. The trade-off is a lost, unlocked phone:
+// an owner closes that door at once by deactivating the member (membership is
+// checked on every request), and signing out ends the session.
+export const REMEMBERED_SECONDS = 30 * 24 * 60 * 60;
+
 // Writing last_seen_at on every request would turn each read into a write.
-// One update a minute is precise enough for an 8-hour idle limit.
+// One update a minute is precise enough for idle limits measured in hours.
 const TOUCH_INTERVAL_SECONDS = 60;
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -38,18 +45,20 @@ export async function sha256Hex(text) {
  * Callers must have run the two-factor check first; a session that did not
  * pass it is never stored.
  */
-export async function createSession(db, { subject, email, name, authMethod, providerSessionId }) {
+export async function createSession(db, { subject, email, name, authMethod, providerSessionId, remember = false }) {
   const token = randomToken();
   const tokenHash = await sha256Hex(token);
+  const idleSeconds = remember ? REMEMBERED_SECONDS : IDLE_TIMEOUT_SECONDS;
+  const maxAgeSeconds = remember ? REMEMBERED_SECONDS : MAX_LIFETIME_SECONDS;
   // withSystem: there is no company yet at sign-in (see file header).
   await withSystem(db, (tx) =>
     tx.query(
-      `INSERT INTO sessions (token_hash, auth_subject, email, full_name, auth_method, two_factor, provider_session_id, expires_at)
-       VALUES ($1, $2, $3, $4, $5, true, $6, now() + make_interval(secs => $7))`,
-      [tokenHash, subject, email.trim().toLowerCase(), (name ?? '').trim(), authMethod, providerSessionId ?? '', MAX_LIFETIME_SECONDS],
+      `INSERT INTO sessions (token_hash, auth_subject, email, full_name, auth_method, two_factor, provider_session_id, expires_at, idle_timeout_seconds)
+       VALUES ($1, $2, $3, $4, $5, true, $6, now() + make_interval(secs => $7), $8)`,
+      [tokenHash, subject, email.trim().toLowerCase(), (name ?? '').trim(), authMethod, providerSessionId ?? '', maxAgeSeconds, idleSeconds],
     ),
   );
-  return { token, maxAgeSeconds: MAX_LIFETIME_SECONDS };
+  return { token, maxAgeSeconds };
 }
 
 /**
@@ -68,8 +77,8 @@ export async function findSession(db, token) {
                 extract(epoch FROM now() - last_seen_at) AS idle_seconds
            FROM sessions
           WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
-            AND last_seen_at > now() - make_interval(secs => $2)`,
-        [tokenHash, IDLE_TIMEOUT_SECONDS],
+            AND last_seen_at > now() - make_interval(secs => idle_timeout_seconds)`,
+        [tokenHash],
       )
     ).rows[0];
     if (!row) return null;

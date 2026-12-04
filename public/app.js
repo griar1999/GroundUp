@@ -225,6 +225,7 @@ function header(pageName, me, back = null) {
     me && me.current && el('span', { class: many ? 'who phone-only' : 'who', title: me.current.companyName }, me.current.companyName),
     // Only the Metivo admin has this; the server checks again on every admin route.
     me?.admin && el('a', { class: 'icon-btn wide-only', href: '#/admin', 'aria-label': 'Metivo admin', title: 'Metivo admin' }, icon('shield')),
+    me && iconButton('down', 'Install Metivo on this computer', { class: 'wide-only install-app', hidden: !installOffer, onclick: installApp }),
     me && iconButton('signout', 'Sign out', { class: 'wide-only', onclick: signOut }),
   );
 }
@@ -519,6 +520,30 @@ function inviteStep(me) {
 
 /** The /api/me answer for the signed-in person; set by start(). */
 let session = null;
+
+// Installing Metivo as an app on a computer. Chrome and Edge announce that
+// the site can be installed ("beforeinstallprompt") and hand over the one
+// object that can open their install box; it is kept until someone presses
+// the install icon. Browsers that never announce it (Safari, Firefox) show no
+// icon: Safari installs from its own File > Add to Dock instead.
+let installOffer = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installOffer = e;
+  for (const b of document.querySelectorAll('.install-app')) b.hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  installOffer = null;
+  for (const b of document.querySelectorAll('.install-app')) b.hidden = true;
+});
+/** Opens the browser's own install box; the offer works once, so it is dropped afterwards. */
+async function installApp() {
+  if (!installOffer) return;
+  const offer = installOffer;
+  installOffer = null;
+  for (const b of document.querySelectorAll('.install-app')) b.hidden = true;
+  await offer.prompt();
+}
 /** A one-time message for the next screen (for example "Job archived."). */
 let flash = null;
 /** Board filters, kept while moving between screens so a search is not lost. */
@@ -588,7 +613,7 @@ function moreScreen(me) {
             },
           }, me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current.companyId }, m.companyName))))
           : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, me.current.companyName))),
-        el('ul', { class: 'lines' }, me.admin && row('#/admin', 'Metivo admin'), el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
+        el('ul', { class: 'lines' }, me.admin && row('#/admin', 'Metivo admin'), el('li', { class: 'install-app', hidden: !installOffer }, el('button', { type: 'button', class: 'line as-row', onclick: installApp }, el('div', { class: 'what' }, el('b', {}, 'Install app')), icon('down'))), el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
       ),
     ),
   );

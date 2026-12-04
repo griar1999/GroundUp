@@ -1,6 +1,6 @@
 // src/services/templates.js
 // A company's templates: the wording of documents it sends for signature and
-// of the emails GroundUp sends for it. Serves /api/templates in src/app.js,
+// of the emails Metivo sends for it. Serves /api/templates in src/app.js,
 // the Templates screen under Settings and the template picker in a job's
 // Documents card (public/app.js). Reads/writes: templates, audit_log.
 // Schema and access rules: db/migrations/0019_templates.sql.

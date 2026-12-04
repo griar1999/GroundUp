@@ -1,7 +1,7 @@
 // src/auth/workos.js
 // The only file that talks to WorkOS, our login provider. Serves the sign-in
 // routes in src/auth/routes.js. WorkOS holds passwords, passkeys and
-// authenticator secrets; GroundUp stores none of them.
+// authenticator secrets; Metivo stores none of them.
 //
 // Uses plain fetch against the WorkOS REST API so the same code runs on
 // Cloudflare Workers and in Node tests (tests inject a fake fetch).

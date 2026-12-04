@@ -17,7 +17,7 @@
 //     cannot be served as something it is not.
 //   * PDFs and pictures open in the browser. Spreadsheets and CSV are always
 //     downloaded (INLINE_TYPES below), so their contents never run or render
-//     inside the GroundUp site.
+//     inside the Metivo site.
 //   * Files are added and removed, never edited.
 
 import { HttpError } from '../errors.js';

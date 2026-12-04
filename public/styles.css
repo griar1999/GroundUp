@@ -1,5 +1,5 @@
 /* public/styles.css
-   Styles for every GroundUp screen (public/index.html + public/app.js).
+   Styles for every Metivo screen (public/index.html + public/app.js).
    Follows the UI standard in AGENTS.md: compact white cards with a subtle
    border, 12px radius, 14px 16px padding, 10px gaps; controls at least 40px
    tall; visible keyboard focus; no horizontal scrolling at 320px. Crew use
@@ -404,7 +404,7 @@ input::-webkit-date-and-time-value { text-align: left; }
 /* Job page: the back link sits close under the tabs. */
 a.back { margin: -10px 0 -8px; }
 
-/* Paper clip beside a line's name: grey with no file, GroundUp amber with one
+/* Paper clip beside a line's name: grey with no file, Metivo amber with one
    (drawn a little heavier so the amber reads clearly on white). */
 .line { flex-wrap: wrap; }
 .line .title { display: flex; align-items: center; gap: 2px; min-width: 0; }
@@ -457,7 +457,7 @@ a.chip { text-decoration: none; color: var(--text); }
 .radio { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #b9c0c4; flex: 0 0 auto; margin-top: 2px; }
 .opt.on .radio { border-color: var(--action); background: radial-gradient(var(--action) 45%, #fff 50%); }
 
-/* Modules card (Settings) and the GroundUp admin. */
+/* Modules card (Settings) and the Metivo admin. */
 .switch { width: 52px; min-width: 52px; height: 40px; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 auto; }
 .switch span { width: 44px; height: 26px; border-radius: 999px; background: #c9cfd3; position: relative; transition: background 0.15s; }
 .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left 0.15s; }

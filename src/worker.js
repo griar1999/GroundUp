@@ -1,5 +1,5 @@
 // src/worker.js
-// Cloudflare Worker entry: the production wiring of GroundUp. Connects the
+// Cloudflare Worker entry: the production wiring of Metivo. Connects the
 // HTTP API (src/app.js) to the real database (Neon Postgres, through
 // src/db/postgres.js) and the real login provider (WorkOS, through
 // src/auth/routes.js).
@@ -29,7 +29,7 @@ import { runReminders } from './services/invoices.js';
 
 export default {
   async fetch(request, env, ctx) {
-    if (!env.DATABASE_URL) return new Response('GroundUp is not configured.', { status: 503 });
+    if (!env.DATABASE_URL) return new Response('Metivo is not configured.', { status: 503 });
     const db = poolDb(new Pool({ connectionString: env.DATABASE_URL }));
     try {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });

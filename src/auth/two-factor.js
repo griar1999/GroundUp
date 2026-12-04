@@ -1,5 +1,5 @@
 // src/auth/two-factor.js
-// Decides whether a completed WorkOS sign-in satisfied GroundUp's rule that
+// Decides whether a completed WorkOS sign-in satisfied Metivo's rule that
 // every user, crew included, signs in with two factors. Called once per
 // sign-in by src/auth/routes.js; the answer is stored on the session row.
 //

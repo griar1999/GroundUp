@@ -8,18 +8,21 @@
 //   invitation link       -> /invite?token=...  (POST /api/invitations/accept)
 //   signed in, #/jobs     -> Jobs: the board, divided into the company's groups
 //                            (GET /api/projects, /api/settings/statuses)
-//   #/jobs/new, #/jobs/id -> one job: details and checklist (POST/PATCH
+//   #/jobs/new, #/jobs/id -> one job: summary and schedule (POST
 //                            /api/projects, POST /api/projects/:id/tasks,
 //                            PATCH/DELETE /api/tasks/:id)
-//                            Owners also see a Money card: contract amount
-//                            and payment status (/api/projects/:id/money,
+//                            Owners also see Payments and Costs
+//                            (/api/projects/:id/money, .../payments,
+//                            .../costs, /api/payments/:id, /api/costs/:id,
 //                            /api/project-money)
+//   #/jobs/id/edit        -> change a job's details, archive it (PATCH
+//                            /api/projects/:id)
 //   #/team                -> Team: members, and for owners the invite form
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
 //   #/settings            -> Settings: the company's lists (owner, office) and company
 //                            details (owner) (/api/settings/statuses,
-//                            GET/PATCH /api/company)
+//                            /api/settings/milestones, GET/PATCH /api/company)
 //   sign out              -> POST /auth/logout
 //
 // Loaded by public/index.html, styled by public/styles.css. Served as static
@@ -66,7 +69,11 @@ const ERROR_TEXT = {
   label_exists: 'That name is already used by another phase.',
   invalid_label: 'Enter a name of 1 to 60 characters.',
   project_not_found: 'That job could not be found. It may belong to another company.',
-  task_not_found: 'That checklist item no longer exists.',
+  task_not_found: 'That schedule step no longer exists.',
+  payment_not_found: 'That payment no longer exists.',
+  cost_not_found: 'That cost no longer exists.',
+  milestone_not_found: 'That milestone no longer exists.',
+  no_milestones: 'Your company has no payment milestones yet. Add them under Settings, or add payments by hand below.',
   two_factor_required: 'Two-factor sign-in is required. Sign out and sign in again with your passkey or authenticator app.',
 };
 
@@ -444,7 +451,7 @@ let session = null;
 /** A one-time message for the next screen (for example "Job archived."). */
 let flash = null;
 /** Board filters, kept while moving between screens so a search is not lost. */
-const jobsView = { archived: false, query: '' };
+const jobsView = { archived: false, query: '', filter: 'all' };
 
 function nav(active) {
   const tab = (key, label) => el('a', { class: 'tab', href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, label);
@@ -465,11 +472,12 @@ async function route() {
   if (!me?.current) return;
   const message = flash;
   flash = null;
-  const [, section, id] = location.hash.split('/');
+  const [, section, id, action] = location.hash.split('/');
   try {
     if (section === 'team') return await teamScreen(me, message);
     if (section === 'settings') return await settingsScreen(me, message);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
+    if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
     if (section === 'jobs' && id) return await jobScreen(me, id, message);
     return await jobsScreen(me, message);
   } catch (err) {
@@ -502,6 +510,19 @@ function day(text) {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, options);
 }
 
+/** Today as "2026-03-03" where the reader is. Job dates are plain calendar
+    days, so "late" means the day has passed on the reader's own calendar. */
+function today() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+/** Whole days from one calendar day to another. */
+function daysBetween(from, to) {
+  const utc = (text) => Date.UTC(...text.split('-').map((n, i) => (i === 1 ? Number(n) - 1 : Number(n))));
+  return Math.round((utc(to) - utc(from)) / 86400000);
+}
+
 function dateRange(job) {
   if (job.startDate && job.endDate) return `${day(job.startDate)} – ${day(job.endDate)}`;
   if (job.startDate) return `Starts ${day(job.startDate)}`;
@@ -509,7 +530,7 @@ function dateRange(job) {
   return '';
 }
 
-/** The company's labels of one kind (group, phase, type, signature, payment), in order. */
+/** The company's labels of one kind (group, phase, type, signature, step), in order. */
 const ofKind = (labels, kind) => labels.filter((l) => l.kind === kind);
 const labelById = (labels, id) => labels.find((l) => l.id === id);
 
@@ -518,13 +539,33 @@ function labelChip(label) {
   return label && el('span', { class: 'chip with-dot' }, dot(label.color), label.label);
 }
 
+/** A thin bar: how much of something is done. Text beside it says the same,
+    so the bar is decoration for a screen reader. */
+function bar(value, max, kind = '') {
+  return el('progress', { class: `bar ${kind}`.trim(), value: String(Math.min(value, max)), max: String(max || 1), 'aria-hidden': 'true' });
+}
+
+// A bill waited on for longer than this is flagged on the board. Net-30 is the
+// usual term; this only decides what is highlighted, never what is owed.
+const WAITING_DAYS = 30;
+
+/** What needs a look on this job, as short lines. Empty when nothing does. */
+function attention(job, money) {
+  const lines = [];
+  if (job.nextDue && job.nextDue < today()) lines.push(`Late: ${job.nextTitle} · was due ${day(job.nextDue)}`);
+  // money is only ever present for people with financials.view.
+  if (money?.waitingSince && daysBetween(money.waitingSince, today()) > WAITING_DAYS) {
+    lines.push(`Payment billed ${day(money.waitingSince)} not received`);
+  }
+  return lines;
+}
+
 /** One job on the board. The whole card is a link, so a tap anywhere opens it. */
 function jobCard(job, money, labels) {
-  const progress = job.taskCount > 0 ? `${job.doneCount}/${job.taskCount} done` : '';
-  // money is only ever present for people with financials.view.
-  const payment = money && labelById(labels, money.paymentStatusId);
-  const amount = money && money.contractAmountCents !== null ? dollars(money.contractAmountCents) : '';
   const type = labelById(labels, job.typeId);
+  const flags = attention(job, money);
+  const late = job.nextDue && job.nextDue < today();
+  const contract = money?.contractAmountCents ?? null;
   return el(
     'a',
     { class: 'card job', href: `#/jobs/${job.id}` },
@@ -536,8 +577,12 @@ function jobCard(job, money, labels) {
       labelChip(labelById(labels, job.phaseId)),
     ),
     (job.clientName || job.city || type) && el('span', { class: 'meta' }, [job.clientName, job.city, type?.label].filter(Boolean).join(' · ')),
-    (dateRange(job) || progress) && el('span', { class: 'meta' }, [dateRange(job), progress].filter(Boolean).join(' · ')),
-    (payment || amount) && el('span', { class: 'row meta' }, payment && dot(payment.color), [amount, payment?.label].filter(Boolean).join(' · ')),
+    job.taskCount > 0 && el('span', { class: 'row meta' }, bar(job.doneCount, job.taskCount), `${job.doneCount}/${job.taskCount} steps`),
+    job.nextDue && !late && el('span', { class: 'meta' }, `Next: ${job.nextTitle} · ${day(job.nextDue)}`),
+    flags.map((text) => el('span', { class: 'meta flag' }, text)),
+    contract !== null &&
+      el('span', { class: 'row meta' }, bar(money.receivedCents, contract, 'paid'), `${dollars(money.receivedCents)} of ${dollars(contract)} received`),
+    money?.waitingCents > 0 && el('span', { class: 'meta' }, `${dollars(money.waitingCents)} billed, not yet received`),
   );
 }
 
@@ -550,26 +595,53 @@ async function jobsScreen(me, message) {
   ]);
   const boardGroups = ofKind(labels, 'group');
   const moneyByJob = new Map(moneyRows.map((m) => [m.projectId, m]));
+  const needsLook = (job) => attention(job, moneyByJob.get(job.id)).length > 0;
   const board = el('div', { class: 'groups' });
+  const filters = el('div', { class: 'filters', role: 'group', 'aria-label': 'Show' });
+  // A filter left on a group that has since been removed falls back to All.
+  if (!['all', 'attention'].includes(jobsView.filter) && !boardGroups.some((g) => g.id === jobsView.filter)) jobsView.filter = 'all';
 
-  // The board follows the company's own groups, in their order; each job's
-  // phase is a chip on its card. Groups with no jobs are left out so a phone
-  // screen is not filled with headings.
+  // The board follows the company's own groups, in their order. The chips
+  // above it narrow the board to one group, or to the jobs with something
+  // late; every chip is one tap and always visible.
   const draw = () => {
     const q = jobsView.query.trim().toLowerCase();
-    const shown = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm].some((v) => v.toLowerCase().includes(q)));
+    const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm].some((v) => v.toLowerCase().includes(q)));
+    const chip = (key, label, count, flag) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          class: `filter${flag && count > 0 ? ' flagged' : ''}`,
+          'aria-pressed': String(jobsView.filter === key),
+          onclick: () => {
+            jobsView.filter = key;
+            draw();
+          },
+        },
+        label,
+        el('span', { class: 'count' }, String(count)),
+      );
+    filters.replaceChildren(
+      chip('all', 'All', found.length),
+      ...boardGroups.map((g) => chip(g.id, g.label, found.filter((j) => j.groupId === g.id).length)),
+      chip('attention', 'Needs attention', found.filter(needsLook).length, true),
+    );
+    const shown = found.filter((j) => jobsView.filter === 'all' || (jobsView.filter === 'attention' ? needsLook(j) : j.groupId === jobsView.filter));
     const groups = [
       ...boardGroups.map((g) => ({ label: g.label, color: g.color, jobs: shown.filter((j) => j.groupId === g.id) })),
       { label: 'No group', color: '', jobs: shown.filter((j) => !boardGroups.some((g) => g.id === j.groupId)) },
     ].filter((g) => g.jobs.length > 0);
     if (groups.length === 0) {
-      const text = jobs.length > 0
-        ? 'No jobs match your search.'
-        : jobsView.archived
+      const text = jobs.length === 0
+        ? jobsView.archived
           ? 'No archived jobs.'
           : canEdit
             ? 'No jobs yet. Add your first job to start the board.'
-            : 'No jobs yet.';
+            : 'No jobs yet.'
+        : jobsView.filter === 'attention' && found.length > 0
+          ? 'Nothing needs attention.'
+          : 'No jobs match.';
       board.replaceChildren(el('p', { class: 'card meta center' }, text));
       return;
     }
@@ -604,6 +676,7 @@ async function jobsScreen(me, message) {
       { class: 'main' },
       message,
       el('div', { class: 'toolbar' }, search, canEdit && !jobsView.archived && el('a', { class: 'button primary', href: '#/jobs/new' }, 'New job')),
+      jobs.length > 0 && filters,
       board,
       el(
         'button',
@@ -665,20 +738,56 @@ async function newJobScreen(me) {
   // A new job starts in the first board group, so it never lands under "No group" by accident.
   const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, 'Create job', async (body) => {
     const job = await api('POST', '/api/projects', body);
-    go(`#/jobs/${job.id}`, notice('Job created. Add its checklist below.'));
+    go(`#/jobs/${job.id}`, notice('Job created. Put dates on its schedule below.'));
   }, el('a', { class: 'button', href: '#/jobs' }, 'Cancel'));
   show(header('New job', me), nav('jobs'), el('main', { class: 'main' }, el('section', { class: 'card' }, form)));
   form.querySelector('input').focus();
 }
 
-/** Read-only job details, for people who can see jobs but not change them. */
-function jobSummary(job, labels) {
+/** Changing a job's details, on its own screen so the job page itself stays
+    short: schedule and money are what people open a job for day to day. */
+async function editJobScreen(me, id) {
+  if (!me.current.permissions.includes('projects.edit')) return go(`#/jobs/${id}`);
+  const [job, labels] = await Promise.all([api('GET', `/api/projects/${id}`), api('GET', '/api/settings/statuses')]);
+  const setArchived = async (archived) => {
+    await api('PATCH', `/api/projects/${job.id}`, { archived });
+    jobsView.archived = false;
+    go('#/jobs', notice(archived ? `${job.name} was archived.` : `${job.name} is back on the board.`));
+  };
+  const form = jobForm(job, labels, 'Save', async (body) => {
+    await api('PATCH', `/api/projects/${job.id}`, body);
+    go(`#/jobs/${job.id}`, notice('Saved.'));
+  }, el('a', { class: 'button', href: `#/jobs/${job.id}` }, 'Cancel'));
+  show(
+    header(job.name, me),
+    nav('jobs'),
+    el(
+      'main',
+      { class: 'main' },
+      el('a', { class: 'back', href: `#/jobs/${job.id}` }, '‹ Back to job'),
+      el('section', { class: 'card' }, form),
+      // Archiving keeps the job and its history; it only leaves the board.
+      el('button', { type: 'button', class: 'quiet center-self', onclick: () => setArchived(!job.archived).catch(() => {}) }, job.archived ? 'Restore job' : 'Archive job'),
+    ),
+  );
+}
+
+/** The job at a glance. Everyone sees this; people who can change jobs get an Edit link. */
+function jobSummary(job, labels, canEdit) {
   const signature = labelById(labels, job.signatureStatusId);
   const line = (label, value) => value && el('span', { class: 'meta' }, `${label}: ${value}`);
   return el(
     'section',
-    { class: 'card' },
-    el('div', { class: 'row' }, el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`), labelChip(labelById(labels, job.phaseId))),
+    { class: 'card', 'aria-label': 'Job details' },
+    el(
+      'div',
+      { class: 'row' },
+      el('h2', {}, job.name),
+      job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`),
+      labelChip(labelById(labels, job.phaseId)),
+      el('span', { class: 'spacer' }),
+      canEdit && el('a', { class: 'button small', href: `#/jobs/${job.id}/edit` }, 'Edit'),
+    ),
     line('Group', labelById(labels, job.groupId)?.label),
     line('Type', labelById(labels, job.typeId)?.label),
     line('Client', [job.clientName, job.clientPm && `PM ${job.clientPm}`].filter(Boolean).join(' · ')),
@@ -690,10 +799,12 @@ function jobSummary(job, labels) {
   );
 }
 
-function checklist(job, canEdit) {
+/** The job's schedule: its steps, each with a tick and a date. One list
+    replaces separate "scheduled" date and "delivered" status columns. */
+function schedule(job, canEdit) {
   const count = el('span', { class: 'meta' });
-  const list = el('ul', { class: 'list tasks', 'aria-label': 'Checklist' });
-  const empty = el('p', { class: 'meta' }, canEdit ? 'Nothing on the checklist yet.' : 'Nothing on the checklist.');
+  const list = el('ul', { class: 'list tasks', 'aria-label': 'Schedule' });
+  const empty = el('p', { class: 'meta' }, canEdit ? 'Nothing on the schedule yet.' : 'Nothing on the schedule.');
   const tasks = [...job.tasks];
 
   const refresh = () => {
@@ -703,49 +814,66 @@ function checklist(job, canEdit) {
   };
 
   const item = (task) => {
-    const title = el('span', { class: task.isDone ? 'task-title done' : 'task-title' }, task.title);
-    const box = el('input', {
-      type: 'checkbox',
-      checked: task.isDone,
-      disabled: !canEdit,
-      onchange: async () => {
-        const wanted = box.checked;
-        try {
-          Object.assign(task, await api('PATCH', `/api/tasks/${task.id}`, { isDone: wanted }));
-        } catch {
-          // Not saved: put the tick back the way the server has it.
-          box.checked = task.isDone;
-        }
-        title.className = task.isDone ? 'task-title done' : 'task-title';
-        refresh();
-      },
-    });
-    const row = el(
-      'li',
-      { class: 'task' },
-      el('label', { class: 'check' }, box, el('span', {}, title, task.dueDate && el('span', { class: 'meta due' }, `Due ${day(task.dueDate)}`))),
+    const title = el('span', {}, task.title);
+    const when = el('span', { class: 'meta due' });
+    const row = el('li', { class: 'task' });
+    // Late = not done and its day has passed. Shown in words, not color alone.
+    const paint = () => {
+      const late = !task.isDone && task.dueDate && task.dueDate < today();
+      title.className = task.isDone ? 'task-title done' : 'task-title';
+      when.className = late ? 'meta due flag' : 'meta due';
+      when.textContent = task.dueDate ? `${late ? 'Late · was due' : task.isDone ? 'Was' : 'Due'} ${day(task.dueDate)}` : '';
+      when.hidden = !task.dueDate || (canEdit && !late);
+    };
+    const save = async (change, undo) => {
+      try {
+        Object.assign(task, await api('PATCH', `/api/tasks/${task.id}`, change));
+      } catch {
+        // Not saved: put the control back the way the server has it.
+        undo();
+      }
+      paint();
+      refresh();
+    };
+    const box = el('input', { type: 'checkbox', checked: task.isDone, disabled: !canEdit, onchange: () => save({ isDone: box.checked }, () => (box.checked = task.isDone)) });
+    // The date opens its picker directly and saves when changed.
+    const date =
       canEdit &&
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'quiet small',
-            'aria-label': `Remove ${task.title}`,
-            onclick: async (e) => {
-              e.target.disabled = true;
-              try {
-                await api('DELETE', `/api/tasks/${task.id}`);
-                tasks.splice(tasks.indexOf(task), 1);
-                row.remove();
-                refresh();
-              } catch {
-                e.target.disabled = false;
-              }
+      el('input', {
+        type: 'date',
+        class: 'task-date',
+        value: task.dueDate ?? '',
+        'aria-label': `Date for ${task.title}`,
+        onchange: () => save({ dueDate: date.value || null }, () => (date.value = task.dueDate ?? '')),
+      });
+    row.append(
+      el('label', { class: 'check' }, box, el('span', {}, title, when)),
+      ...[
+        date,
+        canEdit &&
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'quiet icon',
+              'aria-label': `Remove ${task.title}`,
+              onclick: async (e) => {
+                e.target.disabled = true;
+                try {
+                  await api('DELETE', `/api/tasks/${task.id}`);
+                  tasks.splice(tasks.indexOf(task), 1);
+                  row.remove();
+                  refresh();
+                } catch {
+                  e.target.disabled = false;
+                }
+              },
             },
-          },
-          'Remove',
-        ),
+            '✕',
+          ),
+      ].filter(Boolean),
     );
+    paint();
     return row;
   };
 
@@ -768,14 +896,14 @@ function checklist(job, canEdit) {
           });
         },
       },
-      el('label', {}, 'Add an item', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' })),
-      el('label', {}, 'Due', el('input', { name: 'dueDate', type: 'date' })),
+      el('label', {}, 'Add a step', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' })),
+      el('label', {}, 'Date', el('input', { name: 'dueDate', type: 'date' })),
       el('button', { type: 'submit' }, 'Add'),
     );
 
   list.append(...tasks.map(item));
   refresh();
-  return el('section', { class: 'card' }, el('div', { class: 'row' }, el('h2', {}, 'Checklist'), el('span', { class: 'spacer' }), count), empty, list, add);
+  return el('section', { class: 'card', 'aria-label': 'Schedule' }, el('div', { class: 'row' }, el('h2', {}, 'Schedule'), el('span', { class: 'spacer' }), count), empty, list, add);
 }
 
 // --- Job money (owner-only unless granted) ----------------------------------
@@ -794,83 +922,225 @@ function parseDollars(text) {
   return Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
 }
 
-/** The Money card on a job. Shown only to people with financials.view. */
-function moneyCard(job, money, paymentLabels, canEdit) {
-  if (!canEdit) {
-    const status = paymentLabels.find((p) => p.id === money.paymentStatusId);
-    return el(
-      'section',
-      { class: 'card' },
-      el('h2', {}, 'Money'),
-      el('span', { class: 'meta' }, `Contract: ${money.contractAmountCents === null ? 'not entered' : dollars(money.contractAmountCents)}`),
-      el('span', { class: 'meta' }, `Payment: ${status ? status.label : 'not set'}`),
-    );
-  }
-  const amount = el('input', {
-    name: 'amount',
-    inputmode: 'decimal',
-    autocomplete: 'off',
-    placeholder: '0.00',
-    value: money.contractAmountCents === null ? '' : (money.contractAmountCents / 100).toFixed(2),
-  });
-  const status = el(
-    'select',
-    { name: 'status' },
-    el('option', { value: '' }, 'Not set'),
-    paymentLabels.map((p) => el('option', { value: p.id, selected: p.id === money.paymentStatusId }, p.label)),
-  );
-  const form = el(
-    'form',
-    {
-      class: 'form',
-      onsubmit: (e) => {
-        e.preventDefault();
-        submitting(form, async () => {
-          const cents = parseDollars(amount.value);
-          if (cents === undefined) throw new Error('Enter the contract amount as a number, for example 125000 or 125000.50.');
-          await api('PUT', `/api/projects/${job.id}/money`, { contractAmountCents: cents, paymentStatusId: status.value || null });
-          go(`#/jobs/${job.id}`, notice('Money saved.'));
-        });
+/** A typed amount that must be present, in cents; throws a plain message otherwise. */
+function needDollars(text, what) {
+  const cents = parseDollars(text);
+  if (cents == null) throw new Error(`Enter ${what} as a number, for example 5000 or 5000.50.`);
+  return cents;
+}
+
+const hiddenChip = () => el('span', { class: 'chip' }, 'Hidden from crew');
+
+/**
+ * The Payments card on a job: the contract amount and the bills on it. Shown
+ * only to people with financials.view. Bills are filled in from the company's
+ * own milestones (Settings) or added by hand; each is marked billed, then
+ * received, with one tap.
+ */
+function paymentsCard(job, money, payments, canEdit, reload) {
+  const contract = money.contractAmountCents;
+  const received = payments.filter((p) => p.receivedOn).reduce((sum, p) => sum + p.amountCents, 0);
+  const billed = payments.filter((p) => p.billedOn && !p.receivedOn).reduce((sum, p) => sum + p.amountCents, 0);
+  const problem = el('div', {});
+  // Runs one change, then redraws the job; a failure is shown in the card.
+  const act = async (work) => {
+    try {
+      await work();
+      await reload();
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  };
+  const patch = (payment, change) => act(() => api('PATCH', `/api/payments/${payment.id}`, change));
+
+  const amount = el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: contract === null ? '' : (contract / 100).toFixed(2) });
+  const contractForm =
+    canEdit &&
+    el(
+      'form',
+      {
+        class: 'form inline-2',
+        onsubmit: (e) => {
+          e.preventDefault();
+          submitting(contractForm, async () => {
+            const cents = parseDollars(amount.value);
+            if (cents === undefined) throw new Error('Enter the contract amount as a number, for example 125000 or 125000.50.');
+            // The older payment-status label is kept as it was; this card no longer sets it.
+            await api('PUT', `/api/projects/${job.id}/money`, { contractAmountCents: cents, paymentStatusId: money.paymentStatusId });
+            await reload(notice('Contract amount saved.'));
+          });
+        },
       },
-    },
-    el('div', { class: 'grid-2' }, el('label', {}, 'Contract amount ($)', amount), el('label', {}, 'Payment status', status)),
-    el('button', { type: 'submit' }, 'Save money'),
+      el('label', {}, 'Contract amount ($)', amount),
+      el('button', { type: 'submit' }, 'Save'),
+    );
+
+  const row = (p) => {
+    const state = p.receivedOn ? `Received ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : 'Not billed';
+    const waitingLong = p.billedOn && !p.receivedOn && daysBetween(p.billedOn, today()) > WAITING_DAYS;
+    return el(
+      'li',
+      { class: 'money-row' },
+      el('div', { class: 'row' }, el('span', { class: 'name' }, p.title), el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(p.amountCents))),
+      el(
+        'div',
+        { class: 'row' },
+        el('span', { class: `chip${p.receivedOn ? ' ok' : waitingLong ? ' off' : ''}` }, waitingLong ? `${state} · waiting ${daysBetween(p.billedOn, today())} days` : state),
+        el('span', { class: 'spacer' }),
+        // One next step at a time: not billed -> billed -> received.
+        canEdit && !p.billedOn && el('button', { type: 'button', class: 'small', 'aria-label': `Mark ${p.title} billed`, onclick: () => patch(p, { billedOn: today() }) }, 'Mark billed'),
+        canEdit && p.billedOn && !p.receivedOn && el('button', { type: 'button', class: 'small', 'aria-label': `Mark ${p.title} received`, onclick: () => patch(p, { receivedOn: today() }) }, 'Mark received'),
+        // Undo steps back one stage: received -> billed -> not billed.
+        canEdit && (p.billedOn || p.receivedOn) &&
+          el('button', { type: 'button', class: 'quiet small', 'aria-label': `Undo ${p.title}`, onclick: () => patch(p, p.receivedOn ? { receivedOn: null } : { billedOn: null }) }, 'Undo'),
+        canEdit &&
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'quiet icon',
+              'aria-label': `Remove ${p.title}`,
+              onclick: () => {
+                if (confirm(`Remove the payment "${p.title}"?`)) act(() => api('DELETE', `/api/payments/${p.id}`));
+              },
+            },
+            '✕',
+          ),
+      ),
+    );
+  };
+
+  const addForm =
+    canEdit &&
+    el(
+      'form',
+      {
+        class: 'form inline',
+        onsubmit: (e) => {
+          e.preventDefault();
+          submitting(addForm, async () => {
+            await api('POST', `/api/projects/${job.id}/payments`, { title: addForm.title.value, amountCents: needDollars(addForm.amount.value, 'the payment amount') });
+            await reload();
+          });
+        },
+      },
+      el('label', {}, 'Add a payment', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'For example: Change order 1' })),
+      el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
+      el('button', { type: 'submit' }, 'Add'),
+    );
+
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Payments' },
+    el('div', { class: 'row' }, el('h2', {}, 'Payments'), hiddenChip()),
+    canEdit ? contractForm : el('span', { class: 'meta' }, `Contract: ${contract === null ? 'not entered' : dollars(contract)}`),
+    contract !== null && el('span', { class: 'row meta' }, bar(received, contract, 'paid'), `${dollars(received)} of ${dollars(contract)} received`),
+    billed > 0 && el('span', { class: 'meta' }, `${dollars(billed)} billed, not yet received`),
+    problem,
+    payments.length > 0 && el('ul', { class: 'list', 'aria-label': 'Payments' }, payments.map(row)),
+    // One tap splits the contract by the company's own milestones.
+    canEdit && payments.length === 0 && contract !== null &&
+      el('button', { type: 'button', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Add payments from your milestones'),
+    addForm,
   );
-  return el('section', { class: 'card' }, el('div', { class: 'row' }, el('h2', {}, 'Money'), el('span', { class: 'chip' }, 'Hidden from crew')), form);
+}
+
+/** The Costs card on a job: what was spent and who paid. Same audience as Payments. */
+function costsCard(job, money, costs, canEdit, reload) {
+  const total = costs.reduce((sum, c) => sum + c.amountCents, 0);
+  const problem = el('div', {});
+  const row = (c) =>
+    el(
+      'li',
+      { class: 'money-row' },
+      el('div', { class: 'row' }, el('span', { class: 'name' }, c.description), el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(c.amountCents))),
+      el(
+        'div',
+        { class: 'row' },
+        el('span', { class: 'meta' }, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate)].filter(Boolean).join(' · ')),
+        el('span', { class: 'spacer' }),
+        canEdit &&
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'quiet small',
+              'aria-label': `Remove ${c.description}`,
+              onclick: async () => {
+                if (!confirm(`Remove the cost "${c.description}"?`)) return;
+                try {
+                  await api('DELETE', `/api/costs/${c.id}`);
+                  await reload();
+                } catch (err) {
+                  problem.replaceChildren(notice(err.message, 'error'));
+                }
+              },
+            },
+            'Remove',
+          ),
+      ),
+    );
+  const addForm =
+    canEdit &&
+    el(
+      'form',
+      {
+        class: 'form',
+        onsubmit: (e) => {
+          e.preventDefault();
+          submitting(addForm, async () => {
+            await api('POST', `/api/projects/${job.id}/costs`, {
+              description: addForm.description.value,
+              amountCents: needDollars(addForm.amount.value, 'the cost'),
+              paidBy: addForm.paidBy.value,
+              costDate: addForm.costDate.value || null,
+            });
+            await reload();
+          });
+        },
+      },
+      el('label', {}, 'Add a cost', el('input', { name: 'description', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'For example: Electrical permit' })),
+      el(
+        'div',
+        { class: 'grid-2' },
+        el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
+        el('label', {}, 'Paid by', el('input', { name: 'paidBy', maxlength: 80, autocomplete: 'off' })),
+      ),
+      el('div', { class: 'grid-2 end' }, el('label', {}, 'Date', el('input', { name: 'costDate', type: 'date', value: today() })), el('button', { type: 'submit' }, 'Add cost')),
+    );
+  const contract = money.contractAmountCents;
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Costs' },
+    el('div', { class: 'row' }, el('h2', {}, 'Costs'), hiddenChip(), el('span', { class: 'spacer' }), costs.length > 0 && el('span', { class: 'amount' }, dollars(total))),
+    costs.length === 0 && el('p', { class: 'meta' }, 'No costs recorded yet.'),
+    // Contract minus costs so far: a running look at what the job is leaving.
+    costs.length > 0 && contract !== null && el('span', { class: 'meta' }, `Contract ${dollars(contract)} − costs ${dollars(total)} = ${dollars(contract - total)}`),
+    problem,
+    costs.length > 0 && el('ul', { class: 'list', 'aria-label': 'Costs' }, costs.map(row)),
+    addForm,
+  );
 }
 
 async function jobScreen(me, id, message) {
   const canEdit = me.current.permissions.includes('projects.edit');
   const canSeeMoney = me.current.permissions.includes('financials.view');
-  const [job, statuses, money] = await Promise.all([
+  // Money is not even requested for people who may not see it.
+  const moneyCall = (path) => (canSeeMoney ? api('GET', `/api/projects/${id}/${path}`) : null);
+  const [job, statuses, money, payments, costs] = await Promise.all([
     api('GET', `/api/projects/${id}`),
     api('GET', '/api/settings/statuses'),
-    // Not even requested for people who may not see money.
-    canSeeMoney ? api('GET', `/api/projects/${id}/money`) : null,
+    moneyCall('money'),
+    moneyCall('payments'),
+    moneyCall('costs'),
   ]);
-
-  const setArchived = async (archived) => {
-    await api('PATCH', `/api/projects/${job.id}`, { archived });
-    jobsView.archived = false;
-    go('#/jobs', notice(archived ? `${job.name} was archived.` : `${job.name} is back on the board.`));
+  // Redrawing after a money change keeps the reader where they were.
+  const reload = async (note) => {
+    const y = window.scrollY;
+    await jobScreen(me, id, note);
+    if (!note) window.scrollTo(0, y);
   };
-  const details = canEdit
-    ? el(
-        'section',
-        { class: 'card' },
-        jobForm(
-          job,
-          statuses,
-          'Save',
-          async (body) => {
-            await api('PATCH', `/api/projects/${job.id}`, body);
-            go(`#/jobs/${job.id}`, notice('Saved.'));
-          },
-          // Archiving keeps the job and its history; it only leaves the board.
-          el('button', { type: 'button', class: 'quiet', onclick: () => setArchived(!job.archived).catch(() => {}) }, job.archived ? 'Restore job' : 'Archive job'),
-        ),
-      )
-    : jobSummary(job, statuses);
+  const canEditMoney = me.current.permissions.includes('financials.edit');
 
   show(
     header(job.name, me),
@@ -881,9 +1151,10 @@ async function jobScreen(me, id, message) {
       el('a', { class: 'back', href: '#/jobs' }, '‹ All jobs'),
       message,
       job.archived && notice('This job is archived.'),
-      details,
-      money && moneyCard(job, money, ofKind(statuses, 'payment'), me.current.permissions.includes('financials.edit')),
-      checklist(job, canEdit),
+      jobSummary(job, statuses, canEdit),
+      schedule(job, canEdit),
+      money && paymentsCard(job, money, payments, canEditMoney, reload),
+      money && costsCard(job, money, costs, canEditMoney, reload),
     ),
   );
 }
@@ -897,7 +1168,7 @@ const LABEL_LISTS = [
   ['phase', 'Job phases', 'phase', 'Where a job stands. Shown as a colored chip on each job.'],
   ['type', 'Job types', 'job type', 'The kind of work, for example a remodel or a new build.'],
   ['signature', 'Signature statuses', 'signature status', 'Where the contract stands.'],
-  ['payment', 'Payment statuses', 'payment status', 'Shown only to people who can see money.'],
+  ['step', 'Starter schedule', 'step', 'Every new job starts with these steps. You put the dates on each job.'],
 ];
 
 /** One label row. Each control saves by itself when changed: no Save button. */
@@ -999,10 +1270,86 @@ function labelListCard(labels, [kind, heading, word, help], reload) {
   );
 }
 
+/**
+ * The company's payment milestones: how it splits a contract into bills. Each
+ * company writes its own names and percentages; nothing is built in. Used by
+ * "Add payments from your milestones" on a job.
+ */
+function milestonesCard(milestones, reload) {
+  const problem = el('div', {});
+  const fail = (text) => problem.replaceChildren(notice(text, 'error'));
+  const total = Math.round(milestones.reduce((sum, m) => sum + m.percent * 100, 0)) / 100;
+  const save = async (m, change) => {
+    try {
+      await api('PATCH', `/api/settings/milestones/${m.id}`, change);
+    } catch (err) {
+      fail(err.message);
+      return;
+    }
+    await reload();
+  };
+  const row = (m, index) =>
+    el(
+      'li',
+      { class: 'phase' },
+      el(
+        'div',
+        { class: 'milestone-main' },
+        el('input', { value: m.label, maxlength: 60, 'aria-label': `Name of milestone ${index + 1}`, onchange: (e) => (e.target.value.trim() ? save(m, { label: e.target.value }) : reload()) }),
+        el('input', { value: String(m.percent), inputmode: 'decimal', 'aria-label': `Percent for ${m.label}`, onchange: (e) => save(m, { percent: Number(e.target.value) }) }),
+        el('span', { class: 'meta' }, '%'),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'quiet small',
+            'aria-label': `Remove ${m.label}`,
+            onclick: async () => {
+              try {
+                await api('DELETE', `/api/settings/milestones/${m.id}`);
+              } catch (err) {
+                fail(err.message);
+              }
+              await reload();
+            },
+          },
+          'Remove',
+        ),
+      ),
+    );
+  const addForm = el(
+    'form',
+    {
+      class: 'form inline',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(addForm, async () => {
+          await api('POST', '/api/settings/milestones', { label: addForm.label.value, percent: Number(addForm.percent.value) });
+          await reload();
+        });
+      },
+    },
+    el('label', {}, 'Add a milestone', el('input', { name: 'label', required: true, maxlength: 60, autocomplete: 'off', placeholder: 'For example: On award' })),
+    el('label', {}, 'Percent of contract', el('input', { name: 'percent', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '15' })),
+    el('button', { type: 'submit' }, 'Add'),
+  );
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Payment milestones' },
+    el('h2', {}, 'Payment milestones'),
+    el('p', { class: 'meta' }, 'How you bill a contract, in order. Each is a share of the contract; a job’s payments are filled in from these and can then be changed on the job.'),
+    problem,
+    milestones.length > 0 && el('ul', { class: 'list' }, milestones.map(row)),
+    milestones.length > 0 &&
+      el('p', { class: total === 100 ? 'meta' : 'meta flag' }, total === 100 ? 'Total: 100% of the contract.' : `Total: ${total}%. Milestones usually add up to 100%.`),
+    addForm,
+  );
+}
+
 async function settingsScreen(me, message) {
   if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
   const isOwner = me.current.role === 'owner';
-  const [labels, company] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company')]);
+  const [labels, company, milestones] = await Promise.all([api('GET', '/api/settings/statuses'), api('GET', '/api/company'), api('GET', '/api/settings/milestones')]);
   // Redrawing after a change keeps the reader where they were on this long page.
   const reload = async () => {
     const y = window.scrollY;
@@ -1040,6 +1387,7 @@ async function settingsScreen(me, message) {
       message,
       el('p', { class: 'meta' }, 'These lists are your company’s own. Changes save as you make them.'),
       LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
+      milestonesCard(milestones, reload),
       el(
         'section',
         { class: 'card' },

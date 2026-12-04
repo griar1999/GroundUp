@@ -1,8 +1,8 @@
 // src/services/projects.js
 // Jobs and their checklist items: the job board. Serves /api/projects and
 // /api/tasks in src/app.js, shown by the Jobs screens in public/app.js.
-// Reads/writes: projects, project_tasks, status_options (phase labels, read
-// only), audit_log. Schema: db/migrations/0007_projects.sql.
+// Reads/writes: projects, project_tasks, status_options (labels and starter
+// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010.
 //
 // Business rules:
 //   * Everyone in the company can see jobs (crew need them on site). Changing
@@ -10,6 +10,8 @@
 //     checks it again.
 //   * No money here. Contract amounts and payment status are owner-only and
 //     are kept out of these tables entirely.
+//   * A job's checklist is its schedule: each item can carry a date. A new
+//     job starts with the company's starter steps (Settings), undated.
 //   * Jobs are archived, never deleted, so history keeps its job.
 //   * Dates are calendar days ("2026-03-03") with no time or time zone. They
 //     go in and out as text so a job never shifts a day for someone in
@@ -128,8 +130,15 @@ export async function listProjects(tx, { archived = false } = {}) {
   const { rows } = await tx.query(
     `SELECT ${PROJECT_COLUMNS},
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS "taskCount",
-            (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND t.is_done) AS "doneCount"
+            (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND t.is_done) AS "doneCount",
+            n.title AS "nextTitle", to_char(n.due_date, 'YYYY-MM-DD') AS "nextDue"
        FROM projects p
+       -- The earliest dated step not yet done: the card's "Next" line, or its
+       -- "Late" line when that day has passed (the screen compares with today).
+       LEFT JOIN LATERAL (
+         SELECT t.title, t.due_date FROM project_tasks t
+          WHERE t.project_id = p.id AND NOT t.is_done AND t.due_date IS NOT NULL
+          ORDER BY t.due_date, t.sort_order LIMIT 1) n ON true
       WHERE (p.archived_at IS NOT NULL) = $1
       ORDER BY p.start_date NULLS LAST, lower(p.name)`,
     [Boolean(archived)],
@@ -153,6 +162,13 @@ export async function createProject(tx, ctx, input) {
     const { rows } = await tx.query(
       `INSERT INTO projects (${columns.join(', ')}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`,
       values,
+    );
+    // Start the schedule from the company's starter steps, without dates.
+    await tx.query(
+      `INSERT INTO project_tasks (company_id, project_id, title, sort_order)
+       SELECT $1, $2, label, row_number() OVER (ORDER BY sort_order, label) - 1
+         FROM status_options WHERE kind = 'step'`,
+      [ctx.companyId, rows[0].id],
     );
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'project.created', target: clean.name });
     return getProject(tx, rows[0].id);

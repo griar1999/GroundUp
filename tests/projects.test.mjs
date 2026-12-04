@@ -48,7 +48,7 @@ test('a job can be created, edited, given checklist items and archived', async (
   assert.equal(t2.sortOrder, t1.sortOrder + 1);
   assert.equal((await call('alice', 'PATCH', `/api/tasks/${t1.id}`, { isDone: true })).body.isDone, true);
   // Ticking an item must not wipe its due date; null clears it on purpose.
-  assert.equal((await call('alice', 'GET', `/api/projects/${id}`)).body.tasks[0].dueDate, '2026-03-10');
+  assert.equal((await call('alice', 'GET', `/api/projects/${id}`)).body.tasks.find((t) => t.id === t1.id).dueDate, '2026-03-10');
   assert.equal((await call('alice', 'PATCH', `/api/tasks/${t1.id}`, { dueDate: null })).body.dueDate, null);
 
   const moved = await call('alice', 'PATCH', `/api/projects/${id}`, { phaseId: construction.id });
@@ -57,7 +57,8 @@ test('a job can be created, edited, given checklist items and archived', async (
 
   const board = (await call('alice', 'GET', '/api/projects')).body;
   assert.equal(board.length, 1);
-  assert.equal(board[0].taskCount, 2);
+  // Two added here plus the company's five starter steps.
+  assert.equal(board[0].taskCount, 7);
   assert.equal(board[0].doneCount, 1);
 
   assert.equal((await call('alice', 'DELETE', `/api/tasks/${t2.id}`)).status, 204);
@@ -106,7 +107,7 @@ test('crew can see jobs but cannot change them, in the API or in the database', 
   const task = (await call('alice', 'POST', `/api/projects/${job.id}/tasks`, { title: 'Demo' })).body;
 
   assert.equal((await call('dana', 'GET', '/api/projects')).body.length, 1);
-  assert.equal((await call('dana', 'GET', `/api/projects/${job.id}`)).body.tasks.length, 1);
+  assert.equal((await call('dana', 'GET', `/api/projects/${job.id}`)).body.tasks.length, 6);
   assert.equal((await call('dana', 'POST', '/api/projects', { name: 'Mine' })).status, 403);
   assert.equal((await call('dana', 'PATCH', `/api/projects/${job.id}`, { name: 'Changed' })).status, 403);
   assert.equal((await call('dana', 'POST', `/api/projects/${job.id}/tasks`, { title: 'X' })).status, 403);
@@ -153,7 +154,8 @@ test('one company cannot see, change or point at another company\'s jobs', async
   const bob = await ctxFor('bob');
   await withTenant(db, bob, async (tx) => {
     assert.equal((await tx.query('SELECT * FROM projects')).rows.length, 1);
-    assert.equal((await tx.query('SELECT * FROM project_tasks')).rows.length, 0);
+    // Bob sees only his own job's starter steps, none of Alpha's tasks.
+    assert.equal((await tx.query('SELECT * FROM project_tasks WHERE project_id <> (SELECT id FROM projects)')).rows.length, 0);
   });
   await assert.rejects(
     withTenant(db, bob, (tx) => tx.query('INSERT INTO project_tasks (company_id, project_id, title) VALUES ($1, $2, $3)', [bob.companyId, alphaJob.id, 'Planted'])),
@@ -266,4 +268,109 @@ test('jobs sit in board groups and carry type, city, client PM, signature and wa
   // Owners and office can add their own groups and job types.
   assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'group', label: 'Bidding' })).status, 200);
   assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'type', label: 'Tenant Improvement' })).status, 200);
+});
+
+test('a new job starts with the company\'s starter steps, and the board says what is next', async () => {
+  const { call } = await setup();
+  const steps = (await call('alice', 'GET', '/api/settings/statuses')).body.filter((l) => l.kind === 'step');
+  assert.ok(steps.length >= 3);
+  // The company can write its own steps; the next job uses them.
+  assert.equal((await call('alice', 'POST', '/api/settings/statuses', { kind: 'step', label: 'Final inspection' })).status, 200);
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626' })).body;
+  assert.deepEqual(job.tasks.map((t) => t.title), [...steps.map((s) => s.label), 'Final inspection']);
+  assert.ok(job.tasks.every((t) => !t.isDone && t.dueDate === null));
+
+  // "Next" is the earliest dated step that is not done.
+  assert.equal((await call('alice', 'GET', '/api/projects')).body[0].nextTitle, null);
+  await call('alice', 'PATCH', `/api/tasks/${job.tasks[1].id}`, { dueDate: '2027-01-07' });
+  await call('alice', 'PATCH', `/api/tasks/${job.tasks[0].id}`, { dueDate: '2026-12-01' });
+  let card = (await call('alice', 'GET', '/api/projects')).body[0];
+  assert.deepEqual([card.nextTitle, card.nextDue], [job.tasks[0].title, '2026-12-01']);
+  await call('alice', 'PATCH', `/api/tasks/${job.tasks[0].id}`, { isDone: true });
+  card = (await call('alice', 'GET', '/api/projects')).body[0];
+  assert.deepEqual([card.nextTitle, card.nextDue], [job.tasks[1].title, '2027-01-07']);
+});
+
+test('payment milestones are each company\'s own, and fill in a job\'s payments exactly', async () => {
+  const { db, call, ctxFor } = await setup();
+  // Nothing is built in: a new company has no milestones.
+  assert.deepEqual((await call('alice', 'GET', '/api/settings/milestones')).body, []);
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626' })).body;
+  const fill = () => call('alice', 'POST', `/api/projects/${job.id}/payments/from-milestones`);
+  assert.equal((await fill()).body.error, 'contract_required');
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 11009500 });
+  assert.equal((await fill()).body.error, 'no_milestones');
+
+  for (const [label, percent] of [['On award', 15], ['Midway', 35], ['Substantial completion', 40], ['Final', 10]]) {
+    assert.equal((await call('alice', 'POST', '/api/settings/milestones', { label, percent })).status, 200);
+  }
+  for (const bad of [0, -5, 101, 33.333, '15', null]) {
+    assert.equal((await call('alice', 'POST', '/api/settings/milestones', { label: 'Bad', percent: bad })).status, 400, String(bad));
+  }
+  const payments = (await fill()).body;
+  assert.deepEqual(payments.map((p) => p.amountCents), [1651425, 3853325, 4403800, 1100950]);
+  assert.equal(payments.reduce((sum, p) => sum + p.amountCents, 0), 11009500, 'the bills add up to the contract, to the cent');
+  assert.equal(payments[0].title, 'On award (15%)');
+  assert.equal((await fill()).status, 409, 'never filled in twice');
+
+  // Thirds: rounding must not lose or invent a cent.
+  const bobJob = (await call('bob', 'POST', '/api/projects', { name: 'Beta job' })).body;
+  await call('bob', 'PUT', `/api/projects/${bobJob.id}/money`, { contractAmountCents: 10000 });
+  for (const percent of [33.33, 33.33, 33.34]) await call('bob', 'POST', '/api/settings/milestones', { label: `Third ${percent}`, percent });
+  const thirds = (await call('bob', 'POST', `/api/projects/${bobJob.id}/payments/from-milestones`)).body;
+  assert.deepEqual(thirds.map((p) => p.amountCents), [3333, 3333, 3334]);
+
+  // Billed, then received; received implies billed, and un-billing clears received.
+  const [first, second] = payments;
+  assert.equal((await call('alice', 'PATCH', `/api/payments/${first.id}`, { billedOn: '2026-12-01' })).body.billedOn, '2026-12-01');
+  const got = (await call('alice', 'PATCH', `/api/payments/${second.id}`, { receivedOn: '2026-12-03' })).body;
+  assert.deepEqual([got.billedOn, got.receivedOn], ['2026-12-03', '2026-12-03']);
+  const board = (await call('alice', 'GET', '/api/project-money')).body.find((m) => m.projectId === job.id);
+  assert.deepEqual([board.receivedCents, board.waitingCents, board.waitingSince], [3853325, 1651425, '2026-12-01']);
+  const undone = (await call('alice', 'PATCH', `/api/payments/${second.id}`, { billedOn: null })).body;
+  assert.deepEqual([undone.billedOn, undone.receivedOn], [null, null]);
+  assert.equal((await call('alice', 'PATCH', `/api/payments/${first.id}`, { billedOn: '2026-02-31' })).status, 400);
+
+  // Costs, with who paid.
+  const cost = (await call('alice', 'POST', `/api/projects/${job.id}/costs`, { description: 'Electrical permit', amountCents: 55983, paidBy: 'Elite', costDate: '2026-12-02' })).body;
+  assert.deepEqual([cost.amountCents, cost.paidBy, cost.costDate], [55983, 'Elite', '2026-12-02']);
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/costs`, { description: '', amountCents: 1 })).status, 400);
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/costs`, { description: 'X', amountCents: 1.5 })).status, 400);
+
+  // Crew see none of it, through the API or straight from the database.
+  for (const [method, path] of [
+    ['GET', `/api/projects/${job.id}/payments`], ['GET', `/api/projects/${job.id}/costs`], ['GET', '/api/settings/milestones'],
+    ['POST', `/api/projects/${job.id}/payments`], ['POST', `/api/projects/${job.id}/costs`], ['POST', '/api/settings/milestones'],
+    ['PATCH', `/api/payments/${first.id}`], ['DELETE', `/api/payments/${first.id}`], ['DELETE', `/api/costs/${cost.id}`],
+  ]) {
+    assert.equal((await call('dana', method, path, method === 'GET' ? undefined : {})).status, 403, `${method} ${path}`);
+  }
+  const dana = await ctxFor('dana');
+  await withTenant(db, dana, async (tx) => {
+    for (const table of ['project_payments', 'project_costs', 'payment_milestones']) {
+      assert.equal((await tx.query(`SELECT * FROM ${table}`)).rows.length, 0, table);
+      assert.equal((await tx.query(`DELETE FROM ${table}`)).affectedRows, 0, table);
+    }
+  });
+  await assert.rejects(
+    withTenant(db, dana, (tx) => tx.query('INSERT INTO project_costs (company_id, project_id, description, amount_cents) VALUES ($1, $2, $3, 1)', [dana.companyId, job.id, 'Planted'])),
+    /row-level security/,
+  );
+
+  // Another company cannot read or touch them, or attach its own to this job.
+  assert.equal((await call('bob', 'GET', `/api/projects/${job.id}/payments`)).status, 404);
+  assert.equal((await call('bob', 'POST', `/api/projects/${job.id}/costs`, { description: 'X', amountCents: 1 })).status, 404);
+  assert.equal((await call('bob', 'PATCH', `/api/payments/${first.id}`, { receivedOn: '2026-12-03' })).status, 404);
+  assert.equal((await call('bob', 'DELETE', `/api/costs/${cost.id}`)).status, 404);
+  assert.equal((await call('bob', 'GET', '/api/settings/milestones')).body.length, 3);
+  const bob = await ctxFor('bob');
+  await assert.rejects(
+    withTenant(db, bob, (tx) => tx.query('INSERT INTO project_payments (company_id, project_id, title, amount_cents) VALUES ($1, $2, $3, 1)', [bob.companyId, job.id, 'Planted'])),
+    /foreign key|row-level security/,
+  );
+
+  assert.equal((await call('alice', 'DELETE', `/api/payments/${first.id}`)).status, 204);
+  assert.equal((await call('alice', 'DELETE', `/api/costs/${cost.id}`)).status, 204);
+  const log = JSON.stringify((await call('alice', 'GET', '/api/audit')).body);
+  assert.ok(log.includes('project.cost_added') && !log.includes('55983'), 'amounts are not copied into the audit log');
 });

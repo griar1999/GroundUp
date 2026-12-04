@@ -243,6 +243,68 @@ export function createApp({ db, resolveSession, auth }) {
     });
   }));
 
+  // Payments (the bills on a job) and costs: same permissions as the rest of
+  // the money. Named fields only reach the service.
+  app.get('/api/projects/:id/payments', tenant('financials.view', (c, tx) => money.listPayments(tx, idParam(c, 'project_not_found'))));
+
+  app.post('/api/projects/:id/payments', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return money.addPayment(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, amountCents: body.amountCents });
+  }));
+
+  // Fills in the job's payments from its contract and the company's milestones.
+  app.post('/api/projects/:id/payments/from-milestones', tenant('financials.edit', (c, tx, ctx) =>
+    money.addMilestonePayments(tx, ctx, idParam(c, 'project_not_found'))));
+
+  app.patch('/api/payments/:id', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return money.updatePayment(tx, ctx, idParam(c, 'payment_not_found'), {
+      title: body.title,
+      amountCents: body.amountCents,
+      billedOn: body.billedOn,
+      receivedOn: body.receivedOn,
+    });
+  }));
+
+  app.delete('/api/payments/:id', tenant('financials.edit', async (c, tx, ctx) => {
+    await money.deletePayment(tx, ctx, idParam(c, 'payment_not_found'));
+  }));
+
+  app.get('/api/projects/:id/costs', tenant('financials.view', (c, tx) => money.listCosts(tx, idParam(c, 'project_not_found'))));
+
+  app.post('/api/projects/:id/costs', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return money.addCost(tx, ctx, idParam(c, 'project_not_found'), {
+      description: body.description,
+      amountCents: body.amountCents,
+      paidBy: body.paidBy,
+      costDate: body.costDate,
+    });
+  }));
+
+  app.delete('/api/costs/:id', tenant('financials.edit', async (c, tx, ctx) => {
+    await money.deleteCost(tx, ctx, idParam(c, 'cost_not_found'));
+  }));
+
+  // Payment milestones: each company's own split of a contract into bills.
+  // Owner and office manage the list; row-level security also lets people who
+  // can see money read it, but only this Settings route serves it.
+  app.get('/api/settings/milestones', tenant('settings.manage', (c, tx) => money.listMilestones(tx)));
+
+  app.post('/api/settings/milestones', tenant('settings.manage', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return money.createMilestone(tx, ctx, { label: body.label, percent: body.percent });
+  }));
+
+  app.patch('/api/settings/milestones/:id', tenant('settings.manage', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return money.updateMilestone(tx, ctx, idParam(c, 'milestone_not_found'), { label: body.label, percent: body.percent });
+  }));
+
+  app.delete('/api/settings/milestones/:id', tenant('settings.manage', async (c, tx, ctx) => {
+    await money.deleteMilestone(tx, ctx, idParam(c, 'milestone_not_found'));
+  }));
+
   // --- Company details (Settings) --------------------------------------------
   // Reading needs settings.manage; changing is owner-only (checked in the
   // service and by row-level security).

@@ -136,6 +136,9 @@ export function createApp({ db, resolveSession, auth }) {
     const requested = c.req.header('x-company-id');
     const current = (requested && memberships.find((m) => m.companyId === requested)) || (memberships.length === 1 ? memberships[0] : null);
     return c.json({
+      // From the verified sign-in session, so the screens can say who is signed
+      // in even before the person has a company (user is null until then).
+      signedInAs: { email: session.email, name: session.name ?? '' },
       user: user ? { id: user.id, email: user.email, fullName: user.full_name } : null,
       memberships,
       current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants) } : null,

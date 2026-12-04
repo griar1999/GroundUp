@@ -127,6 +127,8 @@ test('password plus authenticator app signs in and reaches the API', async () =>
 
   const me = await browser('GET', '/api/me');
   assert.equal(me.status, 200);
+  // Before a company exists the screens still need to say who is signed in.
+  assert.deepEqual(await me.json(), { signedInAs: { email: 'owner@example.com', name: 'Pat Lee' }, user: null, memberships: [], current: null });
   const signup = await browser('POST', '/api/signup', { body: { companyName: 'Alpha Builders' } });
   assert.equal(signup.status, 201);
   const after = await (await browser('GET', '/api/me')).json();
@@ -216,13 +218,18 @@ test('sign-out ends our session and sends the browser to end the WorkOS one', as
   assert.equal(blocked.status, 403);
   assert.equal((await browser('GET', '/api/me')).status, 200, 'cross-site sign-out is ignored');
 
-  const res = await browser('POST', '/auth/logout', { headers: { origin: ORIGIN } });
-  assert.equal(res.status, 303);
-  const url = new URL(res.headers.get('location'));
+  // The screens ask for JSON; a plain form post gets a redirect instead.
+  const res = await browser('POST', '/auth/logout', { headers: { origin: ORIGIN, accept: 'application/json' } });
+  assert.equal(res.status, 200);
+  const url = new URL((await res.json()).redirect);
   assert.equal(url.pathname, '/user_management/sessions/logout');
   assert.equal(url.searchParams.get('session_id'), 'session_user_totp');
   assert.equal(url.searchParams.get('return_to'), `${ORIGIN}/`);
   assert.ok(!jar.has('__Host-gu_session'));
+
+  const plain = await browser('POST', '/auth/logout', { headers: { origin: ORIGIN } });
+  assert.equal(plain.status, 303);
+  assert.equal(plain.headers.get('location'), `${ORIGIN}/`, 'nothing left to end at the provider');
 
   // A copy of the cookie taken before sign-out no longer works.
   jar.set('__Host-gu_session', stolen);

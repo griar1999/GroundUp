@@ -2,7 +2,7 @@
 // Files clipped to one line of a job: a schedule step, a payment or a cost.
 // Shown as the paper clip beside each line on the job page (public/app.js).
 // Serves /api/projects/:id/attachments and /api/attachments/:id in src/app.js.
-// Reads/writes: attachments (0013), audit_log; looks up project_tasks,
+// Reads/writes: attachments (0013, 0014), audit_log; looks up project_tasks,
 // project_payments and project_costs to find the line.
 //
 // Business rules:
@@ -10,9 +10,13 @@
 //     crew member's job scope); payment and cost files are money and need
 //     financials.view / financials.edit. Row-level security enforces this;
 //     this file only turns "nothing matched" into clear answers.
-//   * PDF, JPEG and PNG only, up to 5 MB. The type is decided from the file's
-//     first bytes, not from what the browser says, so a renamed file cannot
-//     be served as something it is not.
+//   * PDF, JPEG, PNG, Excel (.xlsx, .xls) and CSV only, up to 5 MB. The type
+//     is decided from the file's first bytes (and, for spreadsheets, its
+//     name as well), not from what the browser says, so a renamed file
+//     cannot be served as something it is not.
+//   * PDFs and pictures open in the browser. Spreadsheets and CSV are always
+//     downloaded (INLINE_TYPES below), so their contents never run or render
+//     inside the GroundUp site.
 //   * Files are added and removed, never edited.
 
 import { HttpError } from '../errors.js';
@@ -42,12 +46,25 @@ function bytesOf(base64) {
   return bytes;
 }
 
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const XLS = 'application/vnd.ms-excel';
+// Types safe to show in the browser; everything else is sent as a download.
+export const INLINE_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
+
 /** The file's real type from its first bytes, or null if it is not one we keep. */
-function sniff(bytes) {
+function sniff(bytes, fileName) {
   const starts = (...sig) => sig.every((b, i) => bytes[i] === b);
   if (starts(0x25, 0x50, 0x44, 0x46)) return 'application/pdf';
   if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+  // Spreadsheets share their first bytes with other files (.xlsx is a zip,
+  // .xls an old Office container), so the name must agree as well.
+  const ext = fileName.toLowerCase().split('.').pop();
+  if (ext === 'xlsx' && starts(0x50, 0x4b, 0x03, 0x04)) return XLSX;
+  if (ext === 'xls' && starts(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1)) return XLS;
+  // CSV is plain text with no marker: accept it only if it reads as text
+  // (no zero bytes, which every binary format above contains).
+  if (ext === 'csv' && !bytes.includes(0)) return 'text/csv';
   return null;
 }
 
@@ -81,8 +98,8 @@ export async function addAttachment(tx, ctx, projectId, input) {
   if (input.fileBase64.length > Math.ceil(MAX_BYTES / 3) * 4) throw invalid('Files can be up to 5 MB.');
   const bytes = bytesOf(input.fileBase64);
   if (bytes.length < 1 || bytes.length > MAX_BYTES) throw invalid('Files can be up to 5 MB.');
-  const mime = sniff(bytes);
-  if (!mime) throw invalid('Attach a PDF, a JPEG photo or a PNG image.');
+  const mime = sniff(bytes, fileName);
+  if (!mime) throw invalid('Attach a PDF, a photo (JPEG or PNG), an Excel file or a CSV file.');
 
   const { rows } = await tx.query(
     `INSERT INTO attachments (company_id, project_id, ${owner.column}, file_name, mime, size_bytes, file_base64, uploaded_by)

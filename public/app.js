@@ -910,7 +910,7 @@ function attention(job, money) {
 /**
  * One job on the board. A tap anywhere opens the job, except on the two
  * pickers: people who may edit jobs change the phase and the status (the
- * board group) right on the card. Everyone else sees them as plain chips.
+ * job status) right on the card. Everyone else sees them as plain chips.
  * The card is a focusable block rather than a link, because a picker cannot
  * sit inside a link.
  */
@@ -1002,8 +1002,15 @@ async function jobsScreen(me, message) {
   const filterPick = el('select', {
     'aria-label': 'Status',
     onchange: () => {
-      jobsView.filter = filterPick.value;
+      // Archived jobs are a separate list from the server, so choosing it
+      // (or leaving it) loads the screen again; a status only redraws.
+      const wantArchived = filterPick.value === 'archived';
+      if (!wantArchived) jobsView.filter = filterPick.value;
       jobsView.query = '';
+      if (wantArchived !== jobsView.archived) {
+        jobsView.archived = wantArchived;
+        return go('#/jobs');
+      }
       search.value = '';
       draw();
     },
@@ -1024,11 +1031,16 @@ async function jobsScreen(me, message) {
     // The statuses live behind the filter icon; the line under the toolbar says which one is showing.
     const entries = [...boardGroups.map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
     const count = (key) => found.filter(matches(key)).length;
-    filterPick.replaceChildren(...entries.map(([key, label]) => el('option', { value: key, selected: !q && jobsView.filter === key }, `${label} (${count(key)})`)));
-    filterWrap.classList.toggle('flagged', count('attention') > 0);
+    // In the archive every archived job shows together, so the statuses carry no counts there.
+    const old = jobsView.archived;
+    filterPick.replaceChildren(
+      ...entries.map(([key, label]) => el('option', { value: key, selected: !old && !q && jobsView.filter === key }, old ? label : `${label} (${count(key)})`)),
+      el('option', { value: 'archived', selected: old }, old ? `Archived (${found.length})` : 'Archived'),
+    );
+    filterWrap.classList.toggle('flagged', !old && count('attention') > 0);
     const current = entries.find(([key]) => key === jobsView.filter);
-    showing.replaceChildren(q ? 'Search results' : current?.[1] ?? '', el('span', { class: 'count' }, String(q ? found.length : count(jobsView.filter))));
-    const shown = q ? found : found.filter(matches(jobsView.filter));
+    showing.replaceChildren(q ? 'Search results' : old ? 'Archived' : current?.[1] ?? '', el('span', { class: 'count' }, String(q || old ? found.length : count(jobsView.filter))));
+    const shown = q || old ? found : found.filter(matches(jobsView.filter));
     if (shown.length === 0) {
       const text = jobs.length === 0
         ? jobsView.archived
@@ -1069,16 +1081,10 @@ async function jobsScreen(me, message) {
         'div',
         { class: 'toolbar' },
         search,
-        jobs.length > 0 && filterWrap,
+        filterWrap,
         canEdit && !jobsView.archived && iconButton('plus', 'New job', { href: '#/jobs/new', class: 'primary' }),
-        iconButton(jobsView.archived ? 'list' : 'archive', jobsView.archived ? 'Back to active jobs' : 'Show archived jobs', {
-          onclick: () => {
-            jobsView.archived = !jobsView.archived;
-            go('#/jobs');
-          },
-        }),
       ),
-      jobs.length > 0 && showing,
+      showing,
       board,
     ),
   );
@@ -1122,7 +1128,7 @@ function jobForm(job, labels, onSave, extra) {
       },
     },
     el('label', {}, 'Job name', input('name', { required: true, maxlength: 120 })),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Group', pick('groupId', 'group', 'No group')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Status', pick('groupId', 'group', 'No status')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Client', input('clientName', { maxlength: 120, list: 'client-names' }), clientNames), el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' }))),
     el('label', {}, 'Client E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' })),
@@ -1142,7 +1148,7 @@ function jobForm(job, labels, onSave, extra) {
 async function newJobScreen(me) {
   if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
   const labels = await api('GET', '/api/settings/statuses');
-  // A new job starts in the first board group, so it never lands under "No group" by accident.
+  // A new job starts in the first status, so it never lands under "No status" by accident.
   const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, async (body) => {
     const job = await api('POST', '/api/projects', body);
     go(`#/jobs/${job.id}`);
@@ -1217,7 +1223,7 @@ function jobSummary(job, labels, canEdit, reload) {
       el('div', { class: 'row' }, el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`), tintChip(labelById(labels, job.phaseId)), tintChip(labelById(labels, job.signatureStatusId))),
       canEdit && iconButton('pencil', 'Edit job details', { href: `#/jobs/${job.id}/edit` }),
     ),
-    canEdit && el('div', { class: 'grid-2 status' }, status('Phase', 'phase', 'phaseId'), status('Group', 'group', 'groupId')),
+    canEdit && el('div', { class: 'grid-2 status' }, status('Phase', 'phase', 'phaseId'), status('Status', 'group', 'groupId')),
     el(
       'div',
       { class: 'facts' },
@@ -1230,7 +1236,7 @@ function jobSummary(job, labels, canEdit, reload) {
       fact('City', [job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')),
       fact('Type', labelById(labels, job.typeId)?.label),
       fact('Address', job.address),
-      !canEdit && fact('Group', labelById(labels, job.groupId)?.label),
+      !canEdit && fact('Status', labelById(labels, job.groupId)?.label),
       fact('Dates', dateRange(job)),
     ),
     job.notes && el('p', { class: 'notes' }, job.notes),
@@ -3146,7 +3152,7 @@ const MODULE_NAMES = [
 
 // The lists shown in Settings, in page order: [kind, heading, word for one, help].
 const LABEL_LISTS = [
-  ['group', 'Board groups', 'group', 'The board is divided into these, in this order.'],
+  ['group', 'Job statuses', 'status', 'The Jobs filter lists these, in this order.'],
   ['phase', 'Job phases', 'phase', 'Where a job stands. Shown as a colored chip on each job.'],
   ['type', 'Job types', 'job type', 'The kind of work, for example a remodel or a new build.'],
   ['signature', 'Signature statuses', 'signature status', 'Where the contract stands.'],

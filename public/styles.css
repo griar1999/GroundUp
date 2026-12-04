@@ -419,3 +419,5 @@ span.clip { display: inline-flex; align-items: center; justify-content: center; 
 .files .link { flex: 1 1 0; min-width: 0; text-align: left; overflow-wrap: anywhere; min-height: 40px; }
 a.link { display: inline-flex; align-items: center; min-height: 40px; }
 .files .link { justify-content: flex-start; }
+.facts > div { min-width: 0; }
+.facts a.wrap { overflow-wrap: anywhere; }

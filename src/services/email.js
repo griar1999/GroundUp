@@ -17,6 +17,11 @@
 //   * Everything a person typed (names, titles) is escaped before it goes
 //     into the HTML part, and line breaks are stripped from subjects, so no
 //     one can inject markup or extra headers into a message.
+//   * Messages sent on a company's behalf show that company as the sender's
+//     name ("Elite Construction via GroundUp") while the address stays
+//     GroundUp's, the only one verified for sending. Sending from a company's
+//     own address needs that company's domain verified with Resend first;
+//     that is planned for when outside companies join, not built yet.
 //   * The links in these emails are the same one-time or secret links the app
 //     shows; they are sent only to the address the sender chose.
 
@@ -35,13 +40,18 @@ export function createMailer({ apiKey, from, fetchImpl = fetch } = {}) {
   return {
     configured,
     /** Sends one message. @returns {Promise<boolean>} whether Resend accepted it */
-    async send({ to, subject, text, html, replyTo }) {
+    async send({ to, subject, text, html, replyTo, fromName }) {
       if (!configured || !to) return false;
+      const sender = from || DEFAULT_FROM;
+      // Only the display name changes; quotes, brackets and line breaks are
+      // dropped from it so a company name cannot alter the address or headers.
+      const address = sender.match(/<([^<>]+)>/)?.[1] ?? sender;
+      const shownAs = fromName ? oneLine(fromName).replace(/["<>\\,;:@]/g, '').slice(0, 80) : '';
       try {
         const res = await fetchImpl('https://api.resend.com/emails', {
           method: 'POST',
           headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ from: from || DEFAULT_FROM, to: [to], subject: oneLine(subject).slice(0, 200), text, html, reply_to: replyTo || undefined }),
+          body: JSON.stringify({ from: shownAs ? `${shownAs} via GroundUp <${address}>` : sender, to: [to], subject: oneLine(subject).slice(0, 200), text, html, reply_to: replyTo || undefined }),
         });
         // The status is logged, never the message: it contains a private link.
         if (!res.ok) console.error(`Email not sent: Resend answered ${res.status}`);
@@ -71,6 +81,7 @@ function message(subject, paragraphs, link, linkWords, footer) {
 export function invitationEmail({ to, companyName, inviterName, link, days }) {
   return {
     to,
+    fromName: companyName,
     ...message(
       `Join ${oneLine(companyName)} on GroundUp`,
       [`${oneLine(inviterName) || 'Your company'} invited you to join ${oneLine(companyName)} on GroundUp.`],
@@ -87,6 +98,7 @@ export function signingEmail({ to, companyName, title, recipientName, link, days
   return {
     to,
     replyTo,
+    fromName: companyName,
     ...message(
       `${oneLine(companyName)} sent you “${oneLine(title)}” to sign`,
       [hello, `${oneLine(companyName)} sent you “${oneLine(title)}” to review and sign.`],

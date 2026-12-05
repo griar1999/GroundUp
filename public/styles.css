@@ -941,3 +941,23 @@ button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
 /* Files slide to delete too: under a paperclip, and in the Files card. */
 .files li > .jc-swipe, .files li > .line.face, .lines > li > .jc-swipe { flex: 1 1 100%; min-width: 0; }
 .files li .line.face { padding: 0; }
+
+/* --- Slide to delete, app-wide --- */
+/* The delete button stays see-through until its row moves (or it gets keyboard focus). */
+.jc-swipe > button.jc-del { opacity: 0; }
+.jc-swipe.sliding > button.jc-del, .jc-swipe > button.jc-del:focus-visible { opacity: 1; }
+.jc-swipe > .face { position: relative; background: var(--surface); touch-action: pan-y; min-width: 0; }
+.jc-swipe > .jc-step { touch-action: pan-y; }
+.jc-swipe > button.jc-del { bottom: 0; }
+/* A whole card that slides (Checks). */
+.jc-swipe.card-swipe { border-radius: 12px; }
+/* Stacked content (an invitation: chips, then a note). */
+.face.stack { display: grid; gap: 4px; padding: 4px 0; }
+/* Settings rows keep their flex layout inside the sliding face. */
+.slide-li > .jc-swipe > .phase.face { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding-top: 6px; }
+.list:has(> li.slide-li) { gap: 6px; }
+/* A trash kept for mouse users only, where a row of text boxes cannot be slid with a mouse. */
+@media (hover: none), (pointer: coarse) { .mouse-only { display: none !important; } }
+/* The title of a card that opens its edit screen after a hold. */
+a.hold-title { color: inherit; text-decoration: none; min-width: 0; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.est-line.face { padding: 2px 0; }

@@ -1058,13 +1058,13 @@ function jobCard(job, money, labels, may, redraw, estimate) {
       dateEdit(job, may.edit, redraw),
     ),
     (who.length > 0 || place) && el('span', { class: 'jc-who' }, who, who.length > 0 && place && ' · ', place),
-    // Contract, payment and phase share one centred row in the middle of the card.
+    // Contract, payment and phase each sit in the middle of their third of the card, where the three boxes used to be.
     el(
       'div',
       { class: 'jc-stats' },
-      stat(signFace, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
-      may.money && stat(payFace, 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay),
-      stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId')),
+      el('span', { class: 'jc-slot' }, stat(signFace, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId'))),
+      may.money && el('span', { class: 'jc-slot' }, stat(payFace, 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay)),
+      el('span', { class: 'jc-slot' }, stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'))),
     ),
     track,
     moneyLine,

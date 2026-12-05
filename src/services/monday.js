@@ -26,8 +26,9 @@
 //     label for are added to its labels, so the board reads as it did in
 //     Monday. A job type is only matched ("Remodel - The UPS Store" is a
 //     Remodel); the full text stays in the notes.
-//   * People columns (PM) put the company's members with the same name on the
-//     job; the names are kept in the notes either way.
+//   * The PM column is the client's project manager and fills the job's PM.
+//     People columns also put the company's members with the same name on
+//     the job; the names are kept in the notes either way.
 //   * Money stays money: the Payment status, a contract amount and files from
 //     a Contract or Bid column are only brought in by someone who may change
 //     money (financials.edit), and land where only money people see them.
@@ -180,6 +181,8 @@ export function jobFrom(item) {
   for (const c of columns) {
     if (c.used || !c.text || IGNORED_TYPES.has(c.type)) continue;
     if (c.type === 'people') people.push(...c.text.split(',').map(clean).filter(Boolean));
+    // The PM column is the client's project manager (the person the client hired to coordinate the job), shown on the job card.
+    if (key(c.title) === 'pm' && !job.clientPm) job.clientPm = c.text.slice(0, 120);
     if (MONEY.test(c.title)) {
       const amount = Number(c.text.replace(/[$,\s]/g, ''));
       if (c.type === 'numbers' && /contract/i.test(c.title) && Number.isFinite(amount) && amount >= 0 && amount < 1e9) money.contractAmountCents = Math.round(amount * 100);

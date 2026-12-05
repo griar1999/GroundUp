@@ -2353,7 +2353,9 @@ function jobSummary(job, labels, canEdit, reload, glance) {
   };
   const edit = `#/jobs/${job.id}/edit`;
   // Written details lead to the edit screen for people who may change the job.
-  const words = (content, label) => (canEdit ? el('a', { class: 'js-words', href: edit, 'aria-label': label, title: label }, content) : el('span', { class: 'js-words' }, content));
+  // Only the written words open the edit form: a tap on the blank part of the row does nothing
+  // (e.detail is 0 for a keyboard "click", which has no position and always counts).
+  const words = (content, label) => (canEdit ? el('a', { class: 'js-words', href: edit, 'aria-label': label, title: label, onclick: (e) => { if (e.detail !== 0 && !onWords(e.currentTarget, e)) e.preventDefault(); } }, content) : el('span', { class: 'js-words' }, content));
   const place = [job.address, job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   const person = (name, note, phone, email, label) => (name || phone || email) && el(
     'div',
@@ -2403,7 +2405,7 @@ function jobSummary(job, labels, canEdit, reload, glance) {
   if (lines.length > 0 || canEdit) {
     let listing;
     if (canEdit && editing.has(noteKey)) {
-      const box = el('textarea', { 'aria-label': 'Updates', rows: String(Math.max(lines.length + 1, 3)), maxlength: '4000' }, job.notes ?? '');
+      const box = el('textarea', { class: 'inplace', 'aria-label': 'Updates', rows: String(Math.max(lines.length + 1, 3)), maxlength: '4000' }, job.notes ?? '');
       let over = false;
       const finish = async (save) => {
         if (over) return;

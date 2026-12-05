@@ -660,8 +660,7 @@ select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
 .jc-head a.name:hover { text-decoration: underline; }
 /* The name as a tap-to-edit control: it looks like the text it is, and is only as wide as the words, so a tap beside it opens the job instead. */
 .jc-head button.name { min-height: 40px; padding: 0; border: 0; background: transparent; justify-content: flex-start; text-align: left; cursor: text; font-family: inherit; }
-/* While renaming, the box has no frame: it stays the same words in the same place, with a line under them to show they can be typed over. Only as wide as the name, so the rest of the row still opens the job. */
-.jc-head input.name { flex: 0 1 auto; max-width: 100%; min-height: 40px; padding: 0; border: 0; border-bottom: 2px solid var(--focus); border-radius: 0; background: transparent; box-shadow: none; outline: none; font-family: inherit; }
+.jc-head input.name { flex: 0 1 auto; max-width: 100%; min-height: 40px; font-family: inherit; }
 /* The date with its small "remove" cross; the pair keeps to the right edge. */
 .jc-when { flex: none; margin-left: auto; display: inline-flex; align-items: center; }
 .jc-when .jc-date { margin-left: 0; }
@@ -1068,3 +1067,18 @@ a.rp-row { color: inherit; text-decoration: none; }
 .rp-total { justify-content: space-between; }
 .js-row > .jc-tick { flex: none; }
 @media (min-width: 900px) { .db-tiles { grid-template-columns: repeat(4, 1fr); } }
+
+/* --- Editing in place (the app-wide rule, see AGENTS.md "UI standard") ---------------------
+   A box that replaces words where they stand (a job's name, an amount, a step, a payment line,
+   the updates) has no frame: the words stay in the same place with a line under them to show
+   they can be typed over. Forms with their own Save and Cancel keep ordinary framed boxes.
+   Add class "inplace" to any new box of this kind. */
+.inplace, .jc-head input.name, input.jc-amount, .jc-edit input, .jc-edit textarea {
+  padding-left: 0; padding-right: 0; border: 0; border-bottom: 2px solid var(--focus); border-radius: 0;
+  background: transparent; box-shadow: none; outline: none;
+}
+textarea.inplace { padding-top: 4px; padding-bottom: 4px; }
+/* The line under the words is the focus mark; it thickens for keyboard users. */
+.inplace:focus-visible, .jc-head input.name:focus-visible, input.jc-amount:focus-visible, .jc-edit input:focus-visible { outline: none; border-bottom-width: 3px; }
+/* The row being edited keeps the card's own background: no grey box around the words. */
+.jc-edit { background: transparent; }

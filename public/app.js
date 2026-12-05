@@ -4661,9 +4661,8 @@ async function dashboardScreen(me, message, loaded) {
   const section = (title, count, body) => count > 0 && [el('h2', { class: 'jc-sec' }, el('span', {}, title), el('span', {}, String(count))), el('section', { class: 'card job-sum', 'aria-label': title }, body)];
   const tile = (value, label, to, tone = '') => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('b', {}, value), el('small', {}, label));
   const lateBy = sumBy(late, (t) => t.projectId, () => 1);
-  // Money tiles for the chosen period. Billed = billed in the period and still
-  // unpaid; Received = money that came in during it; Revenue = the two together,
-  // so the three tiles always add up; Cost = every cost dated in it. Amounts are cents.
+  // Money tiles for the chosen period. Received = money that came in during it;
+  // Revenue = Received plus what was billed in it and is still unpaid; Cost = every cost dated in it. Amounts are cents.
   const thisMonth = now.slice(0, 7);
   const ym = dashView.month ?? thisMonth;
   const year = Number(now.slice(0, 4));
@@ -4672,12 +4671,16 @@ async function dashboardScreen(me, message, loaded) {
   let waiting = 0;
   let received = 0;
   let spent = 0;
+  let billed = 0;
   // " · 60% of revenue", or nothing when there is nothing to take a share of.
   const share = (part, whole, of) => (whole > 0 ? ` · ${Math.round((part / whole) * 100)}% ${of}` : '');
   if (money) {
     // Every cost dated in the period, overhead (no job) included.
     spent = money.costs.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
     waiting = money.lines.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn) && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn)).reduce((s, l) => s + l.amountCents, 0);
+    // Billed = everything billed in the period, paid or not: payment lines by their billed day
+    // (or received day when a line was paid without being billed), plus QuickBooks invoices, open and paid.
+    billed = money.lines.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn ?? l.receivedOn)).reduce((s, l) => s + l.amountCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn)).reduce((s, l) => s + l.amountCents, 0) + money.income.filter((r) => r.method === 'books' && inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
     received = money.income.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
   }
   const setPeriod = (mode, month) => { dashView.mode = mode; if (month) dashView.month = month; dashboardScreen(me, null, data); };
@@ -4706,7 +4709,7 @@ async function dashboardScreen(me, message, loaded) {
         'div',
         { class: 'db-tiles' },
         money && tile(dollars(waiting + received), 'Revenue', '#/reports/revenue-job'),
-        money && tile(dollars(waiting), `Billed, waiting${share(waiting, waiting + received, 'of revenue')}`, '#/reports/waiting'),
+        money && tile(dollars(billed), `Billed${share(billed, waiting + received, 'of revenue')}`, '#/reports/waiting'),
         money && tile(dollars(received), 'Received', '#/reports/revenue-list', 'ok'),
         money && tile(dollars(spent), `Cost${share(spent, received, 'of received')}`, '#/reports/costs-job'),
       ),

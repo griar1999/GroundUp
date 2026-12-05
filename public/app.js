@@ -946,18 +946,14 @@ function stepStrip(done, total) {
   );
 }
 
-// A bill waited on for longer than this is flagged on the board. Net-30 is the
-// usual term; this only decides what is highlighted, never what is owed.
+// On a job's Money tab a billed line waited on for longer than this many days says so in its
+// small status text. Net-30 is the usual term; it only decides the wording, never what is owed.
 const WAITING_DAYS = 30;
 
-/** What needs a look on this job, as short lines. Empty when nothing does. */
-function attention(job, money) {
+/** What needs a look on this job, as short lines. Empty when nothing does. Unpaid bills are not flagged here: the Dashboard's Outstanding figure and the "Waiting on payment" report cover them. */
+function attention(job) {
   const lines = [];
   if (job.nextDue && job.nextDue < today()) lines.push(`Late: ${job.nextTitle} · was due ${day(job.nextDue)}`);
-  // money is only ever present for people with financials.view.
-  if (money?.waitingSince && daysBetween(money.waitingSince, today()) > WAITING_DAYS) {
-    lines.push(`Payment not received · billed ${daysBetween(money.waitingSince, today())} days ago`);
-  }
   return lines;
 }
 
@@ -1102,7 +1098,6 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       statusFace,
     ),
     track,
-    attention(job, money).filter((text) => !text.startsWith('Late:')).map((text) => el('span', { class: 'banner late' }, text)),
     // One row closes the face: the money line and the next step stacked at the left, the mail and open arrows at the right.
     el(
       'div',
@@ -2055,7 +2050,7 @@ async function jobsScreen(me, message) {
   const boardGroups = ofKind(labels, 'group');
   const moneyByJob = new Map(moneyRows.map((m) => [m.projectId, m]));
   const estimateByJob = new Map(estimateRows.map((e) => [e.projectId, e]));
-  const needsLook = (job) => attention(job, moneyByJob.get(job.id)).length > 0;
+  const needsLook = (job) => attention(job).length > 0;
   const inGroup = (job) => boardGroups.some((g) => g.id === job.groupId);
   // Statuses that mean the job is over: marked closed in Settings, or named so.
   const finished = new Set(boardGroups.filter((g) => g.isClosed || /^(complete|completed|done|closed|cancel+ed|lost)$/i.test(g.label.trim())).map((g) => g.id));

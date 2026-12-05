@@ -1225,23 +1225,32 @@ function nameEdit(job, redraw) {
   return face;
 }
 
-/** The construction date on a card. For people who may edit jobs a tap opens the date picker straight away and the new day is saved. */
+/**
+ * The construction date on a card. For people who may edit jobs a tap opens
+ * the date picker straight away and the new day is saved; the small cross
+ * beside a date removes it, for a job that has no date yet (phone pickers do
+ * not all offer a way to empty the box).
+ */
 function dateEdit(job, mayEdit, redraw) {
   const face = el('span', { class: job.startDate ? 'jc-date' : 'jc-date none' }, job.startDate ? fullDay(job.startDate) : 'No date');
   if (!mayEdit) return face;
-  const pick = el('input', { type: 'date', value: job.startDate ?? '', 'aria-label': `Construction date of ${job.name}`, onchange: async () => {
+  const save = async (value) => {
+    if ((value || null) === (job.startDate ?? null)) return;
     try {
-      job.startDate = (await api('PATCH', `/api/projects/${job.id}`, { startDate: pick.value || null })).startDate;
+      job.startDate = (await api('PATCH', `/api/projects/${job.id}`, { startDate: value || null })).startDate;
+      if (!value) toast('Date removed');
     } catch (err) {
       toast(err.message);
     }
     redraw();
-  } });
+  };
+  const pick = el('input', { type: 'date', value: job.startDate ?? '', 'aria-label': `Construction date of ${job.name}`, onchange: () => save(pick.value) });
   // Desktop browsers open the calendar only from its small icon unless asked.
   pick.addEventListener('click', () => { try { pick.showPicker?.(); } catch { /* already open, or not allowed: the field still works */ } });
   face.classList.add('pick-over');
   face.append(pick);
-  return face;
+  if (!job.startDate) return face;
+  return el('span', { class: 'jc-when' }, face, el('button', { type: 'button', class: 'jc-undate', 'aria-label': `Remove the date of ${job.name}`, title: 'Remove date', onclick: () => save(null) }, icon('x')));
 }
 
 const ORDER_LABELS = { paid: 'Paid', ordered: 'Ordered', in_transit: 'In-Transit', delivered: 'Delivered' };

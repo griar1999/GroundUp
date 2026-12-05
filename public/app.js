@@ -1319,7 +1319,8 @@ function swipeToDelete(row, label, onDelete, { fromInputs = false } = {}) {
   row.addEventListener('pointerdown', (down) => {
     // Rows made of text boxes (Settings) may be slid from a box with a finger; a mouse drag there selects text instead.
     const onBox = down.target.closest('select, input');
-    if (down.button !== 0 || (onBox && !(fromInputs && down.pointerType !== 'mouse' && !down.target.closest('select, input[type=color], input[type=checkbox]')))) return;
+    // With a mouse, a box that already has the cursor is being edited, so a drag there selects text as usual.
+    if (down.button !== 0 || (onBox && !(fromInputs && !(down.pointerType === 'mouse' && onBox === document.activeElement) && !down.target.closest('select, input[type=color], input[type=checkbox]')))) return;
     const from = open ? WIDTH : 0;
     let sideways = null; // decided by the first few pixels of the move
     const move = (e) => {
@@ -1833,7 +1834,17 @@ function jobGrid(job, money, may, redraw, estimate) {
       rows.push(el('tr', { class: 'add' }, el('td', {}), el('td', { colspan: '3' }, fresh.title), el('td', { class: 'num' }, fresh.amount), el('td', {}), el('td', { class: 'acts' }, el('span', {}, fresh.button))));
     }
   }
-  rows.push(...held.tasks.map((t) => el(
+  rows.push(...held.tasks.map((t) => swipeRow(may.edit, `Delete ${t.title}`, async () => {
+    try {
+      await api('DELETE', `/api/tasks/${t.id}`);
+      held.tasks.splice(held.tasks.indexOf(t), 1);
+      recountSteps(job, held.tasks);
+      toast(`Deleted ${t.title}`);
+    } catch (err) {
+      toast(err.message);
+    }
+    redraw();
+  }, el(
     'tr',
     {},
     el('td', {}, el('button', {
@@ -1858,20 +1869,8 @@ function jobGrid(job, money, may, redraw, estimate) {
       'span',
       {},
       t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
-      // A mouse has no swipe, so the grid shows the delete icon outright (the phone card uncovers it with a swipe).
-      may.edit && iconButton('trash', `Delete ${t.title}`, { class: 'del', onclick: async () => {
-        try {
-          await api('DELETE', `/api/tasks/${t.id}`);
-          held.tasks.splice(held.tasks.indexOf(t), 1);
-          recountSteps(job, held.tasks);
-          toast(`Deleted ${t.title}`);
-        } catch (err) {
-          toast(err.message);
-        }
-        redraw();
-      } }),
     )),
-  )));
+  ))));
   if (may.edit) {
     // The last row is a box for a new step: Enter or the plus adds it (POST /api/projects/:id/tasks).
     const input = el('input', { 'aria-label': `New step for ${job.name}`, placeholder: 'Add a step', maxlength: '200' });
@@ -2348,10 +2347,68 @@ function lineEdit(key, name, fields, save, extras = []) {
 }
 
 /**
+ * Slide-to-delete for a table row (the desktop job grid): dragging the row to
+ * the right moves it and uncovers a red delete button in the space it leaves.
+ * The button lives in the row's first cell and is moved back by the same
+ * distance, so it stays put while the row slides. Tab reaches it too.
+ */
+function swipeRow(canEdit, label, onDelete, tr) {
+  if (!canEdit) return tr;
+  const WIDTH = 68;
+  const del = el('button', { type: 'button', class: 'jc-del row-del', 'aria-label': label, title: 'Delete', onclick: onDelete }, icon('trash'));
+  tr.classList.add('swipe-row');
+  tr.firstElementChild.append(del);
+  let open = false;
+  const set = (x, glide) => {
+    tr.style.transition = del.style.transition = glide ? 'transform .15s ease' : 'none';
+    tr.style.transform = x > 0 ? `translateX(${x}px)` : '';
+    del.style.transform = x > 0 ? `translateX(${-x}px)` : '';
+    tr.classList.toggle('sliding', x > 0);
+  };
+  const shut = (e) => {
+    if (e && tr.contains(e.target)) return;
+    open = false;
+    set(0, true);
+    document.removeEventListener('pointerdown', shut, true);
+  };
+  const show = () => {
+    open = true;
+    set(WIDTH, true);
+    document.addEventListener('pointerdown', shut, true);
+  };
+  del.addEventListener('focus', () => { if (!open) show(); });
+  del.addEventListener('blur', () => { if (open) shut(null); });
+  tr.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0 || down.target.closest('select, input, button, a')) return;
+    const from = open ? WIDTH : 0;
+    let sideways = null;
+    const move = (e) => {
+      const dx = e.clientX - down.clientX;
+      const dy = e.clientY - down.clientY;
+      if (sideways === null && Math.abs(dx) + Math.abs(dy) > 8) sideways = Math.abs(dx) > Math.abs(dy);
+      if (!sideways) return;
+      e.preventDefault();
+      set(Math.max(0, Math.min(WIDTH + 12, from + dx)), false);
+    };
+    const end = (e) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      if (!sideways) return;
+      if (from + (e.clientX - down.clientX) > WIDTH / 2) show(); else shut();
+    };
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+  return tr;
+}
+
+/**
  * A Settings row made of text boxes, made slidable: on a phone the row slides
  * right (from anywhere, boxes included) to uncover delete. The row's own
- * small trash (class mouse-only) stays for mouse users, who cannot slide a
- * text box, and is what the slide-out button presses.
+ * trash is kept in the page but never shown (class mouse-only): it holds the
+ * delete action that the slide-out button presses.
  */
 function slideLi(li, label) {
   const face = el('div', { class: `${li.className} face` });
@@ -3483,7 +3540,7 @@ function estimateCards(job, data, canEdit, reload) {
     el('label', {}, 'Bid due', el('input', { name: 'dueDate', type: 'date', value: e.dueDate ?? '', onchange: saveHeader, ...lock })),
   );
   const flagsOf = (lines) => ESTIMATE_FLAGS.filter(([, pattern]) => lines.some((l) => pattern.test(l.comment)));
-  const summary = el(
+  const summaryCard = el(
     'section',
     { class: 'card', 'aria-label': 'Estimate' },
     el(
@@ -3495,12 +3552,18 @@ function estimateCards(job, data, canEdit, reload) {
       canEdit && iconButton('up', 'Fill from an Excel bid', { onclick: () => fileInput.click() }),
       formInput,
       iconButton('down', 'Download on an Excel form', { onclick: () => formInput.click() }),
-      canEdit && iconButton('trash', 'Remove estimate', { onclick: () => confirm('Remove this estimate?') && attempt(async () => { await api('DELETE', at); await reload(); }) }),
     ),
     el('div', { class: 'row' }, el('span', { class: 'chip' }, e.templateName), flagsOf(e.lines).map(([name, pattern, tone]) => el('span', { class: `chip ${tone}`.trim() }, `${name} ${e.lines.filter((l) => pattern.test(l.comment)).length}`)), el('span', { class: 'spacer' }), el('span', { class: 'meta' }, 'Per SF '), perSf),
     header,
     problem,
   );
+
+  // The whole estimate is removed by sliding its top card.
+  let summary = summaryCard;
+  if (canEdit) {
+    summary = swipeToDelete(summaryCard, 'Delete estimate', () => confirm('Remove this estimate?') && attempt(async () => { await api('DELETE', at); await reload(); }));
+    summary.classList.add('card-swipe');
+  }
 
   const lineRow = (line) => {
     const amount = el('input', { 'aria-label': `Bid for ${line.item}`, inputmode: 'decimal', class: 'est-amount', value: line.bidCents ? (line.bidCents / 100).toFixed(2) : '', placeholder: '0.00', ...lock });
@@ -3755,13 +3818,18 @@ function documentsCard(job, documents, canEdit, templates, money) {
     el(
       'li',
       {},
-      el(
+      // A document still waiting for its signature is cancelled by sliding its row; the client's link then stops working.
+      lineSwipe(canEdit && d.status === 'sent', `document ${d.title}`, [el(
         'a',
         { class: 'line', href: `#/jobs/${job.id}/docs/${d.id}` },
         tick(d.status === 'signed' ? 'done' : d.status === 'sent' ? 'now' : '', documentState(d)),
         el('div', { class: 'what' }, el('b', {}, d.title), el('span', {}, `${KIND_WORDS[d.kind]} · ${documentState(d)}`)),
         d.amountCents !== null && el('span', { class: d.status === 'signed' ? 'when amount' : 'when' }, dollars(d.amountCents)),
-      ),
+      )], async () => {
+        if (!confirm(`Cancel “${d.title}”? The client’s link will stop working.`)) return;
+        try { await api('POST', `/api/documents/${d.id}/void`); } catch (err) { toast(err.message); }
+        redraw();
+      }, 'face'),
     );
   const amountField = el('label', { hidden: true }, 'Amount ($)', el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '1500 or -250' }));
   const kind = el('select', { name: 'kind', onchange: () => (amountField.hidden = kind.value !== 'change_order') }, el('option', { value: 'contract' }, 'Contract'), el('option', { value: 'change_order' }, 'Change order'), el('option', { value: 'other' }, 'Other'));
@@ -3934,12 +4002,6 @@ async function documentScreen(me, jobId, id) {
                   freshLinks.set(doc.id, signUrl(fresh.token));
                   if (fresh.emailed) emailedTo.set(doc.id, fresh.recipientEmail);
                 }),
-            }),
-          canEdit && waiting &&
-            iconButton('trash', 'Cancel this document', {
-              onclick: () => {
-                if (confirm(`Cancel “${doc.title}”? The client’s link will stop working.`)) act(() => api('POST', `/api/documents/${doc.id}/void`));
-              },
             }),
         ),
         el('span', { class: doc.status === 'signed' ? 'banner ok' : doc.status === 'void' ? 'banner late' : 'banner' }, documentState(doc)),
@@ -5461,12 +5523,17 @@ async function reconcileScreen(me) {
         el('h2', {}, 'Statements'),
         data.statements.length === 0
           ? el('span', { class: 'meta' }, 'None')
-          : el('ul', { class: 'lines' }, data.statements.map((s) => el('li', {}, el(
+          // A statement that is still open is removed by sliding its row (a closed one is reopened first).
+          : el('ul', { class: 'lines' }, data.statements.map((s) => el('li', {}, lineSwipe(canEdit && !s.closed, `statement ${s.accountName}`, [el(
             'a',
             { class: 'line', href: `#/reconcile/${s.id}` },
             el('span', { class: 'what' }, el('b', {}, s.accountName), el('span', {}, `${s.kind === 'card' ? 'Card' : 'Bank'} · ${s.lines} lines`)),
             el('span', { class: s.closed ? 'chip ok' : s.open > 0 ? 'chip off' : 'chip' }, s.closed ? 'Closed' : s.open > 0 ? `${s.open} open` : 'Ready'),
-          )))),
+          )], async () => {
+            if (!confirm('Remove this statement?')) return;
+            try { await api('DELETE', `/api/reconcile/statements/${s.id}`); } catch (err) { toast(err.message); }
+            redraw();
+          }, 'face')))),
       ),
       data.outstanding.length > 0 && el(
         'section',
@@ -5570,10 +5637,6 @@ async function statementScreen(me, id) {
         s.closed && el('span', { class: 'chip ok' }, 'Closed'),
         canEdit && !s.closed && iconButton('check', 'Close statement', { onclick: () => attempt(() => api('POST', `/api/reconcile/statements/${id}/close`)) }),
         canEdit && s.closed && iconButton('restore', 'Reopen statement', { onclick: () => attempt(() => api('POST', `/api/reconcile/statements/${id}/reopen`)) }),
-        may && iconButton('trash', 'Remove statement', { onclick: async () => {
-          if (!confirm('Remove this statement?')) return;
-          try { await api('DELETE', `/api/reconcile/statements/${id}`); go('#/reconcile'); } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
-        } }),
       ),
       problem,
       el('datalist', { id: 'recon-categories' }, categories.map((c) => el('option', { value: c }))),

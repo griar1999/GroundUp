@@ -225,6 +225,10 @@ function header(pageName, me, back = null) {
     me && me.current && el('span', { class: many ? 'who phone-only' : 'who', title: me.current.companyName }, me.current.companyName),
     // Only the Metivo admin has this; the server checks again on every admin route.
     me?.admin && el('a', { class: 'icon-btn wide-only', href: '#/admin', 'aria-label': 'Metivo admin', title: 'Metivo admin' }, icon('shield')),
+    // The installed desktop app has no browser reload button, and a mouse cannot
+    // pull down; this loads the current screen's data again. Left off the
+    // new/edit forms, where a redraw would wipe what is half typed.
+    me?.current && !/\/(new|edit)$/.test(location.hash) && iconButton('restore', 'Refresh', { class: 'wide-only', onclick: () => canRefresh() && pullRefresh() }),
     me && iconButton('down', 'Install Metivo on this computer', { class: 'wide-only install-app', hidden: !installOffer, onclick: installApp }),
     me && iconButton('signout', 'Sign out', { class: 'wide-only', onclick: signOut }),
   );

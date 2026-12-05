@@ -62,7 +62,7 @@ test('checks come in once, tied to the job by number, and duplicates are caught'
   // One of the sheet's checks was already typed into Metivo by hand.
   await call('alice', 'POST', '/api/checks', { checkDate: '2026-01-15', checkNumber: '3002', payee: 'Gurpinder Riar', amountCents: 500000 });
   assert.equal((await call('pam', 'POST', '/api/sheets/sync')).status, 403);
-  assert.deepEqual((await call('alice', 'POST', '/api/sheets/sync')).body, { added: 3, duplicates: 1, skipped: 1 });
+  assert.deepEqual((await call('alice', 'POST', '/api/sheets/sync')).body, { added: 3, duplicates: 1, skipped: 1, linked: 0 });
   assert.ok(book.asked.some((u) => u.includes(encodeURIComponent("'Check''s'"))), 'reads the tab the link points at');
   const checks = (await call('alice', 'GET', '/api/checks')).body;
   const list = checks.checks ?? checks;
@@ -71,11 +71,16 @@ test('checks come in once, tied to the job by number, and duplicates are caught'
   assert.deepEqual([fire.checkDate, fire.amountCents, fire.payee, fire.category, fire.invoice, fire.projectId], ['2026-01-07', 356000, 'Nor-Cal Fire Protection', 'Design', '114316', job.id]);
   assert.equal(list.filter((c) => c.payee === 'Cash').length, 2, 'two like rows in the sheet are two checks');
   // Reading again adds nothing; a new row in the sheet adds one.
-  assert.deepEqual((await call('alice', 'POST', '/api/sheets/sync')).body, { added: 0, duplicates: 4, skipped: 1 });
+  assert.deepEqual((await call('alice', 'POST', '/api/sheets/sync')).body, { added: 0, duplicates: 4, skipped: 1, linked: 0 });
   book.rows.push(['1/20/2026', '3010', '$75.25', 'Material', 'Home Depot', '', '', 'UPS9999']);
   assert.equal(await importAll({ db, connectors }), 1);
   const after = (await call('alice', 'GET', '/api/checks')).body;
   assert.equal((after.checks ?? after).find((c) => c.checkNumber === '3010').projectId, null, 'no such job: comes in unassigned');
+  // The job arrives later (say, from Monday.com): the next read ties the waiting check to it.
+  const late = (await call('alice', 'POST', '/api/projects', { name: 'UPS 9999' })).body;
+  assert.deepEqual((await call('alice', 'POST', '/api/sheets/sync')).body, { added: 0, duplicates: 5, skipped: 1, linked: 1 });
+  const tied = (await call('alice', 'GET', '/api/checks')).body;
+  assert.equal((tied.checks ?? tied).find((c) => c.checkNumber === '3010').projectId, late.id);
   assert.ok((await call('alice', 'GET', '/api/sheets')).body.syncedAt);
   // The other company has nothing of it.
   const theirs = (await call('bob', 'GET', '/api/checks')).body;

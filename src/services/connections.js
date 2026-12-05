@@ -191,12 +191,13 @@ export function createConnectors(env = {}, fetchFn = fetch) {
     // no refresh; disconnecting forgets it here, and the company can also
     // remove Metivo under its Monday.com apps.
     monday: env.MONDAY_CLIENT_ID && env.MONDAY_CLIENT_SECRET && {
-      authorize: (state, redirect) => `https://auth.monday.com/oauth2/authorize?${new URLSearchParams({ client_id: env.MONDAY_CLIENT_ID, redirect_uri: redirect, state })}`,
-      async exchange(code, redirect) {
+      // Monday refuses a sign-in without PKCE ("code_challenge is required").
+      authorize: (state, redirect, challenge) => `https://auth.monday.com/oauth2/authorize?${new URLSearchParams({ client_id: env.MONDAY_CLIENT_ID, redirect_uri: redirect, state, code_challenge: challenge, code_challenge_method: 'S256' })}`,
+      async exchange(code, redirect, query = {}) {
         const res = await fetchFn('https://auth.monday.com/oauth2/token', {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ code, redirect_uri: redirect, client_id: env.MONDAY_CLIENT_ID, client_secret: env.MONDAY_CLIENT_SECRET }),
+          body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, client_id: env.MONDAY_CLIENT_ID, client_secret: env.MONDAY_CLIENT_SECRET, code_verifier: query.verifier ?? '' }),
         });
         if (!res.ok) throw new HttpError(502, 'connection_failed', 'Monday.com did not accept the sign-in. Try again.');
         const tokens = { accessToken: (await res.json()).access_token };
@@ -293,8 +294,13 @@ export async function startConnect(sys, ctx, provider, connectors, origin) {
   if (!app) throw new HttpError(409, 'connection_unavailable', `${p.label} cannot be connected yet.`);
   const state = b64(crypto.getRandomValues(new Uint8Array(24))).replace(/[^A-Za-z0-9]/g, '');
   await sys.query('DELETE FROM connection_states WHERE expires_at < now()');
-  await sys.query(`INSERT INTO connection_states (state_hash, company_id, user_id, provider, expires_at) VALUES ($1, $2, $3, $4, now() + interval '${STATE_MINUTES} minutes')`, [await sha256(state), ctx.companyId, ctx.userId, provider]);
-  return app.authorize(state, `${origin}/api/connections/callback`);
+  // PKCE: a one-time secret kept (sealed) with the state; only its SHA-256, as
+  // base64url, travels in the address. Services that require it (Monday.com)
+  // get the secret back when the code is exchanged; the others ignore it.
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(48))).replace(/[^A-Za-z0-9]/g, '');
+  const challenge = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  await sys.query(`INSERT INTO connection_states (state_hash, company_id, user_id, provider, verifier_cipher, expires_at) VALUES ($1, $2, $3, $4, $5, now() + interval '${STATE_MINUTES} minutes')`, [await sha256(state), ctx.companyId, ctx.userId, provider, await connectors.seal(verifier)]);
+  return app.authorize(state, `${origin}/api/connections/callback`, challenge);
 }
 
 /**
@@ -305,7 +311,7 @@ export async function startConnect(sys, ctx, provider, connectors, origin) {
 export async function finishConnect(withSys, userId, { state, code, ...query }, connectors, origin) {
   // The state is used up in its own transaction, so a refused attempt cannot be retried with it.
   const stateHash = await sha256(String(state ?? ''));
-  const found = (await withSys((sys) => sys.query('DELETE FROM connection_states WHERE state_hash = $1 AND expires_at > now() RETURNING company_id, user_id, provider', [stateHash]))).rows[0];
+  const found = (await withSys((sys) => sys.query('DELETE FROM connection_states WHERE state_hash = $1 AND expires_at > now() RETURNING company_id, user_id, provider, verifier_cipher', [stateHash]))).rows[0];
   if (!found || found.user_id !== userId || !code) throw new HttpError(400, 'connection_failed', 'That sign-in could not be completed. Try again.');
   // Still a member with the right to do this: roles can change in ten minutes.
   const p = PROVIDERS[found.provider];
@@ -316,7 +322,8 @@ export async function finishConnect(withSys, userId, { state, code, ...query }, 
   if (!allowed) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
   const app = connectors.app(found.provider);
   if (!app) throw new HttpError(409, 'connection_unavailable', `${p.label} cannot be connected yet.`);
-  const { tokens, accountLabel } = await app.exchange(String(code), `${origin}/api/connections/callback`, query);
+  const verifier = found.verifier_cipher ? await connectors.open(found.verifier_cipher) : '';
+  const { tokens, accountLabel } = await app.exchange(String(code), `${origin}/api/connections/callback`, { ...query, verifier });
   const person = p.personal ? userId : null;
   const cipher = await connectors.seal(tokens);
   const label = String(accountLabel).slice(0, 200);

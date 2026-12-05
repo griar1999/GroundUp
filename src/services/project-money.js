@@ -54,7 +54,10 @@ export async function listMoney(tx) {
   const { rows } = await tx.query(
     `SELECT p.id AS "projectId", m.contract_amount_cents::float8 AS "contractAmountCents", m.payment_status_id AS "paymentStatusId",
             (COALESCE(pay.received, 0) + COALESCE(qb.received, 0))::float8 AS "receivedCents", (COALESCE(pay.waiting, 0) + COALESCE(qb.waiting, 0))::float8 AS "waitingCents",
-            to_char(LEAST(pay.waiting_since, qb.waiting_since), 'YYYY-MM-DD') AS "waitingSince"
+            to_char(LEAST(pay.waiting_since, qb.waiting_since), 'YYYY-MM-DD') AS "waitingSince",
+            -- Each payment line in order, for the card's payment bar: one segment per line.
+            (SELECT json_agg(json_build_object('amountCents', y.amount_cents::float8, 'billed', y.billed_on IS NOT NULL, 'received', y.received_on IS NOT NULL) ORDER BY y.sort_order, y.created_at)
+               FROM project_payments y WHERE y.project_id = p.id) AS payments
        FROM projects p
        LEFT JOIN project_money m ON m.project_id = p.id
        LEFT JOIN LATERAL (
@@ -68,7 +71,8 @@ export async function listMoney(tx) {
          SELECT NULLIF(sum(total_cents - balance_cents), 0) AS received, NULLIF(sum(balance_cents), 0) AS waiting,
                 min(txn_date) FILTER (WHERE balance_cents > 0) AS waiting_since
            FROM qb_invoices q WHERE q.project_id = p.id) qb ON true
-      WHERE m.project_id IS NOT NULL OR pay.received IS NOT NULL OR pay.waiting IS NOT NULL OR qb.received IS NOT NULL OR qb.waiting IS NOT NULL`,
+      WHERE m.project_id IS NOT NULL OR pay.received IS NOT NULL OR pay.waiting IS NOT NULL OR qb.received IS NOT NULL OR qb.waiting IS NOT NULL
+         OR EXISTS (SELECT 1 FROM project_payments y WHERE y.project_id = p.id)`,
   );
   return rows;
 }

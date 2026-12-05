@@ -665,9 +665,18 @@ function toast(text) {
   setTimeout(() => node.remove(), 4000);
 }
 
+// Screens load their data before drawing. Going back before a slow screen has loaded would let it
+// draw over the screen that was opened after it (a job appearing over the jobs list). Each run of
+// route() takes a number; a run that finishes after a later one has already drawn asks for the
+// current address to be drawn again.
+let routeTurn = 0;
+let routeDone = 0;
+
 async function route() {
   const me = session;
   if (!me?.current) return;
+  routeTurn += 1;
+  const turn = routeTurn;
   let message = flash;
   flash = null;
   if (message && !message.classList.contains('error')) {
@@ -702,6 +711,8 @@ async function route() {
     // Signed out in the meantime (idle limit): start over at the welcome screen.
     if (err.status === 401) return start();
     show(header('', me), nav(''), el('main', { class: 'main narrow' }, notice(err.message, 'error'), el('a', { class: 'button', href: '#/jobs' }, 'Back to Jobs')));
+  } finally {
+    if (turn < routeDone) route(); else routeDone = turn;
   }
 }
 

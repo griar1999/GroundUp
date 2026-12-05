@@ -1168,6 +1168,10 @@ function bidEdit(job, money, shown, mayEdit) {
       if (e.key === 'Escape') { over = true; box.replaceWith(face); }
     });
     box.addEventListener('blur', save);
+    // As wide as the words being typed, never the whole row.
+    const fit = () => { box.style.width = `${Math.max(box.value.length, 4) + 1}ch`; };
+    box.addEventListener('input', fit);
+    fit();
     face.replaceWith(box);
     box.focus();
     box.select();
@@ -1522,6 +1526,10 @@ function nameEdit(job, redraw) {
       if (e.key === 'Escape') { over = true; redraw(); }
     });
     box.addEventListener('blur', save);
+    // As wide as the words being typed, never the whole row.
+    const fit = () => { box.style.width = `${Math.max(box.value.length, 4) + 1}ch`; };
+    box.addEventListener('input', fit);
+    fit();
     face.replaceWith(box);
     box.focus();
     box.select();

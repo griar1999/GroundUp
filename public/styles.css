@@ -697,3 +697,61 @@ button.jc-tick::after { content: ""; position: absolute; inset: -10px; }
 .jc-end .icon-btn { margin-left: auto; }
 .card.job.jc:hover { border-color: var(--border); }
 .jc-body > .jc-step:last-of-type { border-bottom: 0; }
+
+/* The board on a computer (jobsTable, jobGrid in app.js): a grid with lines
+   between every cell, one panel per status. Signature and Phase cells are
+   filled with the label's own colour (set from script). Shown from 1100px;
+   narrower screens get the cards above. */
+@media (min-width: 1100px) { .main.board { max-width: 1480px; } .main.board .toolbar { max-width: 720px; } }
+.jb-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow-x: auto; min-width: 0; }
+.jb-title { display: flex; align-items: baseline; gap: 10px; margin: 0; padding: 12px 16px; font-size: 15px; border-bottom: 1px solid var(--border); }
+.jb-title .count { font-size: 13px; font-weight: 500; color: var(--muted); }
+table.jb { width: 100%; border-collapse: collapse; }
+.jb th { padding: 9px 10px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); background: var(--bg); border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); text-align: center; white-space: nowrap; }
+.jb th.left { text-align: left; } .jb th.right { text-align: right; }
+.jb td { height: 52px; padding: 0 8px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); font-size: 14px; vertical-align: middle; }
+.jb th:last-child, .jb td:last-child { border-right: 0; }
+.jb tbody > tr:last-child > td { border-bottom: 0; }
+.jb td.grip, .jb th.grip { width: 40px; padding: 0; text-align: center; }
+.jb-grip { width: 40px; height: 40px; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--muted); cursor: grab; display: grid; place-items: center; }
+.jb-grip svg { stroke-width: 3; }
+.jb .job-cell > span { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.jb .job-cell .name { font-size: 15px; font-weight: 700; color: inherit; text-decoration: none; }
+.jb .job-cell .name:hover { text-decoration: underline; }
+.jb .cnt { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--bg); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+.jb .icon-btn { border-color: transparent; background: transparent; color: var(--action); flex: none; }
+.jb .job-cell .icon-btn, .jb .acts .icon-btn[href^="#"] { color: var(--muted); }
+.jb td.fill { padding: 0; text-align: center; font-size: 13px; font-weight: 600; }
+.jb td.fill > span { display: block; padding: 0 8px; }
+/* One line per row keeps the grid even; the long cells (next step, payment) may wrap, and a narrow window scrolls the panel sideways. */
+.jb-panel > .jb > tbody > tr:not(.sub) > td { white-space: nowrap; }
+.jb-panel > .jb > tbody > tr > td.next, .jb-panel > .jb > tbody > tr > td.wrap { white-space: normal; }
+.jb-panel > .jb > tbody > tr > td.next { min-width: 120px; }
+.jb .job-cell .name { white-space: normal; }
+.jb-inner th:nth-child(3), .jb-inner th:nth-child(4) { width: 180px; } .jb-inner th:nth-child(5) { width: 150px; } .jb-inner th:nth-child(6) { width: 90px; } .jb-inner th:last-child { width: 60px; }
+.jb td.fill.pick-over:focus-within { outline-offset: -3px; }
+.jb .pay-cell { min-width: 150px; }
+.jb .pay-cell .jc-track { margin: 0 0 4px; }
+.jb .pay-cell .jc-track i { height: 6px; }
+.jb .pay-cell small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.jb .pay-cell small b { color: var(--text); }
+.jb .next.late { color: var(--danger); font-weight: 600; }
+.jb .dash { color: var(--border); }
+.jb .acts { width: 1%; white-space: nowrap; }
+.jb .acts > span { display: flex; justify-content: flex-end; }
+.jb tr.open > td { background: var(--wash); border-bottom: 0; }
+.jb tr.open > td.fill { filter: none; }
+.jb tr.sub > td { height: auto; padding: 0 16px 14px 50px; background: var(--wash); border-right: 0; }
+.jb-inner { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.jb-inner td { height: 44px; font-size: 13.5px; }
+.jb-inner th { background: var(--surface); }
+.jb-inner td:first-child { width: 44px; text-align: center; }
+.jb-inner td:first-child .jc-tick { margin: 0 auto; }
+.jb-inner a { color: inherit; text-decoration: none; }
+.jb-inner a:hover { text-decoration: underline; }
+.jb-inner .num { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.jb-inner .num.big { font-size: 15px; }
+.jb-inner .done, .jb-inner tr.later td { color: var(--muted); }
+.jb-inner tr.later .jc-tick { border-style: dashed; }
+.jb-inner .tag { font-size: 11.5px; font-weight: 700; border-radius: 6px; padding: 3px 7px; white-space: nowrap; }
+.jb-inner .tag.ok { background: #dff3e8; color: #0d5f43; } .jb-inner .tag.wait { background: #fdf0c8; color: #7a5600; } .jb-inner .tag.no { background: #fde3e1; color: var(--danger); }

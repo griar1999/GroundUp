@@ -352,6 +352,11 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     archived: body.archived,
   });
 
+  // The board's queue, set by dragging jobs up and down.
+  app.put('/api/projects/order', tenant('projects.edit', async (c, tx, ctx) => {
+    await projects.setOrder(tx, ctx, (await jsonBody(c)).ids);
+    return { ok: true };
+  }));
   app.post('/api/projects', tenant('projects.edit', async (c, tx, ctx) =>
     projects.createProject(tx, ctx, projectFields(await jsonBody(c)))));
 

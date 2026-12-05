@@ -1034,6 +1034,8 @@ async function jobsScreen(me, message) {
   const estimateByJob = new Map(estimateRows.map((e) => [e.projectId, e]));
   const needsLook = (job) => attention(job, moneyByJob.get(job.id)).length > 0;
   const inGroup = (job) => boardGroups.some((g) => g.id === job.groupId);
+  // Statuses that mean the job is over: marked closed in Settings, or named so.
+  const finished = new Set(boardGroups.filter((g) => g.isClosed || /^(complete|completed|done|closed|cancel+ed|lost)$/i.test(g.label.trim())).map((g) => g.id));
   const board = el('div', { class: 'groups' });
   // One icon instead of a row of pills: tapping it opens the phone's own
   // picker, because the (invisible) select sits exactly on top of the icon.
@@ -1063,12 +1065,14 @@ async function jobsScreen(me, message) {
     const q = jobsView.query.trim().toLowerCase();
     const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm].some((v) => v.toLowerCase().includes(q)));
     const loose = found.filter((j) => !inGroup(j));
-    const keys = [...boardGroups.map((g) => g.id), ...(loose.length ? ['none'] : []), 'attention'];
-    // Start on the first group that has jobs; fall back if the chosen one is gone.
-    if (!keys.includes(jobsView.filter)) jobsView.filter = keys.find((k) => k !== 'attention' && found.some((j) => (k === 'none' ? !inGroup(j) : j.groupId === k))) ?? keys[0];
-    const matches = (key) => (j) => (key === 'attention' ? needsLook(j) : key === 'none' ? !inGroup(j) : j.groupId === key);
+    const keys = ['active', ...boardGroups.map((g) => g.id), ...(loose.length ? ['none'] : []), 'attention'];
+    // The board opens on "Active": every job still being worked on. A finished
+    // or cancelled job stays under its own status (and archived ones under
+    // Archived), so the first screen is the work in hand.
+    if (!keys.includes(jobsView.filter)) jobsView.filter = 'active';
+    const matches = (key) => (j) => (key === 'active' ? !finished.has(j.groupId) : key === 'attention' ? needsLook(j) : key === 'none' ? !inGroup(j) : j.groupId === key);
     // The statuses live behind the filter icon; the line under the toolbar says which one is showing.
-    const entries = [...boardGroups.map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
+    const entries = [['active', 'Active'], ...boardGroups.map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
     const count = (key) => found.filter(matches(key)).length;
     // In the archive every archived job shows together, so the statuses carry no counts there.
     const old = jobsView.archived;

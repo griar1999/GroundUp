@@ -681,8 +681,6 @@ button.jc-undate svg { width: 13px; height: 13px; stroke-width: 2.6; }
 /* Sheet and mark share the one grid cell, the mark on top, a little below the sheet's folded corner. */
 .jc-ico svg { grid-area: 1 / 1; width: 14px; height: 14px; stroke-width: 3.4; margin-top: 5px; }
 .jc-ico svg.sheet { width: 24px; height: 24px; stroke-width: 1.5; margin-top: 0; opacity: .5; }
-.jc-ico.add { border: 1.5px dashed var(--border); color: var(--muted); }
-.jc-ico.add svg { margin-top: 0; stroke-width: 2.4; }
 .jc-ico.sign.yes { background: #dff3ea; color: #12805c; }
 .jc-ico.sign.sent { background: #fdebd0; color: #c2620a; }
 .jc-ico.sign.no { background: #fbe3e4; color: var(--danger); }

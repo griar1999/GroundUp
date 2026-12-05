@@ -1069,7 +1069,8 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       { class: 'jc-stats' },
       el('span', { class: 'jc-slot' }, stat(signFace, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId'))),
       may.money && el('span', { class: 'jc-slot' }, stat(payFace, 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay)),
-      el('span', { class: 'jc-slot' }, stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'))),
+      // No phase, no button: the empty third keeps the two icons where they are. A first phase is set on the job's own screen.
+      el('span', { class: 'jc-slot' }, phase && stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'))),
     ),
     track,
     moneyLine,

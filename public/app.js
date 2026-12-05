@@ -843,6 +843,8 @@ function dateRange(job) {
 
 /** The company's labels of one kind (group, phase, type, signature, step), in order. */
 const ofKind = (labels, kind) => labels.filter((l) => l.kind === kind);
+/** Labels as the choices of a dropdown: A to Z, numbers by value ("15% Received" before "100% Received"). Lists on screen keep the order set in Settings. */
+const byLabel = (list) => [...list].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
 const labelById = (labels, id) => labels.find((l) => l.id === id);
 
 /** A label shown as a colored dot and its name. */
@@ -997,7 +999,7 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
         },
       },
       el('option', { value: '' }, 'Not set'),
-      options.map((o) => el('option', { value: o.id, selected: o.id === currentId }, o.label)),
+      byLabel(options).map((o) => el('option', { value: o.id, selected: o.id === currentId }, o.label)),
     );
     face.classList.add('pick-over');
     face.append(pick);
@@ -1032,7 +1034,7 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       },
     },
     el('option', { value: '' }, 'No status'),
-    groups.map((g) => el('option', { value: g.id, selected: g.id === job.groupId }, g.label)),
+    byLabel(groups).map((g) => el('option', { value: g.id, selected: g.id === job.groupId }, g.label)),
   );
   const statusFace = (statusPick || status) && el('span', { class: statusPick ? 'jc-status pick-over' : 'jc-status', title: `Status: ${status?.label ?? 'not set'}` }, el('span', {}, status?.label ?? 'Status'), statusPick);
   if (statusFace && !status) statusFace.classList.add('none');
@@ -1439,7 +1441,7 @@ function jobsTable(title, list, ctx) {
         },
       },
       el('option', { value: '' }, 'Not set'),
-      options.map((o) => el('option', { value: o.id, selected: o.id === currentId }, o.label)),
+      byLabel(options).map((o) => el('option', { value: o.id, selected: o.id === currentId }, o.label)),
     );
     cell.classList.add('pick-over');
     cell.append(pick);
@@ -1647,7 +1649,7 @@ async function jobsScreen(me, message) {
     if (!keys.includes(jobsView.filter)) jobsView.filter = 'active';
     const matches = (key) => (j) => (key === 'active' ? !finished.has(j.groupId) : key === 'attention' ? needsLook(j) : key === 'none' ? !inGroup(j) : j.groupId === key);
     // The statuses live behind the filter icon; the line under the toolbar says which one is showing.
-    const entries = [['active', 'Active'], ...boardGroups.map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
+    const entries = [['active', 'Active'], ...byLabel(boardGroups).map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
     const count = (key) => found.filter(matches(key)).length;
     // In the archive every archived job shows together, so the statuses carry no counts there.
     const old = jobsView.archived;
@@ -1736,7 +1738,7 @@ function jobForm(job, labels, onSave, extra) {
       'select',
       { name },
       el('option', { value: '' }, none),
-      ofKind(labels, kind).map((l) => el('option', { value: l.id, selected: l.id === job[name] }, l.label)),
+      byLabel(ofKind(labels, kind)).map((l) => el('option', { value: l.id, selected: l.id === job[name] }, l.label)),
     );
   // The Client box offers the company's existing clients as you type; a new
   // name makes a new client when the job is saved. Picking an existing one
@@ -1847,7 +1849,7 @@ function jobSummary(job, labels, canEdit, reload) {
         },
       },
       el('option', { value: '' }, 'Not set'),
-      options.map((o) => el('option', { value: o.id, selected: o.id === job[field] }, o.label)),
+      byLabel(options).map((o) => el('option', { value: o.id, selected: o.id === job[field] }, o.label)),
     );
     return el('label', {}, label, pick);
   };

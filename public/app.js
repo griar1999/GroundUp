@@ -4659,7 +4659,11 @@ async function dashboardScreen(me, message, loaded) {
     );
   };
   const section = (title, count, body) => count > 0 && [el('h2', { class: 'jc-sec' }, el('span', {}, title), el('span', {}, String(count))), el('section', { class: 'card job-sum', 'aria-label': title }, body)];
-  const tile = (value, label, to, tone = '') => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('b', {}, value), el('small', {}, label));
+  // A tile's smaller second line: words on the left, a figure on the right.
+  const sub = (words, figure) => el('span', { class: 'db-sub' }, el('span', {}, words), el('span', {}, figure));
+  const tile = (value, label, to, tone = '', under = []) => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('b', {}, value), el('small', {}, label), ...under);
+  // Whole dollars from cents, for the narrow category lines.
+  const whole = (cents) => `$${Math.round(cents / 100).toLocaleString()}`;
   const lateBy = sumBy(late, (t) => t.projectId, () => 1);
   // Money tiles for the chosen period. Received = money that came in during it;
   // Revenue = Received plus what was billed in it and is still unpaid; Cost = every cost dated in it. Amounts are cents.
@@ -4672,11 +4676,18 @@ async function dashboardScreen(me, message, loaded) {
   let received = 0;
   let spent = 0;
   let billed = 0;
+  let owed = 0;
+  let topCats = [];
   // " · 60%", or nothing when there is nothing to take a share of. Billed is a share of Revenue, Cost of Received.
   const share = (part, whole) => (whole > 0 ? ` · ${Math.round((part / whole) * 100)}%` : '');
   if (money) {
-    // Every cost dated in the period, overhead (no job) included.
-    spent = money.costs.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
+    // Every cost dated in the period, overhead (no job) included. Costs typed on a job carry
+    // no category yet, so they show as one "Job costs" line beside check and QuickBooks categories.
+    const costs = money.costs.filter((r) => inPeriod(r.date));
+    spent = costs.reduce((s, r) => s + r.amountCents, 0);
+    topCats = [...sumBy(costs, (r) => r.category || (r.source === 'cost' ? 'Job costs' : 'No category'))].slice(0, 4);
+    // Outstanding = everything billed and still unpaid today, whatever the period: it is what is owed now.
+    owed = money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0);
     waiting = money.lines.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn) && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn)).reduce((s, l) => s + l.amountCents, 0);
     // Billed = everything billed in the period, paid or not: payment lines by their billed day
     // (or received day when a line was paid without being billed), plus QuickBooks invoices, open and paid.
@@ -4708,10 +4719,10 @@ async function dashboardScreen(me, message, loaded) {
       el(
         'div',
         { class: 'db-tiles' },
-        money && tile(dollars(waiting + received), 'Revenue', '#/reports/revenue-job'),
-        money && tile(dollars(billed), `Billed${share(billed, waiting + received)}`, '#/reports/waiting'),
-        money && tile(dollars(received), 'Received', '#/reports/revenue-list', 'ok'),
-        money && tile(dollars(spent), `Cost${share(spent, received)}`, '#/reports/costs-job'),
+        money && tile(dollars(waiting + received), 'Revenue', '#/reports/revenue-job', '', [sub(`Billed${share(billed, waiting + received)}`, dollars(billed))]),
+        money && tile(dollars(received), 'Received', '#/reports/revenue-list', 'ok', [sub('Outstanding', dollars(owed))]),
+        money && tile(dollars(spent), `Total cost${share(spent, received)}`, '#/reports/costs-job'),
+        money && el('a', { class: 'db-tile', href: '#/reports/costs-category', 'aria-label': 'Top cost categories' }, topCats.length === 0 ? el('small', {}, 'Categories') : topCats.map(([k, v]) => sub(k, whole(v.total)))),
       ),
       [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${weekday(now)}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t)))],
       section('Late', late.length, [...lateBy].map(([id, v]) => {

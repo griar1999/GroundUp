@@ -34,8 +34,8 @@ async function setup(env = { CONNECTIONS_KEY: KEY, DROPBOX_CLIENT_ID: 'id', DROP
 test('the list is cut to the role; choices are saved per company', async () => {
   const { call } = await setup();
   const all = (await call('alice', 'GET', '/api/connections')).body;
-  assert.deepEqual(all.map((c) => c.provider), ['dropbox', 'box', 'gdrive', 'gmail', 'quickbooks', 'plaid']);
-  assert.deepEqual(all.map((c) => c.available), [true, false, false, false, false, false]);
+  assert.deepEqual(all.map((c) => c.provider), ['dropbox', 'box', 'gdrive', 'monday', 'gmail', 'quickbooks', 'plaid']);
+  assert.deepEqual(all.map((c) => c.available), [true, false, false, false, false, false, false]);
   assert.ok(all.every((c) => !c.connected));
   // A project manager only has their own Gmail; crew have nothing.
   assert.deepEqual((await call('pam', 'GET', '/api/connections')).body.map((c) => c.provider), ['gmail']);

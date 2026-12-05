@@ -1,0 +1,83 @@
+// Jobs brought over from a Monday.com board (src/services/monday.js): columns
+// found by title, labels tied by name, sub-items become the schedule, money
+// columns are not read, a second import adds nothing, only owner/office may
+// import, and one company never gets another's board.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb, testApp, person } from './helpers.mjs';
+import { createConnectors } from '../src/services/connections.js';
+import { jobFrom } from '../src/services/monday.js';
+
+const KEY = Buffer.from(new Uint8Array(32).fill(7)).toString('base64');
+const col = (title, text) => ({ column: { title }, text });
+const ITEMS = [
+  { id: '1', name: 'UPS 8166', group: { title: 'Active' }, column_values: [col('City', 'Santa Clarita'), col('Client', 'The UPS Store'), col('Phase', 'Permits Approved'), col('Payment', '50% Received'), col('Const. Date', '2026-01-12 07:00'), col('Walk-Thru Date', '2026-03-01'), col('Description', 'Remodel')], subitems: [{ name: 'Bid Awarded - Contract' }, { name: 'Electrical Plans' }] },
+  { id: '2', name: 'UPS 8157', group: { title: 'Nowhere' }, column_values: [col('City', 'Bakersfield'), col('Phase', 'Unknown phase')], subitems: [] },
+  { id: '3', name: 'Existing job', group: null, column_values: [], subitems: [] },
+];
+
+async function setup() {
+  const asked = [];
+  const fakeMonday = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('oauth2/token')) return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+    const { query } = JSON.parse(init.body);
+    asked.push({ query, auth: init.headers.authorization });
+    if (query.includes('next_items_page')) return new Response(JSON.stringify({ data: { next_items_page: { cursor: null, items: ITEMS.slice(2) } } }), { status: 200 });
+    if (query.includes('items_page')) return new Response(JSON.stringify({ data: { boards: query.includes('[77]') ? [{ name: 'UPS Projects', items_page: { cursor: 'c1', items: ITEMS.slice(0, 2) } }] : [] } }), { status: 200 });
+    if (query.includes('me {')) return new Response(JSON.stringify({ data: { me: { account: { name: 'Tectura' } } } }), { status: 200 });
+    return new Response(JSON.stringify({ data: { boards: [{ id: 77, name: 'UPS Projects', items_count: 3, type: 'board' }, { id: 78, name: 'Subitems of UPS Projects', items_count: 9, type: 'sub_items_board' }] } }), { status: 200 });
+  };
+  const db = await freshDb();
+  const connectors = createConnectors({ CONNECTIONS_KEY: KEY, MONDAY_CLIENT_ID: 'id', MONDAY_CLIENT_SECRET: 'secret' }, fakeMonday);
+  const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam') }, { connectors });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  const pm = (await call('alice', 'POST', '/api/invitations', { email: 'pam@example.com', role: 'pm' })).body;
+  await call('pam', 'POST', '/api/invitations/accept', { token: pm.token });
+  const connect = async (user) => {
+    const url = new URL((await call(user, 'POST', '/api/connections/monday/connect')).body.url);
+    await app.request(`/api/connections/callback?state=${url.searchParams.get('state')}&code=good`, { headers: { 'x-test-user': user } });
+    return url;
+  };
+  return { call, connect, asked };
+}
+
+test('an item becomes a job by its column titles; unknown labels are left empty', () => {
+  const labels = new Map([['phase|permits approved', 'P1'], ['group|active', 'G1'], ['type|remodel', 'T1']]);
+  const job = jobFrom(ITEMS[0], labels);
+  assert.deepEqual([job.name, job.city, job.clientName, job.phaseId, job.groupId, job.typeId, job.notes, job.startDate, job.walkthroughDate], ['UPS 8166', 'Santa Clarita', 'The UPS Store', 'P1', 'G1', 'T1', '', '2026-01-12', '2026-03-01']);
+  assert.deepEqual(job.steps, ['Bid Awarded - Contract', 'Electrical Plans']);
+  assert.ok(!JSON.stringify(job).includes('50%'), 'the payment column is not read');
+  const other = jobFrom(ITEMS[1], labels);
+  assert.deepEqual([other.phaseId, other.groupId], [null, null]);
+});
+
+test('a board comes in once, as jobs with their schedule; roles and companies are kept apart', async () => {
+  const { call, connect, asked } = await setup();
+  assert.equal((await call('alice', 'GET', '/api/monday')).status, 409, 'not connected yet');
+  const url = await connect('alice');
+  assert.equal(url.origin + url.pathname, 'https://auth.monday.com/oauth2/authorize');
+  assert.equal((await call('alice', 'GET', '/api/connections')).body.find((c) => c.provider === 'monday').accountLabel, 'Tectura');
+  assert.deepEqual((await call('alice', 'GET', '/api/monday')).body.boards, [{ id: '77', name: 'UPS Projects', items: 3 }]);
+  assert.equal((await call('pam', 'GET', '/api/monday')).status, 403);
+  assert.equal((await call('pam', 'POST', '/api/monday/import', { boardId: '77' })).status, 403);
+  assert.equal((await call('alice', 'POST', '/api/monday/import', { boardId: '77) { id } } #' })).status, 400, 'only digits reach Monday');
+  assert.equal((await call('alice', 'POST', '/api/monday/import', { boardId: '5' })).status, 404);
+  await call('alice', 'POST', '/api/projects', { name: 'existing JOB' });
+  assert.deepEqual((await call('alice', 'POST', '/api/monday/import', { boardId: '77' })).body, { added: 2, duplicates: 1 });
+  assert.ok(asked.every((a) => a.auth === 'tok' && !/mutation/i.test(a.query)), 'reads only');
+  const jobs = (await call('alice', 'GET', '/api/projects')).body;
+  const job = jobs.find((j) => j.name === 'UPS 8166');
+  assert.deepEqual([job.city, job.clientName, job.startDate], ['Santa Clarita', 'The UPS Store', '2026-01-12']);
+  const full = (await call('alice', 'GET', `/api/projects/${job.id}`)).body;
+  assert.deepEqual(full.tasks.map((t) => t.title), ['Bid Awarded - Contract', 'Electrical Plans']);
+  // The item without sub-items keeps the company's starter steps.
+  const plain = (await call('alice', 'GET', `/api/projects/${jobs.find((j) => j.name === 'UPS 8157').id}`)).body;
+  assert.ok(plain.tasks.length > 0 && !plain.tasks.some((t) => t.title === 'Electrical Plans'));
+  assert.deepEqual((await call('alice', 'POST', '/api/monday/import', { boardId: '77' })).body, { added: 0, duplicates: 3 });
+  // The other company is not connected and has none of it.
+  assert.equal((await call('bob', 'POST', '/api/monday/import', { boardId: '77' })).status, 409);
+  assert.equal((await call('bob', 'GET', '/api/projects')).body.length, 0);
+});

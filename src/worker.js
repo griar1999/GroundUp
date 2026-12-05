@@ -16,6 +16,8 @@
 //                              connected services (src/services/connections.js)
 //   DROPBOX_CLIENT_ID / DROPBOX_CLIENT_SECRET  secrets of Metivo's Dropbox app;
 //                              without them Dropbox cannot be connected
+//   MONDAY_CLIENT_ID / MONDAY_CLIENT_SECRET  secrets of Metivo's Monday.com app
+//                              (boards:read only)
 //   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET  secrets of Metivo's Google sign-in
 //                              (Sheets read-only, Drive files it adds itself)
 //   QUICKBOOKS_CLIENT_ID / QUICKBOOKS_CLIENT_SECRET  secrets of Metivo's own Intuit

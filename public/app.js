@@ -1217,9 +1217,31 @@ function paymentAdd(job) {
 function editOnHold(row, start, { words = '.t' } = {}) {
   const target = words ? row.querySelector(words) : row;
   target?.addEventListener('click', (e) => {
-    if (e.target.closest('button, a, select, input, .pick-over')) return;
+    if (e.target.closest('button, a, select, input, .pick-over, .sliding') || !onWords(target, e)) return;
     start();
   });
+}
+
+/**
+ * True when a click landed on the written words inside `node`, not on the
+ * empty space around them. The owner asked that only the text opens a line
+ * for editing, so a thumb scrolling or sliding over the blank part of a row
+ * does not open it. A few pixels around the words still count, so short
+ * words stay easy to hit with a finger.
+ */
+function onWords(node, e) {
+  const PAD_X = 8;
+  const PAD_Y = 10;
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (!text.nodeValue.trim()) continue;
+    range.selectNodeContents(text);
+    for (const r of range.getClientRects()) {
+      if (e.clientX >= r.left - PAD_X && e.clientX <= r.right + PAD_X && e.clientY >= r.top - PAD_Y && e.clientY <= r.bottom + PAD_Y) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -1295,14 +1317,14 @@ function payEdit(p, done) {
 }
 
 /**
- * Click-to-edit for a row of the desktop job grid: a click anywhere on the
- * row except its buttons and links swaps the row for one wide cell holding
+ * Click-to-edit for a row of the desktop job grid: a click on the row's
+ * words (see onWords) swaps the row for one wide cell holding
  * the edit boxes (stepEdit or payEdit). A row slid open for delete does not
  * also open for editing.
  */
 function gridEdit(tr, makeBox) {
   tr.addEventListener('click', (e) => {
-    if (e.target.closest('button, a, select, input, .pick-over') || tr.classList.contains('sliding')) return;
+    if (e.target.closest('button, a, select, input, .pick-over') || tr.classList.contains('sliding') || !onWords(tr, e)) return;
     tr.replaceWith(el('tr', { class: 'grid-edit' }, el('td', {}), el('td', { colspan: '6' }, makeBox())));
   });
   return tr;
@@ -1590,7 +1612,8 @@ function jobDetail(job, may, redraw, into) {
 /**
  * The inside of an opened job card: the bid amount, the payments (billed and
  * received ones, then only the next one; later ones behind a small arrow) and
- * the steps, each with its date, file count and an e-mail icon while open.
+ * the steps, each with its date, a working paperclip (see clipFor) and an
+ * e-mail icon while open; change orders sit under their own heading.
  * Loaded once per job when its card is first opened (GET /api/projects/:id,
  * .../attachments and, for money people, .../payments).
  */
@@ -1599,7 +1622,16 @@ function jobBody(job, money, labels, may, redraw, estimate) {
   const held = jobDetail(job, may, redraw, body);
   if (!held) return body;
   const count = (field, id) => held.files.filter((f) => f[field] === id).length;
-  const clips = (n) => n > 0 && el('span', { class: 'jc-clip', title: `${n} ${n === 1 ? 'file' : 'files'}` }, icon('clip'), String(n));
+  // The paperclip on a line: a tap shows its files (open, add, slide to delete), or goes
+  // straight to choosing one when there are none. Files are read again after a change.
+  const clipCtx = {
+    job,
+    files: held.files,
+    redraw,
+    fail: (err) => toast(err.message),
+    reload: async () => { held.files = await api('GET', `/api/projects/${job.id}/attachments`); redraw(); },
+  };
+  const withFiles = (row, filed) => (filed.list ? el('div', { class: 'jc-filed' }, row, filed.list) : row);
   const tick = (state, label, onclick) => el('button', { type: 'button', class: `jc-tick ${state}`, 'aria-label': label, title: label, disabled: !onclick, onclick }, state === 'on' && icon('check'));
 
   const openJob = iconButton('external', `Open ${job.name}`, { href: `#/jobs/${job.id}` });
@@ -1612,15 +1644,16 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     // A payment line: its name, a short note and its amount. People who may change money click it to edit
     // the name and amount in place (payEdit) and slide it to delete; for others it leads to the job's screen.
     const line = (p, cls, note, extra = null) => {
+      const filed = clipFor(clipCtx, 'payment', p.id, p.title, may.moneyEdit);
       const parts = [
         el('span', { class: `jc-tick ${p.receivedOn ? 'on' : p.billedOn ? 'bill' : ''}` }, p.receivedOn && icon('check')),
         el('span', { class: 't' }, cls === 'next' ? el('b', {}, p.title) : p.title, note && el('small', {}, note)),
-        clips(count('paymentId', p.id)),
+        ...(may.moneyEdit || count('paymentId', p.id) > 0 ? filed.clip : []),
         el('span', { class: 'amt' }, dollars(p.amountCents)),
         extra,
       ];
       const rowClass = `jc-step ${cls === 'next' ? '' : cls}`.trim();
-      if (!may.moneyEdit) return el('a', { class: rowClass, href: `#/jobs/${job.id}` }, parts);
+      if (!may.moneyEdit) return withFiles(el('div', { class: rowClass }, parts), filed);
       const row = el('div', { class: rowClass }, parts);
       editOnHold(row, () => row.replaceWith(payEdit(p, async (changes) => {
         if (!changes) return redraw();
@@ -1633,7 +1666,7 @@ function jobBody(job, money, labels, may, redraw, estimate) {
         jobsView.typing = null;
         route();
       })), { words: null });
-      return swipeToDelete(row, `Delete ${p.title}`, async () => {
+      return withFiles(swipeToDelete(row, `Delete ${p.title}`, async () => {
         // Removing a line also removes the payments recorded on it, so it asks first.
         if (!confirm(`Remove the payment "${p.title}"?`)) return;
         try {
@@ -1642,13 +1675,14 @@ function jobBody(job, money, labels, may, redraw, estimate) {
           toast(err.message);
         }
         route();
-      });
+      }), filed);
     };
     const stateOf = (p) => [p.isChangeOrder && 'Change order', p.receivedOn ? `Received ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : ''].filter(Boolean).join(' · ');
-    const billed = held.payments.filter((p) => p.billedOn || p.receivedOn);
-    // Change orders only add to the total: they are listed plainly. "Next" and
-    // "later" are for the contract's own payments (milestones), which come in order.
-    const extras = held.payments.filter((p) => !p.billedOn && !p.receivedOn && p.isChangeOrder);
+    const stateOnly = (p) => (p.receivedOn ? `Received ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : '');
+    const billed = held.payments.filter((p) => (p.billedOn || p.receivedOn) && !p.isChangeOrder);
+    // Change orders only add to the total and are not payments of the contract, so they get
+    // their own heading. "Next" and "later" are for the contract's own payments, which come in order.
+    const extras = held.payments.filter((p) => p.isChangeOrder);
     const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn && !p.isChangeOrder);
     const showLater = jobsView.later.has(job.id);
     const laterToggle = later.length > 0 && el(
@@ -1660,9 +1694,8 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     // append() would print a missing part as the text "undefined" or "false", so those are dropped.
     body.append(...[
       // The heading row also carries the "later payments" toggle, so it takes no row of its own.
-      el('div', { class: 'jc-labrow' }, el('small', { class: 'jc-lab' }, 'Payments'), laterToggle),
+      (billed.length > 0 || next || may.moneyEdit) && el('div', { class: 'jc-labrow' }, el('small', { class: 'jc-lab' }, 'Payments'), laterToggle),
       ...billed.map((p) => line(p, '', stateOf(p))),
-      ...extras.map((p) => line(p, '', stateOf(p))),
       next && el(
         'div',
         { class: 'jc-nextpay' },
@@ -1674,10 +1707,12 @@ function jobBody(job, money, labels, may, redraw, estimate) {
       const fresh = paymentAdd(job);
       body.append(el('div', { class: 'jc-step jc-add' }, fresh.title, fresh.amount, fresh.button));
     }
+    if (extras.length > 0) body.append(el('div', { class: 'jc-labrow' }, el('small', { class: 'jc-lab' }, 'Change orders')), ...extras.map((p) => line(p, '', stateOnly(p))));
   }
 
   const recount = () => recountSteps(job, held.tasks);
   const stepRow = (t) => {
+    const filed = clipFor(clipCtx, 'task', t.id, t.title, may.edit);
     const row = el(
       'div',
       { class: 'jc-step' },
@@ -1692,10 +1727,10 @@ function jobBody(job, money, labels, may, redraw, estimate) {
         redraw();
       })),
       el('span', { class: t.isDone ? 't done' : 't' }, t.title, t.dueDate && el('small', {}, t.dueTime ? `${day(t.dueDate)} · ${clock(t.dueTime)}` : day(t.dueDate))),
-      clips(count('taskId', t.id)),
+      ...(may.edit || count('taskId', t.id) > 0 ? filed.clip : []),
       t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
     );
-    if (!may.edit) return row;
+    if (!may.edit) return withFiles(row, filed);
     // Clicking the step's words turns it into boxes for its name and day (see stepEdit).
     editOnHold(row, () => row.replaceWith(stepEdit(t, async (changes) => {
       if (changes) {
@@ -1709,7 +1744,7 @@ function jobBody(job, money, labels, may, redraw, estimate) {
       redraw();
     })));
     // Swiping the step to the right uncovers its delete button (see swipeToDelete).
-    return swipeToDelete(row, `Delete ${t.title}`, async () => {
+    return withFiles(swipeToDelete(row, `Delete ${t.title}`, async () => {
       try {
         await api('DELETE', `/api/tasks/${t.id}`);
         held.tasks.splice(held.tasks.indexOf(t), 1);
@@ -1719,7 +1754,7 @@ function jobBody(job, money, labels, may, redraw, estimate) {
         toast(err.message);
       }
       redraw();
-    });
+    }), filed);
   };
   if (held.tasks.length > 0 || may.edit) {
     // The way into the job's full screen sits on the Steps heading row.
@@ -1883,7 +1918,7 @@ function jobGrid(job, money, may, redraw, estimate) {
       el('td', {}, el('span', { class: `jc-tick ${p.receivedOn ? 'on' : p.billedOn ? 'bill' : ''}` }, p.receivedOn && icon('check'))),
       el('td', {}, may.moneyEdit ? (cls === 'nextpay' ? el('b', {}, p.title) : p.title) : el('a', { href: `#/jobs/${job.id}` }, cls === 'nextpay' ? el('b', {}, p.title) : p.title)),
       el('td', {}, p.receivedOn ? day(p.receivedOn) : p.billedOn ? day(p.billedOn) : ''),
-      el('td', {}, p.receivedOn ? el('span', { class: 'tag ok' }, 'Received') : p.billedOn ? el('span', { class: 'tag wait' }, 'Billed') : cls === 'nextpay' && el('span', { class: 'tag no' }, 'Not billed yet')),
+      el('td', {}, p.receivedOn ? el('span', { class: 'tag ok' }, 'Received') : p.billedOn ? el('span', { class: 'tag wait' }, 'Billed') : p.isChangeOrder ? el('span', { class: 'tag' }, 'Change order') : cls === 'nextpay' && el('span', { class: 'tag no' }, 'Not billed yet')),
       el('td', { class: 'num' }, dollars(p.amountCents)),
       el('td', {}, clips(count('paymentId', p.id))),
       el('td', { class: 'acts' }, cls === 'nextpay' && iconButton('mail', `E-mail about ${p.title}`, { href: mailAbout(job, p.title) })),
@@ -2604,7 +2639,7 @@ function clipFor(ctx, kind, id, name, canEdit) {
   const count = files.length === 1 ? '1 file' : `${files.length} files`;
   let clip;
   if (files.length > 0) {
-    clip = iconButton('clip', `${name}: ${count}. Show`, { class: 'clip has', 'aria-expanded': String(openClips.has(key)), onclick: () => { openClips.has(key) ? openClips.delete(key) : openClips.add(key); redraw(); } });
+    clip = iconButton('clip', `${name}: ${count}. Show`, { class: 'clip has', 'aria-expanded': String(openClips.has(key)), onclick: () => { openClips.has(key) ? openClips.delete(key) : openClips.add(key); (ctx.redraw ?? redraw)(); } });
     clip.append(el('small', {}, String(files.length)));
   } else if (canEdit) {
     // Nothing attached yet: one tap goes straight to choosing a file.

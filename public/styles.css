@@ -987,3 +987,11 @@ tr.grid-edit .jc-edit .when { flex: 3 1 0; }
 /* Files opened from a paperclip on the job card sit under their line. */
 .jc-filed > ul.files { margin: 0 0 4px 36px; padding: 0; list-style: none; }
 .jc-step .clip { margin: 0; flex: none; }
+
+/* Group separators on the job board (Construction, Planned, …): a band that
+   fades from light to the header's navy, the owner's pick. The name sits on
+   the light end in navy, the count on the dark end in white. */
+.jc-sec { align-items: center; min-height: 30px; margin: 6px 0 0; padding: 0 12px; border-radius: 9px; color: #0b1f44; background: linear-gradient(90deg, #dfe6f3, #0b1f44); }
+.jc-sec > span:last-child { color: #fff; }
+.jb-title { background: linear-gradient(90deg, #dfe6f3 30%, #0b1f44); border-radius: 11px 11px 0 0; color: #0b1f44; }
+.jb-title .count { color: #33415c; }

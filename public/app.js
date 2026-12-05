@@ -552,7 +552,7 @@ async function installApp() {
 let flash = null;
 /** Board filters, kept while moving between screens so a search is not lost. */
 // open: job ids whose card is opened; later: those showing their later payments; detail: what an opened card loaded.
-const jobsView = { archived: false, query: '', filter: '', open: new Set(), later: new Set(), detail: new Map(), dragging: null };
+const jobsView = { archived: false, query: '', filter: '', open: new Set(), later: new Set(), detail: new Map(), dragging: null, typing: null };
 
 /** Which tab of a job or client page is showing, by 'job:<id>' / 'client:<id>'. */
 const pageTab = {};
@@ -1125,6 +1125,65 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
 }
 
 /**
+ * Wraps a row so that sliding it to the right (finger, or mouse held down)
+ * uncovers a red delete button on its left; sliding back, or touching
+ * anywhere else, covers it again. The row only follows a sideways move, so
+ * scrolling the page up and down still works. The button is also reached
+ * with the Tab key, which uncovers it. Returns the wrapper to put in the list.
+ */
+function swipeToDelete(row, label, onDelete) {
+  const WIDTH = 68; // how far the row slides, which is the button's width
+  const del = el('button', { type: 'button', class: 'jc-del', 'aria-label': label, title: 'Delete', onclick: onDelete }, icon('trash'));
+  const wrap = el('div', { class: 'jc-swipe' }, del, row);
+  let open = false;
+  const set = (x, glide) => {
+    row.style.transition = glide ? 'transform .15s ease' : 'none';
+    row.style.transform = x > 0 ? `translateX(${x}px)` : '';
+  };
+  const shut = (e) => {
+    if (e && wrap.contains(e.target)) return;
+    open = false;
+    set(0, true);
+    document.removeEventListener('pointerdown', shut, true);
+  };
+  const show = () => {
+    open = true;
+    set(WIDTH, true);
+    document.addEventListener('pointerdown', shut, true);
+  };
+  del.addEventListener('focus', () => { if (!open) show(); });
+  del.addEventListener('blur', () => { if (open) shut(null); });
+  row.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0 || down.target.closest('select, input')) return;
+    const from = open ? WIDTH : 0;
+    let sideways = null; // decided by the first few pixels of the move
+    const move = (e) => {
+      const dx = e.clientX - down.clientX;
+      const dy = e.clientY - down.clientY;
+      if (sideways === null && Math.abs(dx) + Math.abs(dy) > 8) sideways = Math.abs(dx) > Math.abs(dy);
+      if (!sideways) return;
+      e.preventDefault();
+      set(Math.max(0, Math.min(WIDTH + 12, from + dx)), false);
+    };
+    const end = (e) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      if (!sideways) return;
+      // The click that ends a slide must not tick the step or open its mail.
+      const swallow = (click) => { click.stopPropagation(); click.preventDefault(); };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+      if (from + (e.clientX - down.clientX) > WIDTH / 2) show(); else shut();
+    };
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+  return wrap;
+}
+
+/**
  * Moving a job card up or down the queue. A finger drags the handle at the
  * card's top left (anywhere else a finger scrolls the page); a mouse can also
  * grab the card by any part that is not a control. The card follows the
@@ -1195,7 +1254,7 @@ function cardDrag(node, job, move) {
       // A finger drag may send no click at all, so the guard is lifted again straight away.
       const swallow = (click) => { click.stopPropagation(); click.preventDefault(); };
       window.addEventListener('click', swallow, { capture: true, once: true });
-      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 60);
+      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
       if (e.type === 'pointerup' && drop) move(job.id, drop.card.dataset.id, null, drop.place);
     };
     window.addEventListener('pointermove', onMove, { passive: false });
@@ -1381,27 +1440,71 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     ].filter(Boolean));
   }
 
-  if (held.tasks.length > 0) {
-    body.append(
-      el('small', { class: 'jc-lab' }, 'Steps'),
-      ...held.tasks.map((t) => el(
-        'div',
-        { class: 'jc-step' },
-        tick(t.isDone ? 'on' : '', t.isDone ? `${t.title}: done` : `Mark ${t.title} done`, may.edit && (async () => {
-          try {
-            await api('PATCH', `/api/tasks/${t.id}`, { isDone: !t.isDone });
-            t.isDone = !t.isDone;
-            job.doneCount += t.isDone ? 1 : -1;
-          } catch (err) {
-            toast(err.message);
-          }
-          redraw();
-        })),
-        el('span', { class: t.isDone ? 't done' : 't' }, t.title, t.dueDate && el('small', {}, t.dueTime ? `${day(t.dueDate)} · ${clock(t.dueTime)}` : day(t.dueDate))),
-        clips(count('taskId', t.id)),
-        t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
-      )),
+  // After a step is added or deleted, the card's own counts and "next" line follow without asking the server again.
+  const recount = () => {
+    job.taskCount = held.tasks.length;
+    job.doneCount = held.tasks.filter((t) => t.isDone).length;
+    const next = held.tasks.filter((t) => !t.isDone && t.dueDate).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1))[0];
+    job.nextDue = next?.dueDate ?? null;
+    job.nextTitle = next?.title ?? null;
+  };
+  const stepRow = (t) => {
+    const row = el(
+      'div',
+      { class: 'jc-step' },
+      tick(t.isDone ? 'on' : '', t.isDone ? `${t.title}: done` : `Mark ${t.title} done`, may.edit && (async () => {
+        try {
+          await api('PATCH', `/api/tasks/${t.id}`, { isDone: !t.isDone });
+          t.isDone = !t.isDone;
+          job.doneCount += t.isDone ? 1 : -1;
+        } catch (err) {
+          toast(err.message);
+        }
+        redraw();
+      })),
+      el('span', { class: t.isDone ? 't done' : 't' }, t.title, t.dueDate && el('small', {}, t.dueTime ? `${day(t.dueDate)} · ${clock(t.dueTime)}` : day(t.dueDate))),
+      clips(count('taskId', t.id)),
+      t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
     );
+    if (!may.edit) return row;
+    // Swiping the step to the right uncovers its delete button (see swipeToDelete).
+    return swipeToDelete(row, `Delete ${t.title}`, async () => {
+      try {
+        await api('DELETE', `/api/tasks/${t.id}`);
+        held.tasks.splice(held.tasks.indexOf(t), 1);
+        recount();
+        toast(`Deleted ${t.title}`);
+      } catch (err) {
+        toast(err.message);
+      }
+      redraw();
+    });
+  };
+  if (held.tasks.length > 0 || may.edit) {
+    body.append(el('small', { class: 'jc-lab' }, 'Steps'), ...held.tasks.map(stepRow));
+  }
+  if (may.edit) {
+    // A new step is typed straight into the list: Enter or the plus adds it (POST /api/projects/:id/tasks).
+    const box = el('input', { 'aria-label': `New step for ${job.name}`, placeholder: 'Add a step', maxlength: '200', enterkeyhint: 'done' });
+    const add = async () => {
+      const title = box.value.trim();
+      if (!title) return box.focus();
+      try {
+        held.tasks.push(await api('POST', `/api/projects/${job.id}/tasks`, { title }));
+        recount();
+        // The list is drawn again, so the next step can be typed without tapping the box again.
+        jobsView.typing = job.id;
+      } catch (err) {
+        toast(err.message);
+      }
+      redraw();
+    };
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    body.append(el('div', { class: 'jc-step jc-add' }, box, iconButton('plus', `Add step to ${job.name}`, { onclick: add })));
+    if (jobsView.typing === job.id) {
+      jobsView.typing = null;
+      setTimeout(() => box.focus(), 0);
+    }
   }
 
   // The way into the job's full screen. (Its status is changed on the card's face.)

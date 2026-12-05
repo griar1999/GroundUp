@@ -972,7 +972,7 @@ function jobCard(job, money, labels, may, redraw, estimate) {
   const opened = jobsView.open.has(job.id);
   const phase = labelById(labels, job.phaseId);
 
-  // The three statuses sit in the top row between the name and the date, as
+  // The three statuses sit in a centred row in the middle of the card, as
   // icons: the contract (a tick or a cross), the payment (a "$" whose green
   // ring is the share received) and the phase spelled out. Each names itself
   // on hover and, for people who may change it, opens its choices on a tap.
@@ -1055,16 +1055,17 @@ function jobCard(job, money, labels, may, redraw, estimate) {
       'div',
       { class: 'jc-head' },
       may.edit ? nameEdit(job, redraw) : el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name),
-      el(
-        'span',
-        { class: 'jc-stats' },
-        stat(signFace, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
-        may.money && stat(payFace, 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay),
-      ),
       dateEdit(job, may.edit, redraw),
     ),
-    // The phase is spelled out, which is too wide for the top row of a phone; it sits right under the date.
-    el('div', { class: 'jc-sub' }, el('span', { class: 'jc-who' }, who, who.length > 0 && place && ' · ', place), stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'))),
+    (who.length > 0 || place) && el('span', { class: 'jc-who' }, who, who.length > 0 && place && ' · ', place),
+    // Contract, payment and phase share one centred row in the middle of the card.
+    el(
+      'div',
+      { class: 'jc-stats' },
+      stat(signFace, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
+      may.money && stat(payFace, 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay),
+      stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId')),
+    ),
     track,
     moneyLine,
     bidLine,

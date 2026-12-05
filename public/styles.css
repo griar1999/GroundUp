@@ -1102,3 +1102,5 @@ textarea.inplace { padding-top: 4px; padding-bottom: 4px; }
 .js-sub { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 /* The short facts sit side by side, two to a row on a phone. */
 .js-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 0 12px; align-items: start; }
+.js-val { display: grid; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+.js-val.notes { white-space: pre-wrap; }

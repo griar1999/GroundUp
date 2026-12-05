@@ -2360,8 +2360,9 @@ function clipFor(ctx, kind, id, name, canEdit) {
         const file = await shrinkPhoto(chosen);
         if (file.size > MAX_FILE_BYTES) throw new Error('Files can be up to 5 MB.');
         await upload({ fileName: file.name, fileBase64: await fileBase64(file) });
-        openClips.add(key);
+        // The files stay folded behind the paperclip (its number says how many); the list is only open if the person had opened it.
         await ctx.reload();
+        toast(`Attached ${file.name}`);
       } catch (err) {
         ctx.fail(err);
       }
@@ -2371,6 +2372,7 @@ function clipFor(ctx, kind, id, name, canEdit) {
   let clip;
   if (files.length > 0) {
     clip = iconButton('clip', `${name}: ${count}. Show`, { class: 'clip has', 'aria-expanded': String(openClips.has(key)), onclick: () => { openClips.has(key) ? openClips.delete(key) : openClips.add(key); redraw(); } });
+    clip.append(el('small', {}, String(files.length)));
   } else if (canEdit) {
     // Nothing attached yet: one tap goes straight to choosing a file.
     clip = iconButton('clip', `Attach a file to ${name}`, { class: 'clip', onclick: () => picker.click() });

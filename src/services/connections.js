@@ -1,6 +1,6 @@
 // src/services/connections.js
 // Connections to outside services, kept together under Settings > Connections:
-// Dropbox, Box, Google Drive, Gmail, QuickBooks and Plaid. Serves
+// Dropbox, Box, Google Drive, Monday.com, Gmail, QuickBooks and Plaid. Serves
 // /api/connections in src/app.js; shown by connectionsPanel and
 // connectionScreen in public/app.js.
 // Reads/writes: connections, connection_states, audit_log (0027).
@@ -33,6 +33,7 @@ export const PROVIDERS = {
   dropbox: { label: 'Dropbox', group: 'Files', options: { bidFolder: ['path', 'Folder for new bid plans'], copyJobFiles: ['switch', 'Copy job files to Dropbox'] } },
   box: { label: 'Box', group: 'Files', options: { copyJobFiles: ['switch', 'Copy job files to Box'] } },
   gdrive: { label: 'Google Drive', group: 'Files', options: { checkSheet: ['sheet', 'Check register spreadsheet'], copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
+  monday: { label: 'Monday.com', group: 'Jobs', options: {} },
   gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { showOnJobs: ['switch', 'Show e-mail on jobs'] } },
   quickbooks: { label: 'QuickBooks', group: 'Accounting and bank', options: { invoices: ['switch', 'Invoices'], payments: ['switch', 'Payments received'], costs: ['switch', 'Costs and checks'] } },
   plaid: { label: 'Plaid', group: 'Accounting and bank', options: { matchPayments: ['switch', 'Match deposits to invoices'] } },
@@ -184,6 +185,33 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         return (await res.json()).values ?? [];
       },
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
+    },
+    // Monday.com, read-only (boards:read), to bring a company's jobs over
+    // (src/services/monday.js). Monday's token does not expire and there is
+    // no refresh; disconnecting forgets it here, and the company can also
+    // remove Metivo under its Monday.com apps.
+    monday: env.MONDAY_CLIENT_ID && env.MONDAY_CLIENT_SECRET && {
+      authorize: (state, redirect) => `https://auth.monday.com/oauth2/authorize?${new URLSearchParams({ client_id: env.MONDAY_CLIENT_ID, redirect_uri: redirect, state })}`,
+      async exchange(code, redirect) {
+        const res = await fetchFn('https://auth.monday.com/oauth2/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ code, redirect_uri: redirect, client_id: env.MONDAY_CLIENT_ID, client_secret: env.MONDAY_CLIENT_SECRET }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Monday.com did not accept the sign-in. Try again.');
+        const tokens = { accessToken: (await res.json()).access_token };
+        if (!tokens.accessToken) throw new HttpError(502, 'connection_failed', 'Monday.com did not accept the sign-in. Try again.');
+        // The account's name, when the app may read it; otherwise a plain label.
+        const who = await this.query(tokens, 'query { me { account { name } } }').catch(() => ({}));
+        return { tokens, accountLabel: who.me?.account?.name || 'Monday.com account' };
+      },
+      // Read-only: one GraphQL query. Monday answers 200 with "errors" when a query is refused.
+      async query(tokens, query, variables = {}) {
+        const res = await fetchFn('https://api.monday.com/v2', { method: 'POST', headers: { authorization: tokens.accessToken, 'content-type': 'application/json', 'api-version': '2024-10' }, body: JSON.stringify({ query, variables }) });
+        const body = res.ok ? await res.json().catch(() => null) : null;
+        if (!body || body.errors || body.error_message || !body.data) throw new HttpError(502, 'connection_failed', res.status === 401 || res.status === 403 ? 'Monday.com needs to be connected again.' : 'Monday.com could not be read. Try again.');
+        return body.data;
+      },
     },
   };
   const key = env.CONNECTIONS_KEY ? crypto.subtle.importKey('raw', unb64(env.CONNECTIONS_KEY), 'AES-GCM', false, ['encrypt', 'decrypt']) : null;

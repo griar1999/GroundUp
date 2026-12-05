@@ -4009,6 +4009,33 @@ async function sheetSync(redraw) {
   return [el('section', { class: 'card', 'aria-label': 'Check register' }, el('div', { class: 'row' }, el('h2', {}, 'Check register'), el('span', { class: 'meta' }, when), el('span', { class: 'spacer' }), button), problem)];
 }
 
+/** The Monday.com connection's boards, each with an icon that brings its items in as jobs (GET /api/monday, POST /api/monday/import). */
+async function mondayBoards() {
+  const problem = el('div', {});
+  let boards = [];
+  try {
+    ({ boards } = await api('GET', '/api/monday'));
+  } catch (err) {
+    problem.replaceChildren(notice(err.message, 'error'));
+  }
+  const line = (b) => {
+    const button = iconButton('down', `Import ${b.name}`, {
+      onclick: async () => {
+        button.disabled = true;
+        try {
+          const done = await api('POST', '/api/monday/import', { boardId: b.id });
+          toast(`${done.added} jobs added · ${done.duplicates} already there`);
+        } catch (err) {
+          problem.replaceChildren(notice(err.message, 'error'));
+        }
+        button.disabled = false;
+      },
+    });
+    return el('li', { class: 'line' }, el('span', { class: 'what' }, el('b', {}, b.name), el('span', {}, `${b.items} items`)), button);
+  };
+  return [el('section', { class: 'card', 'aria-label': 'Boards' }, el('h2', {}, 'Boards'), problem, boards.length === 0 ? el('span', { class: 'meta' }, 'None') : el('ul', { class: 'lines' }, boards.map(line)))];
+}
+
 /** The Dropbox connection's status: job files copied, still waiting, and the last problem (GET /api/dropbox). */
 async function dropboxCopies() {
   const s = await api('GET', '/api/dropbox');
@@ -4098,7 +4125,8 @@ async function connectionScreen(me, provider) {
     el(
       'div',
       { class: 'row' },
-      el('button', { type: 'submit', class: 'primary' }, 'Save'),
+      // A service with nothing to choose (Monday.com) has nothing to save.
+      c.options.length > 0 && el('button', { type: 'submit', class: 'primary' }, 'Save'),
       !c.connected && el('button', {
         type: 'button',
         onclick: async () => {
@@ -4142,6 +4170,7 @@ async function connectionScreen(me, provider) {
       ),
       ...(provider === 'quickbooks' && c.connected && manages ? await quickbooksLinks(() => connectionScreen(me, provider)) : []),
       ...(provider === 'dropbox' && c.connected && manages ? await dropboxCopies() : []),
+      ...(provider === 'monday' && c.connected && manages ? await mondayBoards() : []),
       ...(provider === 'gdrive' && c.connected && manages ? await sheetSync(() => connectionScreen(me, provider)) : []),
     ),
   );

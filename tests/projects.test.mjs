@@ -353,7 +353,7 @@ test('payment milestones are each company\'s own, and fill in a job\'s payments 
   for (const [method, path] of [
     ['GET', `/api/projects/${job.id}/payments`], ['GET', `/api/projects/${job.id}/costs`], ['GET', '/api/settings/milestones'],
     ['POST', `/api/projects/${job.id}/payments`], ['POST', `/api/projects/${job.id}/costs`], ['POST', '/api/settings/milestones'],
-    ['PATCH', `/api/payments/${first.id}`], ['DELETE', `/api/payments/${first.id}`], ['DELETE', `/api/costs/${cost.id}`],
+    ['PATCH', `/api/payments/${first.id}`], ['DELETE', `/api/payments/${first.id}`], ['DELETE', `/api/costs/${cost.id}`], ['PATCH', `/api/costs/${cost.id}`],
   ]) {
     assert.equal((await call('dana', method, path, method === 'GET' ? undefined : {})).status, 403, `${method} ${path}`);
   }
@@ -608,4 +608,23 @@ test('a cost marked as a change order also adds a billable line to Payments, bot
   // An ordinary cost adds nothing to Payments.
   await call('alice', 'POST', `/api/projects/${id}/costs`, { description: 'Permit', amountCents: 500 });
   assert.equal((await call('alice', 'GET', `/api/projects/${id}/payments`)).body.length, 2);
+});
+
+test('a cost can be changed, and a change order amount moves the contract by the difference', async () => {
+  const { call } = await setup();
+  const id = (await call('alice', 'POST', '/api/projects', { name: 'Edit job' })).body.id;
+  await call('alice', 'PUT', `/api/projects/${id}/money`, { contractAmountCents: 1000000 });
+  const cost = (await call('alice', 'POST', `/api/projects/${id}/costs`, { description: 'Tile', amountCents: 16526, paidBy: 'Luis', costDate: '2026-12-05', changeOrder: { name: 'CO tile', amountCents: 17000 } })).body;
+  const changed = (await call('alice', 'PATCH', `/api/costs/${cost.id}`, { description: 'Floor tile', amountCents: 18000, paidBy: '', costDate: null })).body;
+  assert.deepEqual([changed.description, changed.amountCents, changed.paidBy, changed.costDate], ['Floor tile', 18000, '', null]);
+  assert.equal((await call('alice', 'PATCH', `/api/costs/${cost.id}`, { description: '', amountCents: 1 })).status, 400);
+  // Another company cannot change it (crew are refused in the money test above).
+  assert.equal((await call('bob', 'PATCH', `/api/costs/${cost.id}`, { description: 'X', amountCents: 1 })).status, 404);
+  // The change order: 17,000 cents -> 20,000 cents raises the contract by 3,000.
+  await call('alice', 'PATCH', `/api/payments/${cost.changeOrderPaymentId}`, { title: 'CO floor tile', amountCents: 20000 });
+  assert.equal((await call('alice', 'GET', `/api/projects/${id}/money`)).body.contractAmountCents, 1020000);
+  // A share of the contract leaves the contract alone when its amount changes.
+  const share = (await call('alice', 'POST', `/api/projects/${id}/payments`, { title: 'Deposit', amountCents: 100000 })).body;
+  await call('alice', 'PATCH', `/api/payments/${share.id}`, { amountCents: 150000 });
+  assert.equal((await call('alice', 'GET', `/api/projects/${id}/money`)).body.contractAmountCents, 1020000);
 });

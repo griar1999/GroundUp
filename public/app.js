@@ -1207,8 +1207,8 @@ function paymentAdd(job) {
  * clicked with a mouse. Controls in the row (tick, mail, order status) keep
  * their own taps.
  */
-function editOnHold(row, start) {
-  const HOLD_MS = 600;
+function editOnHold(row, start, { ms = 600, words = '.t' } = {}) {
+  const HOLD_MS = ms;
   let lastPointer = 'mouse';
   row.addEventListener('pointerdown', (down) => {
     lastPointer = down.pointerType;
@@ -1225,7 +1225,7 @@ function editOnHold(row, start) {
     window.addEventListener('pointerup', stop);
     window.addEventListener('pointercancel', stop);
   });
-  row.querySelector('.t')?.addEventListener('click', () => { if (lastPointer === 'mouse') start(); });
+  row.querySelector(words)?.addEventListener('click', (e) => { if (lastPointer === 'mouse' && !e.target.closest('button, a, select, input')) start(); });
   // A long press must not bring up the phone's own copy/look-up menu.
   row.addEventListener('contextmenu', (e) => { if (lastPointer !== 'mouse') e.preventDefault(); });
 }
@@ -2293,6 +2293,40 @@ function addForm(key, fields, onSave) {
   return form;
 }
 
+/** How long a money line is held before its boxes open (the owner asked for a full second). */
+const LINE_HOLD = { ms: 1000, words: '.what' };
+
+/**
+ * A money line opened for changes (after a hold, or a mouse click on its
+ * words): its fields as boxes, Save and Cancel, and a trash icon to remove the
+ * line. `key` is the line's entry in `editing`; save(form) sends the change.
+ */
+function lineEdit(key, name, fields, save, remove, extras = []) {
+  const close = () => { editing.delete(key); return redraw(); };
+  const form = el(
+    'form',
+    {
+      class: 'form add line-edit',
+      'aria-label': `Edit ${name}`,
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => { await save(form); await close(); });
+      },
+      onkeydown: (e) => { if (e.key === 'Escape') close(); },
+    },
+    fields,
+    extras,
+    el(
+      'div',
+      { class: 'actions' },
+      el('button', { type: 'submit', class: 'primary' }, 'Save'),
+      el('button', { type: 'button', onclick: close }, 'Cancel'),
+      iconButton('trash', `Remove ${name}`, { onclick: () => submitting(form, async () => { if (await remove()) await close(); }) }),
+    ),
+  );
+  return form;
+}
+
 // --- Files clipped to a line ---------------------------------------------------
 // A paper clip beside each step, payment and cost: grey with no file, amber
 // with one. Reads /api/projects/:id/attachments; the server decides who may
@@ -2622,6 +2656,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
+  // The contract box opens after a hold on the card's head (there is no pencil).
   const isEditing = canEdit && (editing.has(key) || contract === null);
   // Part payments count, so this adds what has come in, not just finished lines.
   // booksReceived: what QuickBooks shows as paid on this job's invoices, so the total agrees with the Jobs card.
@@ -2658,11 +2693,15 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       },
       el('label', {}, 'Contract amount ($)', amount),
       el('button', { type: 'submit', class: 'primary' }, 'Save'),
+      contract !== null && el('button', { type: 'button', onclick: () => { editing.delete(key); redraw(); } }, 'Cancel'),
     );
 
   const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
 
   const row = (p) => {
+    // One line at a time is opened for changes, by holding it.
+    const rowKey = `pay:${p.id}`;
+    const isEditing = canEdit && editing.has(rowKey);
     const filed = clipFor(clips, 'payment', p.id, p.title, canEdit);
     const mine = receipts.filter((r) => r.paymentId === p.id);
     const last = mine[mine.length - 1];
@@ -2715,30 +2754,44 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
         if (confirm(`Mark "${p.title}" not billed? Payments recorded on it are removed.`)) act(() => api('PATCH', `/api/payments/${p.id}`, { billedOn: null }));
       };
     }
-    return el(
+    const taken = mine.length > 0 &&
+      el(
+        'ul',
+        { class: 'files', 'aria-label': `Payments received for ${p.title}` },
+        mine.map((r) => {
+          const words = `${dollars(r.amountCents)} · ${day(r.receivedOn)} · ${[PAID_BY[r.method], r.reference].filter(Boolean).join(' ')}`;
+          return el('li', {}, el('span', {}, words), iconButton('trash', `Remove the payment of ${words}`, { onclick: () => confirm(`Remove the payment of ${words}?`) && act(() => api('DELETE', `/api/receipts/${r.id}`)) }));
+        }),
+      );
+    const node = el(
       'li',
       { class: 'line' },
       tick(p.receivedOn ? 'done' : p.billedOn ? 'now' : '', label, onTap),
       el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
       el('span', { class: p.receivedOn ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents)} due`)),
-      isEditing &&
-        iconButton('trash', `Remove ${p.title}`, {
-          onclick: () => {
-            if (confirm(`Remove the payment "${p.title}"?`)) act(() => api('DELETE', `/api/payments/${p.id}`));
-          },
-        }),
-      // With the pencil on, each recorded payment can be taken back.
-      isEditing && mine.length > 0 &&
-        el(
-          'ul',
-          { class: 'files', 'aria-label': `Payments received for ${p.title}` },
-          mine.map((r) => {
-            const words = `${dollars(r.amountCents)} · ${day(r.receivedOn)} · ${[PAID_BY[r.method], r.reference].filter(Boolean).join(' ')}`;
-            return el('li', {}, el('span', {}, words), iconButton('trash', `Remove the payment of ${words}`, { onclick: () => confirm(`Remove the payment of ${words}?`) && act(() => api('DELETE', `/api/receipts/${r.id}`)) }));
-          }),
-        ),
       filed.list,
+      // Opened: name and amount as boxes, each recorded payment with its own remove, and the line's trash.
+      isEditing &&
+        lineEdit(
+          rowKey,
+          p.title,
+          el(
+            'div',
+            { class: 'grid-2' },
+            el('label', {}, 'Name', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', value: p.title })),
+            el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', value: (p.amountCents / 100).toFixed(2) })),
+          ),
+          (form) => api('PATCH', `/api/payments/${p.id}`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the amount') }),
+          async () => {
+            if (!confirm(`Remove the payment "${p.title}"?`)) return false;
+            await api('DELETE', `/api/payments/${p.id}`);
+            return true;
+          },
+          [taken],
+        ),
     );
+    if (canEdit && !isEditing) editOnHold(node, () => { editing.add(rowKey); redraw(); }, LINE_HOLD);
+    return node;
   };
 
   // "Record payment": what came in, when, how, and which line it is for.
@@ -2796,10 +2849,13 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     return form;
   };
 
+  const head = cardHead('Payments', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))], 'Add a change order or payment', false);
+  // Holding the head (or clicking the total with a mouse) opens the contract amount.
+  if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { ms: LINE_HOLD.ms, words: '.amount.total' });
   return el(
     'section',
     { class: 'card', 'aria-label': 'Payments' },
-    cardHead('Payments', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))], 'Add a change order or payment'),
+    head,
     contractForm,
     contract !== null &&
       el('span', { class: 'pay' }, el('span', {}, `Received ${contract ? Math.round((received / contract) * 100) : 0}%`), bar(received, contract), el('span', {}, `${dollars(received)} of ${dollars(contract)}`)),
@@ -2854,30 +2910,45 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
 /** The Costs card on a job: what was spent and who paid. Same audience as Payments. */
 function costsCard(job, costs, canEdit, reload, files, checks) {
   const key = `${job.id}:costs`;
-  const isEditing = canEdit && editing.has(key);
   // Costs typed in here plus the job's checks from the register.
   const total = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0);
   const problem = el('div', {});
-  const remove = async (c) => {
-    if (!confirm(`Remove the cost "${c.description}"?`)) return;
-    try {
-      await api('DELETE', `/api/costs/${c.id}`);
-      await reload();
-    } catch (err) {
-      problem.replaceChildren(notice(err.message, 'error'));
-    }
-  };
   const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
   const row = (c) => {
+    // Held for a second (or clicked with a mouse), a cost opens with all its fields as boxes.
+    const rowKey = `cost:${c.id}`;
+    const isEditing = canEdit && editing.has(rowKey);
     const filed = clipFor(clips, 'cost', c.id, c.description, canEdit);
-    return el(
+    const node = el(
       'li',
       { class: 'line' },
       el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, c.description), filed.clip), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate)].filter(Boolean).join(' · '))),
       el('span', { class: 'when' }, dollars(c.amountCents)),
-      isEditing && iconButton('trash', `Remove ${c.description}`, { onclick: () => remove(c) }),
       filed.list,
+      isEditing &&
+        lineEdit(
+          rowKey,
+          c.description,
+          [
+            el('label', {}, 'Cost', el('input', { name: 'description', required: true, maxlength: 200, autocomplete: 'off', value: c.description })),
+            el(
+              'div',
+              { class: 'grid-3' },
+              el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', value: (c.amountCents / 100).toFixed(2) })),
+              el('label', {}, 'Paid by', el('input', { name: 'paidBy', maxlength: 80, autocomplete: 'off', value: c.paidBy ?? '' })),
+              el('label', {}, 'Date', el('input', { name: 'costDate', type: 'date', value: c.costDate ?? '' })),
+            ),
+          ],
+          (form) => api('PATCH', `/api/costs/${c.id}`, { description: form.description.value, amountCents: needDollars(form.amount.value, 'the cost'), paidBy: form.paidBy.value, costDate: form.costDate.value || null }),
+          async () => {
+            if (!confirm(`Remove the cost "${c.description}"?`)) return false;
+            await api('DELETE', `/api/costs/${c.id}`);
+            return true;
+          },
+        ),
     );
+    if (canEdit && !isEditing) editOnHold(node, () => { editing.add(rowKey); redraw(); }, LINE_HOLD);
+    return node;
   };
   // A check is changed on the Checks screen, so here it is a link to it.
   const checkRow = (c) =>
@@ -2895,8 +2966,7 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Costs' },
-    // The pencil only removes, so it is left out until there is a cost to remove.
-    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))], 'Add a cost', costs.length > 0),
+    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))], 'Add a cost', false),
     problem,
     count > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row), checks.map(checkRow)),
     canEdit && adding.has(key) &&
@@ -2933,11 +3003,25 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
             { class: 'co form', hidden: true },
             el(
               'div',
-              { class: 'grid-2' },
+              { class: 'grid-2 co-row' },
               el('label', {}, 'CO name', el('input', { name: 'coName', maxlength: 120, autocomplete: 'off', placeholder: 'Change order 1' })),
               el('label', {}, 'Bill client ($)', el('input', { name: 'coAmount', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Same as cost' })),
+              // A paperclip instead of a file box; it turns blue with the file's name under it once one is chosen.
+              iconButton('clip', 'Attach a file to the change order', { class: 'clip', onclick: (e) => e.currentTarget.form.coFile.click() }),
             ),
-            el('label', {}, 'Attachment', el('input', { name: 'coFile', type: 'file', accept: CLIP_TYPES })),
+            el('input', {
+              name: 'coFile',
+              type: 'file',
+              accept: CLIP_TYPES,
+              hidden: true,
+              onchange: (e) => {
+                const form = e.target.form;
+                const chosen = e.target.files[0];
+                form.querySelector('.co-row .clip').classList.toggle('has', Boolean(chosen));
+                form.querySelector('.co-name').textContent = chosen ? chosen.name : '';
+              },
+            }),
+            el('small', { class: 'co-name' }),
           ),
         ],
         async (form) => {

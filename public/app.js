@@ -1294,6 +1294,20 @@ function payEdit(p, done) {
   return box;
 }
 
+/**
+ * Click-to-edit for a row of the desktop job grid: a click anywhere on the
+ * row except its buttons and links swaps the row for one wide cell holding
+ * the edit boxes (stepEdit or payEdit). A row slid open for delete does not
+ * also open for editing.
+ */
+function gridEdit(tr, makeBox) {
+  tr.addEventListener('click', (e) => {
+    if (e.target.closest('button, a, select, input, .pick-over') || tr.classList.contains('sliding')) return;
+    tr.replaceWith(el('tr', { class: 'grid-edit' }, el('td', {}), el('td', { colspan: '6' }, makeBox())));
+  });
+  return tr;
+}
+
 /** After a step is added or deleted on the board, the job's own counts and "next" line follow without asking the server again. */
 function recountSteps(job, tasks) {
   job.taskCount = tasks.length;
@@ -1863,17 +1877,44 @@ function jobGrid(job, money, may, redraw, estimate) {
     // Change orders only add to the total, so they are not queued as next or later (same rule as the card).
     const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn && !p.isChangeOrder);
     const showLater = jobsView.later.has(job.id);
-    const line = (p, cls) => el(
+    const plain = (p, cls) => el(
       'tr',
       { class: cls },
       el('td', {}, el('span', { class: `jc-tick ${p.receivedOn ? 'on' : p.billedOn ? 'bill' : ''}` }, p.receivedOn && icon('check'))),
-      el('td', {}, el('a', { href: `#/jobs/${job.id}` }, cls === 'nextpay' ? el('b', {}, p.title) : p.title)),
+      el('td', {}, may.moneyEdit ? (cls === 'nextpay' ? el('b', {}, p.title) : p.title) : el('a', { href: `#/jobs/${job.id}` }, cls === 'nextpay' ? el('b', {}, p.title) : p.title)),
       el('td', {}, p.receivedOn ? day(p.receivedOn) : p.billedOn ? day(p.billedOn) : ''),
       el('td', {}, p.receivedOn ? el('span', { class: 'tag ok' }, 'Received') : p.billedOn ? el('span', { class: 'tag wait' }, 'Billed') : cls === 'nextpay' && el('span', { class: 'tag no' }, 'Not billed yet')),
       el('td', { class: 'num' }, dollars(p.amountCents)),
       el('td', {}, clips(count('paymentId', p.id))),
       el('td', { class: 'acts' }, cls === 'nextpay' && iconButton('mail', `E-mail about ${p.title}`, { href: mailAbout(job, p.title) })),
     );
+    // Whoever may change money clicks a payment row to edit its name and amount
+    // (PATCH /api/payments/:id) and slides it to delete; others get a link to the job.
+    const line = (p, cls) => {
+      const tr = plain(p, cls);
+      if (!may.moneyEdit) return tr;
+      gridEdit(tr, () => payEdit(p, async (changes) => {
+        if (!changes) return redraw();
+        try {
+          await api('PATCH', `/api/payments/${p.id}`, changes);
+        } catch (err) {
+          toast(err.message);
+        }
+        // The totals follow the amount, so the screen is read again.
+        jobsView.typing = null;
+        route();
+      }));
+      return swipeRow(true, `Delete ${p.title}`, async () => {
+        // Removing a line also removes the payments recorded on it, so it asks first.
+        if (!confirm(`Remove the payment "${p.title}"?`)) return;
+        try {
+          await api('DELETE', `/api/payments/${p.id}`);
+        } catch (err) {
+          toast(err.message);
+        }
+        route();
+      }, tr);
+    };
     rows.push(...billed.map((p) => line(p, '')));
     if (next) rows.push(line(next, 'nextpay'));
     if (later.length > 0) {
@@ -1885,6 +1926,18 @@ function jobGrid(job, money, may, redraw, estimate) {
       rows.push(el('tr', { class: 'add' }, el('td', {}), el('td', { colspan: '3' }, fresh.title), el('td', { class: 'num' }, fresh.amount), el('td', {}), el('td', { class: 'acts' }, el('span', {}, fresh.button))));
     }
   }
+  // A click on a step row opens its name and day as boxes (PATCH /api/tasks/:id).
+  const stepRow = (t, tr) => (may.edit ? gridEdit(tr, () => stepEdit(t, async (changes) => {
+    if (changes) {
+      try {
+        Object.assign(t, await api('PATCH', `/api/tasks/${t.id}`, changes));
+        recountSteps(job, held.tasks);
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+    redraw();
+  })) : tr);
   rows.push(...held.tasks.map((t) => swipeRow(may.edit, `Delete ${t.title}`, async () => {
     try {
       await api('DELETE', `/api/tasks/${t.id}`);
@@ -1895,7 +1948,7 @@ function jobGrid(job, money, may, redraw, estimate) {
       toast(err.message);
     }
     redraw();
-  }, el(
+  }, stepRow(t, el(
     'tr',
     {},
     el('td', {}, el('button', {
@@ -1921,7 +1974,7 @@ function jobGrid(job, money, may, redraw, estimate) {
       {},
       t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
     )),
-  ))));
+  )))));
   if (may.edit) {
     // The last row is a box for a new step: Enter or the plus adds it (POST /api/projects/:id/tasks).
     const input = el('input', { 'aria-label': `New step for ${job.name}`, placeholder: 'Add a step', maxlength: '200' });

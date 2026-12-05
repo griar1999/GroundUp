@@ -637,25 +637,49 @@ select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
 .recon-edit button { grid-column: 1 / -1; justify-self: start; }
 
 /* Job card on the board (jobCard, jobBody in app.js): name and construction
-   date, the client's PM and city, three status dots, the payment bar, what is
+   date, contract and pay icons, the client's PM and city, the phase, the payment bar, what is
    next; the arrow opens bid amount, payments and steps in place. The coloured
    left edge is the job's phase colour (--rail, set from script). */
 .jc-sec { display: flex; justify-content: space-between; margin: 6px 4px 0; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.card.job.jc { cursor: default; position: relative; gap: 6px; padding: 12px 8px 6px 16px; }
+.card.job.jc { cursor: default; position: relative; gap: 6px; padding: 12px 8px 6px 16px; min-width: 0; }
+/* One-line text inside must not push the card wider than the phone. */
+.card.job.jc > :not(.jc-body) { min-width: 0; max-width: 100%; }
+.card.job.jc > .jc-body { min-width: 0; }
 .card.job.jc::before { content: ""; position: absolute; left: -1px; top: 10px; bottom: 10px; width: 4px; border-radius: 0 4px 4px 0; background: var(--rail, var(--border)); }
-.jc-head { display: flex; align-items: baseline; gap: 8px; padding-right: 8px; min-width: 0; }
+.jc-head, .jc-sub { display: flex; align-items: center; gap: 8px; padding-right: 8px; min-width: 0; }
+.jc-sub .jc-who { flex: 1 1 auto; min-width: 0; padding-right: 0; }
 .jc-head .name { flex: 1 1 auto; min-width: 0; font-size: 16.5px; font-weight: 700; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
-.jc-head .name:hover { text-decoration: underline; }
-.jc-date { flex: none; font-size: 14px; font-weight: 700; }
+.jc-head a.name:hover { text-decoration: underline; }
+/* The name as a tap-to-edit control: it looks like the text it is. */
+.jc-head button.name { min-height: 40px; padding: 0; border: 0; background: transparent; justify-content: flex-start; text-align: left; cursor: text; font-family: inherit; }
+.jc-head input.name { flex: 1 1 140px; min-height: 40px; padding: 0 8px; font-weight: 700; }
+.jc-date { flex: none; margin-left: auto; font-size: 14px; font-weight: 700; white-space: nowrap; }
 .jc-date.none { font-weight: 500; color: var(--muted); }
+.jc-date.pick-over input { position: absolute; inset: -8px 0; width: 100%; height: calc(100% + 16px); min-height: 0; opacity: 0; cursor: pointer; }
 .jc-who { font-size: 13.5px; color: var(--muted); padding-right: 8px; overflow-wrap: anywhere; }
 .jc-who b { color: var(--text); font-weight: 600; }
 .jc-who small { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; margin-right: 4px; }
-.jc-stats { display: flex; gap: 6px; margin: 4px 8px 0 0; }
-.jc-stat { flex: 1 1 0; min-width: 0; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--border); border-radius: 9px; }
-.jc-stat small, .jc-lab, .jc-bid small { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.jc-stat .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
-.jc-stat .dot.none { background: transparent; border: 1.5px dashed var(--muted); }
+.jc-stats { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.jc-ico, .jc-phase { position: relative; flex: none; }
+/* The select lying over an icon reaches past it, so the target is 40px tall. */
+.jc-ico.pick-over select, .jc-phase.pick-over select { inset: -7px -3px; width: calc(100% + 6px); height: calc(100% + 14px); }
+.jc-ico { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; }
+.jc-ico svg { width: 15px; height: 15px; stroke-width: 3; }
+.jc-ico.sign.yes { background: #dff3ea; color: #12805c; }
+.jc-ico.sign.sent { background: #fdebd0; color: #c2620a; }
+.jc-ico.sign.no { background: #fbe3e4; color: var(--danger); }
+.jc-ico.pay b { width: 16px; height: 16px; border-radius: 50%; background: var(--surface); display: grid; place-items: center; font-size: 11.5px; font-weight: 800; color: var(--muted); }
+.jc-ico.pay.full b { color: #12805c; }
+.jc-phase { flex: none; max-width: 70%; height: 26px; padding: 0 10px; border-radius: 999px; display: inline-flex; align-items: center; font-size: 12.5px; font-weight: 700; background: var(--wash); }
+.jc-phase > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jc-phase.none { background: transparent; border: 1.5px dashed var(--border); color: var(--muted); font-weight: 600; }
+.jc-lab, .jc-bid small { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+/* Order status on a step: grey until started, amber on its way, green delivered. */
+.order { flex: none; font-size: 12.5px; }
+.pill.order.none { color: var(--muted); font-weight: 500; }
+.order.paid, .order.ordered { background-color: #eaf1fd; }
+.order.in_transit { background-color: #fdebd0; }
+.order.delivered { background-color: #dff3ea; }
 .jc-track { display: flex; gap: 3px; margin: 6px 8px 0 0; }
 .jc-track i { height: 8px; border-radius: 4px; background: var(--border); flex: 1 1 0; min-width: 4px; }
 .jc-track i.on { background: #12805c; }
@@ -663,7 +687,7 @@ select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
 .jc-money { display: flex; justify-content: space-between; gap: 8px; margin-right: 8px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .jc-money b { color: var(--text); }
 .jc-foot { display: flex; align-items: center; gap: 2px; min-height: 40px; }
-.jc-next { flex: 1 1 auto; min-width: 0; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+.jc-next { flex: 1 1 auto; min-width: 0; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jc-next b { color: var(--text); font-weight: 600; }
 .jc-next.late, .jc-next.late b { color: var(--danger); }
 .jc .icon-btn { border-color: transparent; background: transparent; color: var(--action); flex: none; }

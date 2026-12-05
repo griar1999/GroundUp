@@ -378,8 +378,9 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     const body = await jsonBody(c);
     const id = idParam(c, 'task_not_found');
     const { task, step } = await withTenant(db, ctx, async (tx) => {
-      const before = body.isDone === true && ctx.modules.includes('invoicing') ? await invoices.stepOfTask(tx, id) : null;
-      const task = await projects.updateTask(tx, id, { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime });
+      // A delivered order ticks its step too, so it counts as a tick here.
+      const before = (body.isDone === true || body.orderStatus === 'delivered') && ctx.modules.includes('invoicing') ? await invoices.stepOfTask(tx, id) : null;
+      const task = await projects.updateTask(tx, id, { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime, orderStatus: body.orderStatus });
       return { task, step: before && !before.wasDone ? before : null };
     });
     if (step) {

@@ -548,3 +548,23 @@ test('the queue order of the board is saved per company and only by people who m
   assert.equal((await call('alice', 'PUT', '/api/projects/order', { ids: [a, a] })).status, 400);
   assert.deepEqual(await order('alice'), [b, a, c]);
 });
+
+test('an order step carries an order status, and delivered ticks it', async () => {
+  const { call } = await setup();
+  const id = (await call('alice', 'POST', '/api/projects', { name: 'Store build' })).body.id;
+  const floor = (await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'Floor Schedule' })).body;
+  const change = (await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'Change Order' })).body;
+  // Orders and deliveries are told from the title; a change order is not one.
+  assert.deepEqual([floor.tracksOrder, floor.orderStatus, change.tracksOrder], [true, null, false]);
+  const moving = (await call('alice', 'PATCH', `/api/tasks/${floor.id}`, { orderStatus: 'in_transit' })).body;
+  assert.deepEqual([moving.orderStatus, moving.isDone], ['in_transit', false]);
+  const arrived = (await call('alice', 'PATCH', `/api/tasks/${floor.id}`, { orderStatus: 'delivered' })).body;
+  assert.deepEqual([arrived.orderStatus, arrived.isDone], ['delivered', true]);
+  // Other changes leave the status alone; null clears it.
+  assert.equal((await call('alice', 'PATCH', `/api/tasks/${floor.id}`, { title: 'Floor Schedule' })).body.orderStatus, 'delivered');
+  assert.equal((await call('alice', 'PATCH', `/api/tasks/${floor.id}`, { orderStatus: null })).body.orderStatus, null);
+  assert.equal((await call('alice', 'PATCH', `/api/tasks/${floor.id}`, { orderStatus: 'lost' })).status, 400);
+  // Crew cannot change it, and another company cannot reach the step.
+  assert.equal((await call('dana', 'PATCH', `/api/tasks/${floor.id}`, { orderStatus: 'paid' })).status, 403);
+  assert.equal((await call('bob', 'PATCH', `/api/tasks/${floor.id}`, { orderStatus: 'paid' })).status, 404);
+});

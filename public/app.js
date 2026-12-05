@@ -868,6 +868,7 @@ const ICONS = {
   archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
   restore: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
   check: 'M5 12.5l4.5 4.5L19 7.5',
+  x: 'M6.5 6.5l11 11M17.5 6.5l-11 11',
   send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
   list: 'M5 7h14M5 12h14M5 17h14',
   share: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6',
@@ -971,14 +972,15 @@ function jobCard(job, money, labels, may, redraw, estimate) {
   const opened = jobsView.open.has(job.id);
   const phase = labelById(labels, job.phaseId);
 
-  // A dot in a box under its name. The label's text is the box's hover title; an empty dashed dot means "not set".
-  const stat = (short, name, kind, currentId, save) => {
+  // The three statuses sit in the top row between the name and the date, as
+  // icons: the contract (a tick or a cross), the payment (a "$" whose green
+  // ring is the share received) and the phase spelled out. Each names itself
+  // on hover and, for people who may change it, opens its choices on a tap.
+  const stat = (face, name, kind, currentId, save) => {
     const current = labelById(labels, currentId);
-    const dot = el('i', { class: current ? 'dot' : 'dot none' });
-    if (current && PHASE_COLOR.test(current.color ?? '')) dot.style.background = current.color;
-    const box = el('span', { class: 'jc-stat', title: `${name}: ${current?.label ?? 'not set'}` }, el('small', {}, short), dot);
+    face.title = `${name}: ${current?.label ?? 'not set'}`;
     const options = ofKind(labels, kind);
-    if (!save || options.length === 0) return box;
+    if (!save || options.length === 0) return face;
     const pick = el(
       'select',
       {
@@ -997,10 +999,19 @@ function jobCard(job, money, labels, may, redraw, estimate) {
       el('option', { value: '' }, 'Not set'),
       options.map((o) => el('option', { value: o.id, selected: o.id === currentId }, o.label)),
     );
-    box.classList.add('pick-over');
-    box.append(pick);
-    return box;
+    face.classList.add('pick-over');
+    face.append(pick);
+    return face;
   };
+  // Contract: green tick once signed, amber tick once sent, red cross until then.
+  const signed = signState(labelById(labels, job.signatureStatusId)?.label);
+  const signFace = el('span', { class: `jc-ico sign ${signed}` }, icon(signed === 'no' ? 'x' : 'check'));
+  // Payment: the ring fills green by the share received.
+  const share = payShare(labelById(labels, money?.paymentStatusId)?.label, money);
+  const payFace = el('span', { class: share >= 100 ? 'jc-ico pay full' : 'jc-ico pay' }, el('b', {}, '$'));
+  payFace.style.background = `conic-gradient(#12805c ${share}%, var(--border) 0)`;
+  const phaseFace = el('span', { class: phase ? 'jc-phase' : 'jc-phase none' }, el('span', {}, phase?.label ?? 'Phase'));
+  if (phase && PHASE_COLOR.test(phase.color ?? '')) phaseFace.style.background = `${phase.color}40`;
   const saveJob = (field) => async (value) => {
     await api('PATCH', `/api/projects/${job.id}`, { [field]: value });
     job[field] = value;
@@ -1040,15 +1051,20 @@ function jobCard(job, money, labels, may, redraw, estimate) {
   const node = el(
     'div',
     { class: opened ? 'card job jc open' : 'card job jc', 'aria-label': job.name },
-    el('div', { class: 'jc-head' }, el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name), el('span', { class: job.startDate ? 'jc-date' : 'jc-date none' }, job.startDate ? fullDay(job.startDate) : 'No date')),
-    (who.length > 0 || place) && el('span', { class: 'jc-who' }, who, who.length > 0 && place && ' · ', place),
     el(
       'div',
-      { class: 'jc-stats' },
-      stat('Sign', 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
-      may.money && stat('Pay', 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay),
-      stat('Phase', 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId')),
+      { class: 'jc-head' },
+      may.edit ? nameEdit(job, redraw) : el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name),
+      el(
+        'span',
+        { class: 'jc-stats' },
+        stat(signFace, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
+        may.money && stat(payFace, 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay),
+      ),
+      dateEdit(job, may.edit, redraw),
     ),
+    // The phase is spelled out, which is too wide for the top row of a phone; it sits right under the date.
+    el('div', { class: 'jc-sub' }, el('span', { class: 'jc-who' }, who, who.length > 0 && place && ' · ', place), stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'))),
     track,
     moneyLine,
     bidLine,
@@ -1072,6 +1088,96 @@ function jobCard(job, money, labels, may, redraw, estimate) {
   // The coloured edge is the phase's own colour.
   if (phase && PHASE_COLOR.test(phase.color ?? '')) node.style.setProperty('--rail', phase.color);
   return node;
+}
+
+/** How far a contract is, from its signature label: 'yes' signed, 'sent' out for signature, 'no' otherwise ("CA - Pending", not sent, not set). */
+function signState(label) {
+  const text = (label ?? '').toLowerCase();
+  if (/sign|executed/.test(text) && !/un-?signed|not signed/.test(text)) return 'yes';
+  if (/sent/.test(text) && !/not sent|unsent/.test(text)) return 'sent';
+  return 'no';
+}
+
+/** The share of a job that is paid, 0-100: the percent in the payment label ("50% Received"), else what was received of the contract. */
+function payShare(label, money) {
+  const named = /(\d{1,3})\s*%/.exec(label ?? '');
+  if (named) return Math.min(Number(named[1]), 100);
+  if (/^(paid|paid in full|received)$/i.test((label ?? '').trim())) return 100;
+  if (money?.contractAmountCents > 0) return Math.min(Math.round((money.receivedCents / money.contractAmountCents) * 100), 100);
+  return 0;
+}
+
+/** The job's name on its card, for people who may edit jobs: a tap turns it into a box; Enter or leaving the box saves (PATCH /api/projects/:id), Escape gives up. */
+function nameEdit(job, redraw) {
+  const face = el('button', { type: 'button', class: 'name', 'aria-label': `Rename ${job.name}`, title: 'Rename', onclick: () => {
+    const box = el('input', { class: 'name', value: job.name, maxlength: '120', 'aria-label': 'Job name' });
+    let over = false;
+    const save = async () => {
+      if (over) return;
+      over = true;
+      const name = box.value.trim();
+      if (name && name !== job.name) {
+        try {
+          job.name = (await api('PATCH', `/api/projects/${job.id}`, { name })).name;
+        } catch (err) {
+          toast(err.message);
+        }
+      }
+      redraw();
+    };
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') save();
+      if (e.key === 'Escape') { over = true; redraw(); }
+    });
+    box.addEventListener('blur', save);
+    face.replaceWith(box);
+    box.focus();
+    box.select();
+  } }, job.name);
+  return face;
+}
+
+/** The construction date on a card. For people who may edit jobs a tap opens the date picker straight away and the new day is saved. */
+function dateEdit(job, mayEdit, redraw) {
+  const face = el('span', { class: job.startDate ? 'jc-date' : 'jc-date none' }, job.startDate ? fullDay(job.startDate) : 'No date');
+  if (!mayEdit) return face;
+  const pick = el('input', { type: 'date', value: job.startDate ?? '', 'aria-label': `Construction date of ${job.name}`, onchange: async () => {
+    try {
+      job.startDate = (await api('PATCH', `/api/projects/${job.id}`, { startDate: pick.value || null })).startDate;
+    } catch (err) {
+      toast(err.message);
+    }
+    redraw();
+  } });
+  // Desktop browsers open the calendar only from its small icon unless asked.
+  pick.addEventListener('click', () => { try { pick.showPicker?.(); } catch { /* already open, or not allowed: the field still works */ } });
+  face.classList.add('pick-over');
+  face.append(pick);
+  return face;
+}
+
+const ORDER_LABELS = { paid: 'Paid', ordered: 'Ordered', in_transit: 'In-Transit', delivered: 'Delivered' };
+
+/**
+ * Where an ordered item stands, on a step that is an order or a delivery
+ * (the server marks those "tracksOrder"). Shown in place of the e-mail icon.
+ * Choosing Delivered also ticks the step; the server does that
+ * (PATCH /api/tasks/:id { orderStatus }).
+ */
+function orderPick(job, t, mayEdit, redraw) {
+  const text = ORDER_LABELS[t.orderStatus] ?? 'Not ordered';
+  if (!mayEdit) return el('span', { class: `chip order ${t.orderStatus ?? 'none'}` }, text);
+  const pick = el('select', { 'aria-label': `Order status of ${t.title}`, onchange: async () => {
+    try {
+      const saved = await api('PATCH', `/api/tasks/${t.id}`, { orderStatus: pick.value || null });
+      if (saved.isDone !== t.isDone) job.doneCount += saved.isDone ? 1 : -1;
+      Object.assign(t, saved);
+    } catch (err) {
+      toast(err.message);
+    }
+    redraw();
+  } }, el('option', { value: '' }, 'Not ordered'), Object.entries(ORDER_LABELS).map(([value, label]) => el('option', { value, selected: value === t.orderStatus }, label)));
+  return el('span', { class: `pill pick-over order ${t.orderStatus ?? 'none'}` }, el('span', {}, text), pick);
 }
 
 /** A new e-mail about a job (and one step of it), addressed to the client's PM when the job has that address. */
@@ -1133,7 +1239,8 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     const billed = held.payments.filter((p) => p.billedOn || p.receivedOn);
     const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn);
     const showLater = jobsView.later.has(job.id);
-    body.append(
+    // append() would print a missing part as the text "undefined" or "false", so those are dropped.
+    body.append(...[
       el('small', { class: 'jc-lab' }, 'Payments'),
       ...billed.map((p) => line(p, '')),
       next && el(
@@ -1148,7 +1255,7 @@ function jobBody(job, money, labels, may, redraw, estimate) {
         icon(showLater ? 'chevUp' : 'chevDown'),
         showLater ? 'Hide later payments' : `${later.length} later ${later.length === 1 ? 'payment' : 'payments'}`,
       ),
-    );
+    ].filter(Boolean));
   }
 
   if (held.tasks.length > 0) {
@@ -1169,7 +1276,7 @@ function jobBody(job, money, labels, may, redraw, estimate) {
         })),
         el('span', { class: t.isDone ? 't done' : 't' }, t.title, t.dueDate && el('small', {}, t.dueTime ? `${day(t.dueDate)} · ${clock(t.dueTime)}` : day(t.dueDate))),
         clips(count('taskId', t.id)),
-        !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
+        t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
       )),
     );
   }
@@ -1366,7 +1473,7 @@ function jobGrid(job, money, may, redraw, estimate) {
     el('td', {}),
     el('td', {}),
     el('td', {}, clips(count('taskId', t.id))),
-    el('td', { class: 'acts' }, !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) })),
+    el('td', { class: 'acts' }, t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) })),
   )));
   box.append(el('table', { class: 'jb' }, el('thead', {}, el('tr', {}, el('th', {}), el('th', { class: 'left' }, 'Step'), el('th', { class: 'left' }, 'Date'), el('th', { class: 'left' }, may.money ? 'Payment' : ''), el('th', { class: 'right' }, may.money ? 'Amount' : ''), el('th', { class: 'left' }, 'Files'), el('th', {}))), el('tbody', {}, rows)));
   return box;

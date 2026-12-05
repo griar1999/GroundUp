@@ -859,3 +859,22 @@ input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-varian
 .panel[aria-label="Money"] .form.add .grid-3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); }
 .panel[aria-label="Money"] .form.add .grid-2 { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
 .form .co[hidden] { display: none; }
+
+/* Card heads on one line: title, the "hidden from crew" lock, then the total pushed to the right. */
+.hid { display: inline-flex; color: #9aa0a6; }
+.hid svg { width: 15px; height: 15px; }
+.panel[aria-label="Money"] .head > .row { flex-wrap: nowrap; }
+.head > .row > .amount.total { margin-left: auto; padding-right: 4px; white-space: nowrap; }
+/* A card's message slot takes no room (and no gap) while it is empty. */
+.card > div:empty { display: none; }
+.panel[aria-label="Money"] > .card { padding: 8px 12px; gap: 4px; }
+.panel[aria-label="Money"] .pay { font-size: 12.5px; }
+.panel[aria-label="Money"] .line { min-height: 40px; padding: 0; }
+.panel[aria-label="Money"] .line .title b { font-size: 14.5px; }
+.panel[aria-label="Money"] .line .what span { margin-top: -3px; }
+.panel[aria-label="Money"] button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
+/* Files under a line: one tight row each, the "attach another" plus at the end of the last row. */
+.panel[aria-label="Money"] .files { margin: 0; padding-left: 0; gap: 0; display: flex; flex-wrap: wrap; align-items: center; }
+.panel[aria-label="Money"] .files li { flex: 1 1 100%; }
+.panel[aria-label="Money"] .files li:has(> .icon-btn:only-child) { flex: 0 0 auto; margin: -40px 40px 0 auto; }
+.panel[aria-label="Money"] .files li:nth-last-child(2):has(~ li > .icon-btn:only-child) .link { padding-right: 40px; }

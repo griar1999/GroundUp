@@ -803,6 +803,12 @@ function day(text) {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, options);
 }
 
+/** "2027-01-14" -> "Jan 14, 2027": a day with its year, whatever the year. */
+function fullDay(text) {
+  const [y, m, d] = text.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
 /** "07:00" -> "7:00 AM". Step times are wall-clock times at the job site,
     stored without a time zone, so they are shown exactly as entered. */
 function clock(time) {
@@ -1008,9 +1014,10 @@ function jobCard(job, money, labels, canEdit, redraw, estimate) {
       },
     },
     el('div', { class: 'row picks' }, el('span', { class: 'name' }, job.name), phasePick, statusPick),
-    (job.clientName || job.city) && el('span', { class: 'meta' }, [job.clientName, job.city].filter(Boolean).join(' · ')),
-    // The board is in construction-date order (GET /api/projects), so the card shows the date it is sorted by.
-    job.startDate && el('span', { class: 'meta' }, `Construction ${day(job.startDate)}`),
+    // One line under the name: client - Construction Date: Jan 14, 2027 - City, ST. The board is in
+    // construction-date order (GET /api/projects), so the card shows the date it is sorted by, always with its year.
+    (job.clientName || job.startDate || job.city) &&
+      el('span', { class: 'meta' }, [job.clientName, job.startDate && `Construction Date: ${fullDay(job.startDate)}`, [job.city, job.state].filter(Boolean).join(', ')].filter(Boolean).join(' - ')),
     job.taskCount > 0 && stepStrip(job.doneCount, job.taskCount),
     job.nextDue && !late && el('span', { class: 'banner' }, `Next: ${job.nextTitle} · ${day(job.nextDue)}`),
     flags.map((text) => el('span', { class: 'banner late' }, text)),

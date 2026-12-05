@@ -36,12 +36,25 @@ const key = (value) => clean(value).toLowerCase();
 /** "2026-01-12" or "2026-01-12 09:00" as a calendar day; anything else null. */
 const dayOf = (text) => { const m = clean(text).match(/^(\d{4}-\d{2}-\d{2})/); return m ? m[1] : null; };
 
-/** The company's Monday.com token, opened; 409 when Monday.com is not connected. */
+/**
+ * The company's Monday.com tokens, ready to use; 409 when Monday.com is not
+ * connected. Monday's refresh token works once, so a refresh is done while the
+ * connection's row is locked and the new tokens are stored before anyone can
+ * use them: two requests at the same moment can never spend the same one.
+ */
 async function tokensFor({ db, connectors }, companyId) {
   const app = connectors.app('monday');
-  const row = (await withSystem(db, (tx) => tx.query(`SELECT token_cipher FROM connections WHERE company_id = $1 AND provider = 'monday' AND user_id IS NULL AND token_cipher IS NOT NULL`, [companyId]))).rows[0];
-  if (!app || !row) throw new HttpError(409, 'monday_not_connected', 'Monday.com is not connected.');
-  return { app, tokens: await connectors.open(row.token_cipher) };
+  if (!app) throw new HttpError(409, 'monday_not_connected', 'Monday.com is not connected.');
+  const tokens = await withSystem(db, async (tx) => {
+    const row = (await tx.query(`SELECT id, token_cipher FROM connections WHERE company_id = $1 AND provider = 'monday' AND user_id IS NULL AND token_cipher IS NOT NULL FOR UPDATE`, [companyId])).rows[0];
+    if (!row) throw new HttpError(409, 'monday_not_connected', 'Monday.com is not connected.');
+    const held = await connectors.open(row.token_cipher);
+    if (app.fresh(held)) return held;
+    const renewed = await app.refresh(held);
+    await tx.query('UPDATE connections SET token_cipher = $1 WHERE id = $2', [await connectors.seal(renewed), row.id]);
+    return renewed;
+  });
+  return { app, tokens };
 }
 
 /** The boards the connected Monday.com account can see: [{ id, name, items }]. */

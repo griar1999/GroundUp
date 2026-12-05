@@ -25,13 +25,13 @@
 //                            (/api/public/sign/:token)
 //   /invoice#secret       -> the client's invoice page, no login
 //                            (/api/public/invoice/:token)
-//   #/mywork              -> My work, the crew's first screen: today's job and
-//                            what is next, with address and site contact
-//                            (GET /api/schedule)
+//   #/dashboard           -> Dashboard, the crew's first screen and everyone's
+//                            overview: today, late, the week ahead
+//                            (GET /api/reports/work, /api/reports/money)
 //   job page, Crew card   -> who is on the job (GET /api/projects/:id/crew,
 //                            PUT/DELETE /api/projects/:id/crew/:userId)
-//   #/schedule            -> Schedule: every dated open step across jobs
-//                            (GET /api/schedule)
+//   #/reports, #/reports/<key> -> Reports: highlights and every report,
+//                            by period and status (same two calls)
 //   #/team                -> Team: members, and for owners the invite form
 //                            (GET /api/me, /api/members, /api/invitations;
 //                            POST/DELETE /api/invitations)
@@ -568,9 +568,9 @@ function nav(active) {
   return el(
     'nav',
     { class: 'menu', 'aria-label': 'Sections' },
-    item('mywork', 'My work', 'check'),
+    item('dashboard', 'Dashboard', 'home'),
     item('jobs', 'Jobs', 'jobs'),
-    item('schedule', 'Schedule', 'calendar'),
+    item('reports', 'Reports', 'chart'),
     can('projects.edit') && item('clients', 'Clients', 'person'),
     extras.map(([key, label, glyph]) => item(key, label, glyph, 'wide-only')),
     // Everyone gets More: it also holds Sign out on a phone.
@@ -679,11 +679,12 @@ async function route() {
     if (section === 'admin' && me.admin) return await adminScreen(me, id);
     if (section === 'more') return moreScreen(me);
     if (section === 'team') return await teamScreen(me, message);
-    if (section === 'mywork') return await myWorkScreen(me, message);
+    // "mywork" and "schedule" are the old names of these two screens; saved links still work.
+    if (section === 'dashboard' || section === 'mywork') return await dashboardScreen(me, message);
     // Crew open the app to find out where to be, so that is their first screen.
     // Outside collaborators too: they are here for their own jobs.
-    if (!section && ['crew', 'guest'].includes(me.current.role)) return await myWorkScreen(me, message);
-    if (section === 'schedule') return await scheduleScreen(me);
+    if (!section && ['crew', 'guest'].includes(me.current.role)) return await dashboardScreen(me, message);
+    if (section === 'reports' || section === 'schedule') return await reportsScreen(me, section === 'reports' ? id : null);
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
@@ -874,6 +875,8 @@ const ICONS = {
   x: 'M6.5 6.5l11 11M17.5 6.5l-11 11',
   send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
   list: 'M5 7h14M5 12h14M5 17h14',
+  home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z',
+  chart: 'M3 20h18M6 20V11M11 20V5M16 20v-7',
   share: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6',
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
   copy: 'M9 9h10v11H9zM5 15V4h10',
@@ -4386,109 +4389,300 @@ async function signScreen() {
   page(el('section', { class: 'card' }, details), el('section', { class: 'card' }, form));
 }
 
-// --- Schedule (every job) -----------------------------------------------------
+// --- Dashboard and Reports ----------------------------------------------------
+// Dashboard (#/dashboard, everyone's overview; crew and outside collaborators
+// land here) and Reports (#/reports, #/reports/<key>). Both read
+// GET /api/reports/work (jobs and steps) and, only for people with
+// financials.view, GET /api/reports/money (see src/services/reports.js). All
+// adding up and the period filter happen here; nothing is written except a
+// step ticked done on the Dashboard (PATCH /api/tasks/:id). These two screens
+// replaced "My work" and "Schedule"; the old addresses lead here.
 
-/** Every dated step still open, across all jobs, in date order: what is
-    coming this week and what is late. Everyone sees it; crew need it most. */
-async function scheduleScreen(me) {
-  const steps = await api('GET', '/api/schedule');
+const weekday = (d) => new Date(...d.split('-').map((n, i) => (i === 1 ? n - 1 : Number(n)))).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+/** A calendar day moved by whole days, as "2026-12-05". */
+const addDays = (d, n) => { const [y, m, dd] = d.split('-').map(Number); const t = new Date(y, m - 1, dd + n); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+// A status or phase that means the job is over: its old open steps are not "late" work any more.
+const OVER_LABEL = /^(complete|completed|done|closed|cancel+ed|lost)$/i;
+
+// What the Reports screen is filtered to, kept while moving between reports.
+const reportsView = { period: 'month', status: '' };
+const PERIODS = { month: 'This month', lastMonth: 'Last month', quarter: 'This quarter', year: 'This year', lastYear: 'Last year', all: 'All time' };
+
+/** The first and last day of a period, or nulls for "all time". Days are the reader's own calendar days. */
+function periodRange(key) {
+  const now = new Date();
+  const iso = (y, m, d) => { const t = new Date(y, m, d); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  if (key === 'month') return [iso(y, m, 1), iso(y, m + 1, 0)];
+  if (key === 'lastMonth') return [iso(y, m - 1, 1), iso(y, m, 0)];
+  if (key === 'quarter') return [iso(y, m - (m % 3), 1), iso(y, m - (m % 3) + 3, 0)];
+  if (key === 'year') return [iso(y, 0, 1), iso(y, 11, 31)];
+  if (key === 'lastYear') return [iso(y - 1, 0, 1), iso(y - 1, 11, 31)];
+  return [null, null];
+}
+
+/** Loads the rows both screens work from. Money is null for people who may not see it. */
+async function reportData(me) {
+  const seesMoney = me.current.permissions.includes('financials.view');
+  const [work, money, labels] = await Promise.all([
+    api('GET', '/api/reports/work'),
+    seesMoney ? api('GET', '/api/reports/money') : null,
+    api('GET', '/api/settings/statuses'),
+  ]);
+  const jobs = new Map(work.jobs.map((j) => [j.id, j]));
+  const isOver = (j) => j.archived || [j.groupId, j.phaseId].some((id) => { const l = labelById(labels, id); return l && (l.isClosed || OVER_LABEL.test(l.label.trim())); });
+  return { work, money, labels, jobs, isOver };
+}
+
+/** Adds rows up by a key: Map of key -> { total, count, rows }, largest total first. */
+function sumBy(rows, keyOf, amountOf = (r) => r.amountCents) {
+  const out = new Map();
+  for (const r of rows) {
+    const k = keyOf(r) || '';
+    const at = out.get(k) ?? { total: 0, count: 0, rows: [] };
+    at.total += amountOf(r);
+    at.count += 1;
+    at.rows.push(r);
+    out.set(k, at);
+  }
+  return new Map([...out].sort((a, b) => b[1].total - a[1].total));
+}
+
+/**
+ * Every report, built from the loaded rows for the chosen period and status.
+ * Each is { key, group, title, value, rows: [{ label, sub, amount, href }],
+ * csv: [headings, ...lines] }. "Now" reports (waiting, late, contract value)
+ * ignore the period on purpose: they say where things stand today.
+ */
+function buildReports(data, view) {
+  const { work, money, labels, jobs, isOver } = data;
+  const [from, to] = periodRange(view.period);
+  const inPeriod = (d) => (from === null ? true : Boolean(d) && d >= from && d <= to);
+  const jobOk = (id) => { if (!view.status) return true; const j = jobs.get(id); return Boolean(j) && j.groupId === view.status; };
+  const name = (id) => jobs.get(id)?.name ?? 'No job';
+  const href = (id) => (jobs.has(id) ? `#/jobs/${id}` : null);
+  const cash = (cents) => dollars(cents);
+  const month = (d) => (d ? monthName(d.slice(0, 7)) : 'No date');
   const now = today();
-  const late = steps.filter((s) => s.dueDate < now);
-  const days = [...new Set(steps.filter((s) => s.dueDate >= now).map((s) => s.dueDate))];
-  const line = (s) =>
-    el(
-      'li',
-      {},
-      el('a', { class: 'line', href: `#/jobs/${s.projectId}` }, el('div', { class: 'what' }, el('b', {}, s.title), el('span', {}, [s.projectName, s.city].filter(Boolean).join(' · '))), el('span', { class: s.dueDate < now ? 'when flag' : 'when' }, s.dueDate < now ? day(s.dueDate) : s.dueTime ? clock(s.dueTime) : '')),
-    );
-  const block = (title, list, flag) =>
-    list.length > 0 && el('section', { class: 'card', 'aria-label': title }, el('h2', { class: flag ? 'flag' : '' }, title), el('ul', { class: 'lines' }, list.map(line)));
-  const heading = (d) => (d === now ? 'Today' : daysBetween(now, d) === 1 ? 'Tomorrow' : new Date(...d.split('-').map((n, i) => (i === 1 ? n - 1 : Number(n)))).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' }));
-  show(
-    header('Schedule', me),
-    nav('schedule'),
-    el(
-      'main',
-      { class: 'main' },
-      steps.length === 0 && el('p', { class: 'card meta center' }, 'Nothing is scheduled. Put dates on a job’s steps and they show here.'),
-      block('Late', late, true),
-      days.map((d) => block(heading(d), steps.filter((s) => s.dueDate === d))),
-    ),
+  const out = [];
+  const add = (key, group, title, value, rows, heads) => out.push({ key, group, title, value, rows, csv: [heads, ...rows.map((r) => r.cells ?? [r.label, r.sub ?? '', r.amount ?? ''])] });
+  // One line per group of a sumBy result.
+  const lines = (map, labelOf, hrefOf = () => null, subOf = (v) => `${v.count} ${v.count === 1 ? 'entry' : 'entries'}`) => [...map].map(([k, v]) => ({ label: labelOf(k), sub: subOf(v, k), amount: cash(v.total), href: hrefOf(k) }));
+
+  if (money) {
+    const income = money.income.filter((r) => jobOk(r.projectId) && inPeriod(r.date));
+    const costs = money.costs.filter((r) => (r.projectId ? jobOk(r.projectId) : !view.status) && inPeriod(r.date));
+    const revenue = income.reduce((s, r) => s + r.amountCents, 0);
+    const spent = costs.reduce((s, r) => s + r.amountCents, 0);
+    const contractOf = new Map(money.contracts.map((c) => [c.projectId, c.contractCents]));
+    const openLines = money.lines.filter((l) => jobOk(l.projectId) && !jobs.get(l.projectId)?.archived);
+    const waiting = [...openLines.filter((l) => l.billedOn && !l.receivedOn && l.amountCents > l.paidCents).map((l) => ({ ...l, amountCents: l.amountCents - l.paidCents })), ...money.openInvoices.filter((l) => jobOk(l.projectId))];
+    const waitingTotal = waiting.reduce((s, r) => s + r.amountCents, 0);
+    const unbilled = openLines.filter((l) => !l.billedOn && !l.receivedOn);
+    const changes = money.lines.filter((l) => l.isChangeOrder && jobOk(l.projectId) && inPeriod(l.addedOn));
+    const activeContracts = money.contracts.filter((c) => jobOk(c.projectId) && jobs.has(c.projectId) && !isOver(jobs.get(c.projectId)));
+
+    out.highlights = [
+      ['Revenue', cash(revenue), 'revenue-job', 'ok'],
+      ['Costs', cash(spent), 'costs-job', ''],
+      ['Profit', revenue ? `${cash(revenue - spent)} · ${Math.round(((revenue - spent) / revenue) * 100)}%` : cash(revenue - spent), 'profit-month', revenue - spent < 0 ? 'bad' : 'ok'],
+      ['Billed, waiting', cash(waitingTotal), 'waiting', ''],
+      ['Open contracts', cash(activeContracts.reduce((s, c) => s + c.contractCents, 0)), 'contracts', ''],
+      ['Change orders', cash(changes.reduce((s, c) => s + c.amountCents, 0)), 'change-orders', ''],
+    ];
+
+    add('revenue-job', 'Revenue', 'Revenue by job', cash(revenue), lines(sumBy(income, (r) => r.projectId), name, href, (v) => `${v.count} ${v.count === 1 ? 'payment' : 'payments'}`), ['Job', 'Payments', 'Received']);
+    add('revenue-month', 'Revenue', 'Revenue by month', cash(revenue), lines(new Map([...sumBy(income, (r) => (r.date ?? '').slice(0, 7))].sort((a, b) => b[0].localeCompare(a[0]))), (k) => (k ? monthName(k) : 'No date')), ['Month', 'Payments', 'Received']);
+    add('revenue-client', 'Revenue', 'Revenue by client', cash(revenue), lines(sumBy(income, (r) => jobs.get(r.projectId)?.clientName || 'No client'), (k) => k), ['Client', 'Payments', 'Received']);
+    add('revenue-method', 'Revenue', 'Revenue by how it was paid', cash(revenue), lines(sumBy(income, (r) => r.method), (k) => (k === 'books' ? 'QuickBooks invoices' : PAID_BY[k] ?? 'Other')), ['Paid by', 'Payments', 'Received']);
+    add('revenue-list', 'Revenue', 'Every payment received', String(income.length), [...income].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '')).map((r) => ({ label: name(r.projectId), sub: [r.title, r.date && day(r.date)].filter(Boolean).join(' · '), amount: cash(r.amountCents), href: href(r.projectId) })), ['Job', 'Payment', 'Amount']);
+
+    add('costs-job', 'Costs', 'Costs by job', cash(spent), lines(sumBy(costs, (r) => r.projectId), (k) => (k ? name(k) : 'No job (overhead)'), href), ['Job', 'Entries', 'Cost']);
+    add('costs-month', 'Costs', 'Costs by month', cash(spent), lines(new Map([...sumBy(costs, (r) => (r.date ?? '').slice(0, 7))].sort((a, b) => b[0].localeCompare(a[0]))), (k) => (k ? monthName(k) : 'No date')), ['Month', 'Entries', 'Cost']);
+    add('costs-paidby', 'Costs', 'Costs by who paid', cash(spent), lines(sumBy(costs, (r) => r.paidBy || 'Not said'), (k) => k), ['Paid by', 'Entries', 'Cost']);
+    add('costs-category', 'Costs', 'Costs by category', cash(spent), lines(sumBy(costs, (r) => r.category || (r.source === 'cost' ? 'Job costs' : 'No category')), (k) => k), ['Category', 'Entries', 'Cost']);
+    add('costs-payee', 'Costs', 'Costs by payee or item', cash(spent), lines(sumBy(costs, (r) => r.title), (k) => k), ['Payee or item', 'Entries', 'Cost']);
+    add('costs-source', 'Costs', 'Costs by where they were entered', cash(spent), lines(sumBy(costs, (r) => r.source), (k) => ({ cost: 'Typed on the job', check: 'Check register', books: 'QuickBooks' })[k]), ['Source', 'Entries', 'Cost']);
+    add('costs-top', 'Costs', 'Largest costs', cash(spent), [...costs].sort((a, b) => b.amountCents - a.amountCents).slice(0, 50).map((r) => ({ label: r.title, sub: [r.projectId ? name(r.projectId) : 'No job', r.date && day(r.date), r.paidBy].filter(Boolean).join(' · '), amount: cash(r.amountCents), href: href(r.projectId) })), ['Cost', 'Job', 'Amount']);
+    const overhead = costs.filter((r) => !r.projectId);
+    add('overhead', 'Costs', 'Overhead (costs with no job)', cash(overhead.reduce((s, r) => s + r.amountCents, 0)), overhead.map((r) => ({ label: r.title, sub: [r.category, r.date && day(r.date)].filter(Boolean).join(' · '), amount: cash(r.amountCents) })), ['Cost', 'Detail', 'Amount']);
+
+    // Profit per job counts everything to date (a job's profit is not a monthly figure); the month view is cash in less cash out.
+    const allCosts = sumBy(money.costs.filter((r) => r.projectId && jobOk(r.projectId)), (r) => r.projectId);
+    const jobProfit = money.contracts.filter((c) => jobOk(c.projectId) && jobs.has(c.projectId)).map((c) => ({ id: c.projectId, contract: c.contractCents, cost: allCosts.get(c.projectId)?.total ?? 0 })).sort((a, b) => (b.contract - b.cost) - (a.contract - a.cost));
+    add('profit-job', 'Profit', 'Profit by job (to date)', cash(jobProfit.reduce((s, j) => s + j.contract - j.cost, 0)), jobProfit.map((j) => ({ label: name(j.id), sub: `${cash(j.contract)} contract · ${cash(j.cost)} costs${j.contract ? ` · ${Math.round(((j.contract - j.cost) / j.contract) * 100)}%` : ''}`, amount: cash(j.contract - j.cost), href: href(j.id), cells: [name(j.id), cash(j.contract), cash(j.cost), cash(j.contract - j.cost)] })), ['Job', 'Contract', 'Costs', 'Left']);
+    const months = [...new Set([...income, ...costs].map((r) => (r.date ?? '').slice(0, 7)))].sort().reverse();
+    const inMonth = (rows, k) => rows.filter((r) => (r.date ?? '').slice(0, 7) === k).reduce((s, r) => s + r.amountCents, 0);
+    add('profit-month', 'Profit', 'Profit by month (received less costs)', cash(revenue - spent), months.map((k) => ({ label: k ? monthName(k) : 'No date', sub: `${cash(inMonth(income, k))} in · ${cash(inMonth(costs, k))} out`, amount: cash(inMonth(income, k) - inMonth(costs, k)), cells: [k || 'No date', cash(inMonth(income, k)), cash(inMonth(costs, k)), cash(inMonth(income, k) - inMonth(costs, k))] })), ['Month', 'Received', 'Costs', 'Profit']);
+    const cashByJob = [...new Set([...income, ...costs.filter((r) => r.projectId)].map((r) => r.projectId))].map((id) => ({ id, inn: income.filter((r) => r.projectId === id).reduce((s, r) => s + r.amountCents, 0), outt: costs.filter((r) => r.projectId === id).reduce((s, r) => s + r.amountCents, 0) })).sort((a, b) => (b.inn - b.outt) - (a.inn - a.outt));
+    add('cash-job', 'Profit', 'Cash in and out by job', cash(revenue - overhead.reduce((s, r) => s + r.amountCents, 0) - cashByJob.reduce((s, j) => s + j.outt, 0)), cashByJob.map((j) => ({ label: name(j.id), sub: `${cash(j.inn)} in · ${cash(j.outt)} out`, amount: cash(j.inn - j.outt), href: href(j.id), cells: [name(j.id), cash(j.inn), cash(j.outt), cash(j.inn - j.outt)] })), ['Job', 'Received', 'Costs', 'Net']);
+
+    add('waiting', 'Billing', 'Waiting on payment (now)', cash(waitingTotal), [...waiting].sort((a, b) => (a.billedOn ?? '').localeCompare(b.billedOn ?? '')).map((l) => ({ label: name(l.projectId), sub: [l.title, l.billedOn && `billed ${day(l.billedOn)}`, l.billedOn && `${daysBetween(l.billedOn, now)} days`].filter(Boolean).join(' · '), amount: cash(l.amountCents), href: href(l.projectId), cells: [name(l.projectId), l.title, l.billedOn ?? '', cash(l.amountCents)] })), ['Job', 'Line', 'Billed', 'Owed']);
+    const ages = [['0 to 30 days', 0, 30], ['31 to 60 days', 31, 60], ['61 to 90 days', 61, 90], ['Over 90 days', 91, Infinity]];
+    add('aging', 'Billing', 'Waiting on payment by age', cash(waitingTotal), ages.map(([label, lo, hi]) => { const inAge = waiting.filter((l) => { const d = l.billedOn ? daysBetween(l.billedOn, now) : 0; return d >= lo && d <= hi; }); return { label, sub: `${inAge.length} ${inAge.length === 1 ? 'line' : 'lines'}`, amount: cash(inAge.reduce((s, r) => s + r.amountCents, 0)) }; }), ['Age', 'Lines', 'Owed']);
+    add('unbilled', 'Billing', 'Not billed yet (now)', cash(unbilled.reduce((s, r) => s + r.amountCents, 0)), unbilled.map((l) => ({ label: name(l.projectId), sub: l.isChangeOrder ? `${l.title} · Change order` : l.title, amount: cash(l.amountCents), href: href(l.projectId) })), ['Job', 'Line', 'Amount']);
+    add('change-orders', 'Billing', 'Change orders', cash(changes.reduce((s, c) => s + c.amountCents, 0)), changes.map((l) => ({ label: name(l.projectId), sub: [l.title, l.receivedOn ? 'Received' : l.billedOn ? 'Billed' : 'Not billed'].join(' · '), amount: cash(l.amountCents), href: href(l.projectId) })), ['Job', 'Change order', 'Amount']);
+    const paidOf = sumBy(money.income.filter((r) => jobOk(r.projectId)), (r) => r.projectId);
+    const contractRows = money.contracts.filter((c) => jobOk(c.projectId) && jobs.has(c.projectId)).sort((a, b) => b.contractCents - a.contractCents);
+    add('contracts', 'Billing', 'Contract value and what is left to collect', cash(contractRows.reduce((s, c) => s + c.contractCents, 0)), contractRows.map((c) => { const got = paidOf.get(c.projectId)?.total ?? 0; return { label: name(c.projectId), sub: `${cash(got)} received · ${cash(Math.max(c.contractCents - got, 0))} to collect`, amount: cash(c.contractCents), href: href(c.projectId), cells: [name(c.projectId), cash(c.contractCents), cash(got), cash(Math.max(c.contractCents - got, 0))] }; }), ['Job', 'Contract', 'Received', 'To collect']);
+    const bids = money.estimates.filter((e) => jobOk(e.projectId) && jobs.has(e.projectId)).sort((a, b) => b.totalCents - a.totalCents);
+    add('estimates', 'Billing', 'Estimates and bids', cash(bids.reduce((s, e) => s + e.totalCents, 0)), bids.map((e) => ({ label: name(e.projectId), sub: [e.kind === 'firm' ? 'Firm' : 'Budget', e.sizeSf && `${e.sizeSf} SF`, e.sizeSf && `${cash(Math.round(e.totalCents / e.sizeSf))} per SF`, e.dueDate && `due ${day(e.dueDate)}`, contractOf.has(e.projectId) ? 'Has a contract' : 'No contract yet'].filter(Boolean).join(' · '), amount: cash(e.totalCents), href: href(e.projectId) })), ['Job', 'Detail', 'Bid']);
+  }
+
+  // Work: where jobs and their steps stand. Archived jobs are left out.
+  const live = work.jobs.filter((j) => !j.archived && (!view.status || j.groupId === view.status));
+  const liveIds = new Set(live.map((j) => j.id));
+  const steps = work.tasks.filter((t) => liveIds.has(t.projectId));
+  const open = steps.filter((t) => !t.isDone);
+  const late = open.filter((t) => t.dueDate && t.dueDate < now);
+  const lateBy = sumBy(late, (t) => t.projectId, () => 1);
+  add('late', 'Work', 'Late steps by job (now)', String(late.length), [...lateBy].map(([id, v]) => ({ label: name(id), sub: `${v.rows.slice(0, 3).map((t) => t.title).join(', ')}${v.count > 3 ? ` +${v.count - 3}` : ''} · oldest ${day(v.rows[0].dueDate)}`, amount: String(v.count), href: href(id) })), ['Job', 'Steps', 'Late']);
+  add('late-list', 'Work', 'Every late step (now)', String(late.length), late.map((t) => ({ label: t.title, sub: `${name(t.projectId)} · ${daysBetween(t.dueDate, now)} days late`, amount: day(t.dueDate), href: href(t.projectId) })), ['Step', 'Job', 'Due']);
+  const soon = open.filter((t) => t.dueDate && t.dueDate >= now && t.dueDate <= addDays(now, 30));
+  add('coming', 'Work', 'Coming up in 30 days', String(soon.length), soon.map((t) => ({ label: t.title, sub: name(t.projectId), amount: weekday(t.dueDate), href: href(t.projectId) })), ['Step', 'Job', 'Due']);
+  const undated = open.filter((t) => !t.dueDate);
+  add('undated', 'Work', 'Open steps with no date', String(undated.length), [...sumBy(undated, (t) => t.projectId, () => 1)].map(([id, v]) => ({ label: name(id), sub: v.rows.slice(0, 3).map((t) => t.title).join(', '), amount: String(v.count), href: href(id) })), ['Job', 'Steps', 'Count']);
+  add('progress', 'Work', 'Steps done by job', `${steps.filter((t) => t.isDone).length} of ${steps.length}`, live.map((j) => { const mine = steps.filter((t) => t.projectId === j.id); const done = mine.filter((t) => t.isDone).length; return { label: j.name, sub: mine.length ? `${Math.round((done / mine.length) * 100)}% done` : 'No steps', amount: `${done} of ${mine.length}`, href: href(j.id) }; }), ['Job', 'Progress', 'Done']);
+  const count = (keyOf, title, key, labelOf) => add(key, 'Jobs', title, String(live.length), [...sumBy(live, keyOf, () => 1)].map(([k, v]) => ({ label: labelOf(k), sub: v.rows.slice(0, 3).map((j) => j.name).join(', ') + (v.count > 3 ? ` +${v.count - 3}` : ''), amount: String(v.count) })), ['Group', 'Jobs', 'Count']);
+  count((j) => j.groupId, 'Jobs by status', 'jobs-status', (k) => labelById(labels, k)?.label ?? 'No status');
+  count((j) => j.phaseId, 'Jobs by phase', 'jobs-phase', (k) => labelById(labels, k)?.label ?? 'No phase');
+  count((j) => j.clientName, 'Jobs by client', 'jobs-client', (k) => k || 'No client');
+  count((j) => [j.city, j.state].filter(Boolean).join(', '), 'Jobs by city', 'jobs-city', (k) => k || 'No city');
+  const starting = live.filter((j) => inPeriod(j.startDate)).sort((a, b) => (a.startDate ?? '').localeCompare(b.startDate ?? ''));
+  add('jobs-starting', 'Jobs', 'Jobs starting in the period', String(starting.length), starting.map((j) => ({ label: j.name, sub: [j.clientName, j.city].filter(Boolean).join(' · '), amount: j.startDate ? day(j.startDate) : '', href: href(j.id) })), ['Job', 'Detail', 'Starts']);
+  const gaps = live.map((j) => ({ j, missing: [!j.startDate && 'no construction date', !steps.some((t) => t.projectId === j.id) && 'no steps', !j.address && 'no address', !j.clientName && 'no client', money && !money.contracts.some((c) => c.projectId === j.id) && 'no contract amount'].filter(Boolean) })).filter((x) => x.missing.length > 0 && !isOver(x.j));
+  add('gaps', 'Jobs', 'Jobs missing something', String(gaps.length), gaps.map((x) => ({ label: x.j.name, sub: x.missing.join(', '), amount: String(x.missing.length), href: href(x.j.id) })), ['Job', 'Missing', 'Count']);
+  return out;
+}
+
+/** The period and status pickers, shared by the list of reports and an opened report. */
+function reportFilters(labels, redraw) {
+  const pick = (label, value, options, onPick) => {
+    const select = el('select', { 'aria-label': label, onchange: () => { onPick(select.value); redraw(); } }, options.map(([v, words]) => el('option', { value: v, selected: v === value }, words)));
+    return el('span', { class: 'pill pick-over' }, el('span', {}, options.find(([v]) => v === value)?.[1] ?? label), select);
+  };
+  return el(
+    'div',
+    { class: 'rp-filters' },
+    pick('Period', reportsView.period, Object.entries(PERIODS), (v) => { reportsView.period = v; }),
+    pick('Status', reportsView.status, [['', 'All statuses'], ...byLabel(ofKind(labels, 'group')).map((g) => [g.id, g.label])], (v) => { reportsView.status = v; }),
   );
 }
 
-// --- My work ------------------------------------------------------------------
-// The crew's first screen: today's job, then what is next. One card per job
-// with the step and its time, the address (opens Maps) and the site contact
-// (dials). Reads the same /api/schedule as the Schedule tab, which the
-// database already limits to the jobs this person may see. No money here.
+/** Saves a report as a .csv file, which Excel and Google Sheets open. Made in the browser; nothing is stored. */
+function downloadCsv(title, lines) {
+  const cell = (v) => `"${String(v ?? '').replaceAll('"', '""')}"`;
+  const blob = new Blob([`﻿${lines.map((l) => l.map(cell).join(',')).join('\r\n')}`], { type: 'text/csv' });
+  const link = el('a', { href: URL.createObjectURL(blob), download: `${title}.csv` });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
 
-const weekday = (d) => new Date(...d.split('-').map((n, i) => (i === 1 ? n - 1 : Number(n)))).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-
-async function myWorkScreen(me, message) {
-  const [all, labels] = await Promise.all([api('GET', '/api/schedule'), api('GET', '/api/settings/statuses')]);
-  // Jobs this person is put on come first. Someone on no job at all who may
-  // see every job (owner, office, crew set to "all jobs") gets everything.
-  const mine = all.filter((s) => s.mine);
-  const steps = mine.length > 0 || me.current.jobScope === 'assigned' ? mine : all;
-  const now = today();
-
-  // One card per job: every step due today or overdue, or else its next step.
-  const byJob = new Map();
-  for (const s of steps) byJob.set(s.projectId, [...(byJob.get(s.projectId) ?? []), s]);
-  const todayCards = [];
-  const nextCards = [];
-  for (const list of byJob.values()) {
-    const due = list.filter((s) => s.dueDate <= now);
-    if (due.length > 0) todayCards.push(due);
-    else nextCards.push([list[0]]);
-  }
-
-  const banner = (s) => {
-    const time = s.dueTime ? ` · ${clock(s.dueTime)}` : '';
-    if (s.dueDate < now) return el('p', { class: 'banner late' }, `Late: ${s.title} · was ${day(s.dueDate)}`);
-    if (s.dueDate === now) return el('p', { class: 'banner ok' }, `Today: ${s.title}${time}`);
-    return el('p', { class: 'banner' }, `${weekday(s.dueDate)} · ${s.title}${time}`);
-  };
-  const card = (list) => {
-    const job = list[0];
-    const place = [job.address, job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
-    return el(
-      'section',
-      { class: 'card', 'aria-label': job.projectName },
-      el('div', { class: 'row' }, el('h2', {}, el('a', { href: `#/jobs/${job.projectId}` }, job.projectName)), tintChip(labelById(labels, job.phaseId))),
-      list.map(banner),
-      place &&
+async function reportsScreen(me, key) {
+  const data = await reportData(me);
+  const draw = () => {
+    const all = buildReports(data, reportsView);
+    const one = key && all.find((r) => r.key === key);
+    const row = (r) => {
+      const inside = [el('span', { class: 'js-words' }, r.label, r.sub && el('small', {}, r.sub)), r.amount && el('b', { class: 'rp-amt' }, r.amount)];
+      return r.href ? el('a', { class: 'js-row rp-row', href: r.href }, inside, icon('chevDown')) : el('div', { class: 'js-row rp-row' }, inside);
+    };
+    if (one) {
+      return show(
+        header(one.title, me, { href: '#/reports', label: 'All reports' }),
+        nav('reports'),
         el(
-          'a',
-          { class: 'place', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener', 'aria-label': `Open ${place} in Maps` },
-          icon('pin'),
-          el('span', {}, place),
-          icon('external'),
+          'main',
+          { class: 'main' },
+          el('div', { class: 'rp-top' }, reportFilters(data.labels, draw), iconButton('down', `Download ${one.title}`, { onclick: () => downloadCsv(one.title, one.csv) })),
+          el('section', { class: 'card job-sum', 'aria-label': one.title }, el('div', { class: 'js-row rp-total' }, el('small', { class: 'jc-lab' }, 'Total'), el('b', { class: 'rp-amt' }, one.value)), one.rows.length === 0 ? el('p', { class: 'meta' }, 'Nothing for this period.') : one.rows.map(row)),
         ),
-      job.clientPm &&
-        el(
-          'div',
-          { class: 'contact' },
-          el('span', { class: 'meta' }, `Site contact: ${job.clientPm}`),
-          job.clientPmPhone && iconButton('phone', `Call ${job.clientPm}`, { href: telHref(job.clientPmPhone) }),
-        ),
+      );
+    }
+    const groups = [...new Set(all.map((r) => r.group))];
+    show(
+      header('Reports', me),
+      nav('reports'),
+      el(
+        'main',
+        { class: 'main' },
+        reportFilters(data.labels, draw),
+        all.highlights && el('div', { class: 'db-tiles', 'aria-label': 'Highlights' }, all.highlights.map(([label, value, to, tone]) => el('a', { class: `db-tile ${tone}`.trim(), href: `#/reports/${to}` }, el('b', {}, value), el('small', {}, label)))),
+        groups.flatMap((g) => [
+          el('h2', { class: 'jc-sec' }, el('span', {}, g), el('span', {}, String(all.filter((r) => r.group === g).length))),
+          el('section', { class: 'card job-sum', 'aria-label': g }, all.filter((r) => r.group === g).map((r) => el('a', { class: 'js-row rp-row', href: `#/reports/${r.key}` }, el('span', { class: 'js-words' }, r.title), el('b', { class: 'rp-amt' }, r.value), icon('chevDown')))),
+        ]),
+      ),
     );
   };
-  const heading = (text) => el('h2', { class: 'over' }, text);
+  draw();
+}
 
+/**
+ * The first screen for crew and outside collaborators, and everyone's
+ * overview: what is due today, what is late (one line per job) and the week
+ * ahead. People limited to their assigned jobs see only those; the database
+ * decides. Jobs that are over (archived, or a closed/completed status or
+ * phase) are left out of Late, so finished jobs' old steps do not bury live work.
+ */
+async function dashboardScreen(me, message) {
+  const data = await reportData(me);
+  const { work, money, jobs, isOver } = data;
+  const canTick = me.current.permissions.includes('projects.edit');
+  const now = today();
+  // Someone put on particular jobs sees those first; with none, everything they may see.
+  const mineOnly = work.jobs.some((j) => j.mine) || me.current.jobScope === 'assigned';
+  const live = work.jobs.filter((j) => !j.archived && (!mineOnly || j.mine));
+  const liveIds = new Set(live.map((j) => j.id));
+  const open = work.tasks.filter((t) => !t.isDone && t.dueDate && liveIds.has(t.projectId));
+  const dueToday = open.filter((t) => t.dueDate === now);
+  const late = open.filter((t) => t.dueDate < now && !isOver(jobs.get(t.projectId)));
+  const week = open.filter((t) => t.dueDate > now && t.dueDate <= addDays(now, 7));
+  const place = (j) => [j.city, j.state].filter(Boolean).join(', ');
+
+  const step = (t, when) => {
+    const j = jobs.get(t.projectId);
+    return el(
+      'div',
+      { class: 'js-row' },
+      canTick
+        ? el('button', { type: 'button', class: 'jc-tick', 'aria-label': `Mark ${t.title} done`, title: 'Mark done', onclick: async () => { try { await api('PATCH', `/api/tasks/${t.id}`, { isDone: true }); toast(`Done: ${t.title}`); } catch (err) { toast(err.message); } dashboardScreen(me); } })
+        : el('span', { class: 'jc-tick' }),
+      el('a', { class: 'js-words', href: `#/jobs/${t.projectId}` }, t.title, el('small', {}, [j.name, when ?? (t.dueTime ? clock(t.dueTime) : place(j))].filter(Boolean).join(' · '))),
+    );
+  };
+  const section = (title, count, body) => count > 0 && [el('h2', { class: 'jc-sec' }, el('span', {}, title), el('span', {}, String(count))), el('section', { class: 'card job-sum', 'aria-label': title }, body)];
+  const tile = (value, label, to, tone = '') => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('b', {}, value), el('small', {}, label));
+  const lateBy = sumBy(late, (t) => t.projectId, () => 1);
+  let waiting = 0;
+  let received = 0;
+  if (money) {
+    const [from, to] = periodRange('month');
+    waiting = money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0);
+    received = money.income.filter((r) => r.date && r.date >= from && r.date <= to).reduce((s, r) => s + r.amountCents, 0);
+  }
   show(
-    header('My work', me),
-    nav('mywork'),
+    header('Dashboard', me),
+    nav('dashboard'),
     el(
       'main',
       { class: 'main' },
       message,
-      heading(`Today · ${weekday(now)}`),
-      todayCards.length === 0 && el('p', { class: 'card meta center' }, 'Nothing is scheduled for you today.'),
-      todayCards.map(card),
-      nextCards.length > 0 && heading('Next up'),
-      nextCards.map(card),
+      el(
+        'div',
+        { class: 'db-tiles' },
+        tile(String(live.filter((j) => !isOver(j)).length), 'Active jobs', '#/jobs'),
+        tile(String(late.length), `Late steps · ${lateBy.size} ${lateBy.size === 1 ? 'job' : 'jobs'}`, '#/reports/late', late.length > 0 ? 'bad' : ''),
+        money && tile(dollars(waiting), 'Billed, waiting', '#/reports/waiting'),
+        money && tile(dollars(received), `Received in ${new Date().toLocaleDateString(undefined, { month: 'short' })}`, '#/reports/revenue-job', 'ok'),
+      ),
+      [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${weekday(now)}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t)))],
+      section('Late', late.length, [...lateBy].map(([id, v]) => {
+        const j = jobs.get(id);
+        return el('a', { class: 'js-row rp-row', href: `#/jobs/${id}` }, el('span', { class: 'js-words' }, j.name, el('small', {}, [place(j), `${v.rows.slice(0, 2).map((t) => t.title).join(', ')}${v.count > 2 ? ` +${v.count - 2}` : ''}`].filter(Boolean).join(' · '))), el('b', { class: 'rp-amt bad' }, `${v.count} · ${day(v.rows[0].dueDate)}`), icon('chevDown'));
+      })),
+      section('This week', week.length, week.map((t) => step(t, weekday(t.dueDate)))),
     ),
   );
 }
@@ -6193,7 +6387,7 @@ function inviteSection(reload, invitations, created, jobs) {
 
 async function teamScreen(me, message, created) {
   // Outside collaborators do not get the team list.
-  if (!me.current.permissions.includes('members.view')) return go('#/mywork');
+  if (!me.current.permissions.includes('members.view')) return go('#/dashboard');
   const canManage = me.current.permissions.includes('members.manage');
   const [members, invitations, jobs] = await Promise.all([
     api('GET', '/api/members'),

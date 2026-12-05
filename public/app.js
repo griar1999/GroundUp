@@ -1124,6 +1124,15 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   return node;
 }
 
+/** After a step is added or deleted on the board, the job's own counts and "next" line follow without asking the server again. */
+function recountSteps(job, tasks) {
+  job.taskCount = tasks.length;
+  job.doneCount = tasks.filter((t) => t.isDone).length;
+  const next = tasks.filter((t) => !t.isDone && t.dueDate).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1))[0];
+  job.nextDue = next?.dueDate ?? null;
+  job.nextTitle = next?.title ?? null;
+}
+
 /**
  * Wraps a row so that sliding it to the right (finger, or mouse held down)
  * uncovers a red delete button on its left; sliding back, or touching
@@ -1440,14 +1449,7 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     ].filter(Boolean));
   }
 
-  // After a step is added or deleted, the card's own counts and "next" line follow without asking the server again.
-  const recount = () => {
-    job.taskCount = held.tasks.length;
-    job.doneCount = held.tasks.filter((t) => t.isDone).length;
-    const next = held.tasks.filter((t) => !t.isDone && t.dueDate).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1))[0];
-    job.nextDue = next?.dueDate ?? null;
-    job.nextTitle = next?.title ?? null;
-  };
+  const recount = () => recountSteps(job, held.tasks);
   const stepRow = (t) => {
     const row = el(
       'div',
@@ -1673,8 +1675,46 @@ function jobGrid(job, money, may, redraw, estimate) {
     el('td', {}),
     el('td', {}),
     el('td', {}, clips(count('taskId', t.id))),
-    el('td', { class: 'acts' }, t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) })),
+    el('td', { class: 'acts' }, el(
+      'span',
+      {},
+      t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
+      // A mouse has no swipe, so the grid shows the delete icon outright (the phone card uncovers it with a swipe).
+      may.edit && iconButton('trash', `Delete ${t.title}`, { class: 'del', onclick: async () => {
+        try {
+          await api('DELETE', `/api/tasks/${t.id}`);
+          held.tasks.splice(held.tasks.indexOf(t), 1);
+          recountSteps(job, held.tasks);
+          toast(`Deleted ${t.title}`);
+        } catch (err) {
+          toast(err.message);
+        }
+        redraw();
+      } }),
+    )),
   )));
+  if (may.edit) {
+    // The last row is a box for a new step: Enter or the plus adds it (POST /api/projects/:id/tasks).
+    const input = el('input', { 'aria-label': `New step for ${job.name}`, placeholder: 'Add a step', maxlength: '200' });
+    const add = async () => {
+      const title = input.value.trim();
+      if (!title) return input.focus();
+      try {
+        held.tasks.push(await api('POST', `/api/projects/${job.id}/tasks`, { title }));
+        recountSteps(job, held.tasks);
+        jobsView.typing = job.id;
+      } catch (err) {
+        toast(err.message);
+      }
+      redraw();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    rows.push(el('tr', { class: 'add' }, el('td', {}), el('td', { colspan: '5' }, input), el('td', { class: 'acts' }, el('span', {}, iconButton('plus', `Add step to ${job.name}`, { onclick: add })))));
+    if (jobsView.typing === job.id) {
+      jobsView.typing = null;
+      setTimeout(() => input.focus(), 0);
+    }
+  }
   box.append(el('table', { class: 'jb' }, el('thead', {}, el('tr', {}, el('th', {}), el('th', { class: 'left' }, 'Step'), el('th', { class: 'left' }, 'Date'), el('th', { class: 'left' }, may.money ? 'Payment' : ''), el('th', { class: 'right' }, may.money ? 'Amount' : ''), el('th', { class: 'left' }, 'Files'), el('th', {}))), el('tbody', {}, rows)));
   return box;
 }

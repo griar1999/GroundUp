@@ -782,7 +782,7 @@ table.jb { width: 100%; border-collapse: collapse; }
 .jb-panel > .jb > tbody > tr > td.next, .jb-panel > .jb > tbody > tr > td.wrap { white-space: normal; }
 .jb-panel > .jb > tbody > tr > td.next { min-width: 120px; }
 .jb .job-cell .name { white-space: normal; }
-.jb-inner th:nth-child(3), .jb-inner th:nth-child(4) { width: 180px; } .jb-inner th:nth-child(5) { width: 150px; } .jb-inner th:nth-child(6) { width: 90px; } .jb-inner th:last-child { width: 60px; }
+.jb-inner th:nth-child(3), .jb-inner th:nth-child(4) { width: 180px; } .jb-inner th:nth-child(5) { width: 150px; } .jb-inner th:nth-child(6) { width: 90px; } .jb-inner th:last-child { width: 1%; }
 .jb td.fill.pick-over:focus-within { outline-offset: -3px; }
 .jb .pay-cell { min-width: 150px; }
 .jb .pay-cell .jc-track { margin: 0 0 4px; }
@@ -819,3 +819,10 @@ table.jb { width: 100%; border-collapse: collapse; }
 .card.job.jc.drop-after { box-shadow: 0 4px 0 -1px var(--action); }
 body.card-moving { user-select: none; -webkit-user-select: none; cursor: grabbing; }
 @media (hover: hover) and (pointer: fine) { .card.job.jc { cursor: grab; } }
+
+/* Steps in the desktop grid: the delete icon is quiet until pointed at, and the last row is the box for a new step. */
+.jb .acts > span { align-items: center; gap: 2px; }
+.jb .acts .icon-btn.del { color: var(--muted); border-color: transparent; background: transparent; }
+.jb .acts .icon-btn.del:hover, .jb .acts .icon-btn.del:focus-visible { color: var(--danger); }
+.jb-inner tr.add td { padding-top: 6px; padding-bottom: 6px; }
+.jb-inner tr.add input { max-width: 420px; }

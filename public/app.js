@@ -4627,6 +4627,17 @@ async function reportsScreen(me, key) {
  * decides. Jobs that are over (archived, or a closed/completed status or
  * phase) are left out of Late, so finished jobs' old steps do not bury live work.
  */
+// Bookkeeping category names are long ("Supplies & Materials", "Payroll Expense"); the Dashboard
+// card is narrow, so each is shown as one word. Names that mean the same thing share a word and
+// are added together there. The Reports screen keeps the full names.
+const CATEGORY_WORDS = [[/labou?r/i, 'Labor'], [/payroll|wages|salar/i, 'Payroll'], [/material|suppl/i, 'Material'], [/equip|tool/i, 'Equipment'], [/sub.?contract/i, 'Subs'], [/travel|airfare|hotel|lodging/i, 'Travel'], [/meal|food/i, 'Meals'], [/permit|licen/i, 'Permits'], [/insur/i, 'Insurance'], [/fuel|gas|vehicle|auto|truck/i, 'Vehicle'], [/rent|lease/i, 'Rent'], [/tax/i, 'Taxes']];
+function oneWord(category) {
+  const hit = CATEGORY_WORDS.find(([test]) => test.test(category));
+  if (hit) return hit[1];
+  // Otherwise the first word of the last part ("Office:Phone Expense" -> "Phone").
+  return category.split(':').pop().trim().split(/[\s&/,-]+/)[0] || 'Other';
+}
+
 // The Dashboard's money period: one month ('2026-12'), the year so far or last year.
 // Kept while the app is open so coming back to the Dashboard shows the same period.
 const dashView = { mode: 'month', month: null };
@@ -4677,14 +4688,14 @@ async function dashboardScreen(me, message, loaded) {
   let billed = 0;
   let owed = 0;
   let topCats = [];
-  // " · 60%", or nothing when there is nothing to take a share of. Billed is a share of Revenue, Cost of Received.
+  // " · 60%", or nothing when there is nothing to take a share of. Billed and Received are shares of Revenue, Cost of Received.
   const share = (part, whole) => (whole > 0 ? ` · ${Math.round((part / whole) * 100)}%` : '');
   if (money) {
     // Every cost dated in the period, overhead (no job) included. Costs typed on a job carry
-    // no category yet, so they show as one "Job costs" line beside check and QuickBooks categories.
+    // no category yet, so they show as one "Job" line beside check and QuickBooks categories.
     const costs = money.costs.filter((r) => inPeriod(r.date));
     spent = costs.reduce((s, r) => s + r.amountCents, 0);
-    topCats = [...sumBy(costs, (r) => r.category || (r.source === 'cost' ? 'Job costs' : 'No category'))].slice(0, 4);
+    topCats = [...sumBy(costs, (r) => oneWord(r.category || (r.source === 'cost' ? 'Job' : 'Other')))].slice(0, 4);
     // Outstanding = everything billed and still unpaid today, whatever the period: it is what is owed now.
     owed = money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0);
     // Revenue = contract value (change orders are already inside the contract amount) of the jobs
@@ -4721,8 +4732,8 @@ async function dashboardScreen(me, message, loaded) {
       el(
         'div',
         { class: 'db-tiles' },
-        money && tile(dollars(revenue), 'Revenue', '#/reports/contracts', '', [sub(`Billed${share(billed, revenue)}`, dollars(billed))]),
-        money && tile(dollars(received), 'Received', '#/reports/revenue-list', 'ok', [sub('Outstanding', dollars(owed))]),
+        money && tile(dollars(revenue), `Revenue${share(billed, revenue)}${revenue > 0 ? ' billed' : ''}`, '#/reports/contracts', '', [sub('Billed', dollars(billed))]),
+        money && tile(dollars(received), `Received${share(received, revenue)}`, '#/reports/revenue-list', 'ok', [sub('Outstanding', dollars(owed))]),
         money && tile(dollars(spent), `Total cost${share(spent, received)}`, '#/reports/costs-job'),
         money && el('a', { class: 'db-tile', href: '#/reports/costs-category', 'aria-label': 'Top cost categories' }, topCats.length === 0 ? el('small', {}, 'Categories') : topCats.map(([k, v]) => sub(k, whole(v.total)))),
       ),

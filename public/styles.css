@@ -972,3 +972,10 @@ tr.swipe-row.sliding button.row-del, button.row-del:focus-visible { opacity: 1; 
 .jc-swipe > .face.stack { display: grid; }
 .jc-swipe > .line.face, .jc-swipe > .est-line.face, .jc-swipe > .phase.face { display: flex; }
 .jc-swipe > .est-line.face { display: grid; }
+
+/* A payment line on the job card, opened as boxes: name, amount, tick. */
+.jc-edit.pay .when input:first-child { flex: 2 1 0; }
+.jc-edit.pay .when input.jc-amt-in { flex: 0 0 96px; width: 96px; text-align: right; }
+.jc-nextpay .jc-swipe > .jc-step { background: var(--surface); }
+.jc-nextpay > .jc-swipe:first-child { border-radius: 10px 10px 0 0; }
+.jc-swipe > div.jc-step, .line.face { cursor: pointer; }

@@ -1109,13 +1109,14 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
         { class: 'jc-info' },
         moneyLine,
         bidLine,
-        (job.taskCount > 0 || job.nextDue) && el(
+        // Steps done out of all; the next step is only named when it is late.
+        (job.taskCount > 0 || late) && el(
           'span',
           { class: late ? 'jc-next late' : 'jc-next' },
           job.taskCount > 0 && `${job.doneCount} of ${job.taskCount}`,
-          job.nextDue && job.taskCount > 0 && ' · ',
-          job.nextDue && (late ? 'Late ' : 'Next '),
-          job.nextDue && el('b', {}, job.nextTitle),
+          late && job.taskCount > 0 && ' · ',
+          late && 'Late ',
+          late && el('b', {}, job.nextTitle),
         ),
       ),
       iconButton('mail', `E-mail about ${job.name}`, { href: mailAbout(job) }),
@@ -1147,8 +1148,8 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
  */
 function bidEdit(job, money, shown, mayEdit) {
   if (!mayEdit) return el('b', {}, shown === null ? '' : dollars(shown));
-  const face = el('button', { type: 'button', class: shown === null ? 'jc-amount none' : 'jc-amount', 'aria-label': `Bid amount of ${job.name}`, title: 'Bid amount', onclick: () => {
-    const box = el('input', { class: 'jc-amount', inputmode: 'decimal', value: money?.contractAmountCents != null ? (money.contractAmountCents / 100).toFixed(2) : '', placeholder: '0.00', 'aria-label': `Bid amount of ${job.name}` });
+  const face = el('button', { type: 'button', class: shown === null ? 'jc-amount none' : 'jc-amount', 'aria-label': `Amount of ${job.name}`, title: 'Amount', onclick: () => {
+    const box = el('input', { class: 'jc-amount', inputmode: 'decimal', value: money?.contractAmountCents != null ? (money.contractAmountCents / 100).toFixed(2) : '', placeholder: '0.00', 'aria-label': `Amount of ${job.name}` });
     let over = false;
     const save = async () => {
       if (over) return;
@@ -1207,32 +1208,18 @@ function paymentAdd(job) {
 }
 
 /**
- * Starts `start` when a step row is held with a finger for about a second
- * without moving (a swipe or a scroll cancels it), or when its words are
- * clicked with a mouse. Controls in the row (tick, mail, order status) keep
- * their own taps.
+ * Click (or tap) to edit: starts `start` when the row's words are clicked.
+ * `words` picks the part of the row that counts as its words (null = the
+ * whole row). Controls inside it (ticks, clips, links, pickers) keep their
+ * own taps. The owner first asked for a one-second hold and then found it
+ * slow, so a plain tap it is; the name is kept from the hold days.
  */
-function editOnHold(row, start, { ms = 600, words = '.t' } = {}) {
-  const HOLD_MS = ms;
-  let lastPointer = 'mouse';
-  row.addEventListener('pointerdown', (down) => {
-    lastPointer = down.pointerType;
-    if (down.pointerType === 'mouse' || down.target.closest('button, a, select, input, .pick-over')) return;
-    const stop = () => {
-      clearTimeout(timer);
-      window.removeEventListener('pointermove', moved);
-      window.removeEventListener('pointerup', stop);
-      window.removeEventListener('pointercancel', stop);
-    };
-    const moved = (e) => { if (Math.abs(e.clientX - down.clientX) + Math.abs(e.clientY - down.clientY) > 8) stop(); };
-    const timer = setTimeout(() => { stop(); start(); }, HOLD_MS);
-    window.addEventListener('pointermove', moved);
-    window.addEventListener('pointerup', stop);
-    window.addEventListener('pointercancel', stop);
+function editOnHold(row, start, { words = '.t' } = {}) {
+  const target = words ? row.querySelector(words) : row;
+  target?.addEventListener('click', (e) => {
+    if (e.target.closest('button, a, select, input, .pick-over')) return;
+    start();
   });
-  row.querySelector(words)?.addEventListener('click', (e) => { if (lastPointer === 'mouse' && !e.target.closest('button, a, select, input')) start(); });
-  // A long press must not bring up the phone's own copy/look-up menu.
-  row.addEventListener('contextmenu', (e) => { if (lastPointer !== 'mouse') e.preventDefault(); });
 }
 
 /**
@@ -1265,6 +1252,38 @@ function stepEdit(t, done) {
     title,
     el('div', { class: 'when' }, date, time, iconButton('check', `Save ${t.title}`, { onclick: () => finish(true) })),
   );
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    if (e.key === 'Escape') finish(false);
+  });
+  // Leaving the boxes saves; moving between them does not.
+  box.addEventListener('focusout', (e) => { if (!box.contains(e.relatedTarget)) setTimeout(() => { if (!box.contains(document.activeElement)) finish(true); }, 150); });
+  setTimeout(() => { title.focus(); title.select(); }, 0);
+  return box;
+}
+
+/**
+ * A payment line as boxes, on the job card: its name and its amount in
+ * dollars, with a tick to finish. Enter, the tick, or leaving the boxes calls
+ * done({ title, amountCents }) with what changed (cents); Escape, or a figure
+ * that is not money, calls done(null) and leaves the line as it was.
+ */
+function payEdit(p, done) {
+  const title = el('input', { value: p.title, maxlength: '120', 'aria-label': `Name of ${p.title}` });
+  const amount = el('input', { class: 'jc-amt-in', inputmode: 'decimal', value: (p.amountCents / 100).toFixed(2), 'aria-label': `Amount of ${p.title}` });
+  let over = false;
+  const finish = (save) => {
+    if (over) return;
+    over = true;
+    if (!save) return done(null);
+    const changes = {};
+    const name = title.value.trim();
+    if (name && name !== p.title) changes.title = name;
+    const cents = parseDollars(amount.value);
+    if (cents != null && cents !== p.amountCents) changes.amountCents = cents;
+    done(Object.keys(changes).length > 0 ? changes : null);
+  };
+  const box = el('div', { class: 'jc-edit pay' }, el('div', { class: 'when' }, title, amount, iconButton('check', `Save ${p.title}`, { onclick: () => finish(true) })));
   box.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); finish(true); }
     if (e.key === 'Escape') finish(false);
@@ -1572,21 +1591,51 @@ function jobBody(job, money, labels, may, redraw, estimate) {
   const openJob = iconButton('external', `Open ${job.name}`, { href: `#/jobs/${job.id}` });
   const contract = money?.contractAmountCents ?? null;
   if (may.money && (contract !== null || estimate || may.moneyEdit)) {
-    body.append(el('div', { class: 'jc-bid' }, el('small', {}, 'Bid amount'), bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)));
+    body.append(el('div', { class: 'jc-bid' }, el('small', {}, 'Amount'), bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)));
   }
 
   if (may.money && (held.payments.length > 0 || may.moneyEdit)) {
-    // A payment line opens the job's own screen, where it is changed.
-    const line = (p, cls) => el(
-      'a',
-      { class: `jc-step ${cls}`, href: `#/jobs/${job.id}` },
-      el('span', { class: `jc-tick ${p.receivedOn ? 'on' : p.billedOn ? 'bill' : ''}` }, p.receivedOn && icon('check')),
-      el('span', { class: 't' }, p.title, (p.receivedOn || p.billedOn) && el('small', {}, p.receivedOn ? `Received ${day(p.receivedOn)}` : `Billed ${day(p.billedOn)}`)),
-      clips(count('paymentId', p.id)),
-      el('span', { class: 'amt' }, dollars(p.amountCents)),
-    );
+    // A payment line: its name, a short note and its amount. People who may change money click it to edit
+    // the name and amount in place (payEdit) and slide it to delete; for others it leads to the job's screen.
+    const line = (p, cls, note, extra = null) => {
+      const parts = [
+        el('span', { class: `jc-tick ${p.receivedOn ? 'on' : p.billedOn ? 'bill' : ''}` }, p.receivedOn && icon('check')),
+        el('span', { class: 't' }, cls === 'next' ? el('b', {}, p.title) : p.title, note && el('small', {}, note)),
+        clips(count('paymentId', p.id)),
+        el('span', { class: 'amt' }, dollars(p.amountCents)),
+        extra,
+      ];
+      const rowClass = `jc-step ${cls === 'next' ? '' : cls}`.trim();
+      if (!may.moneyEdit) return el('a', { class: rowClass, href: `#/jobs/${job.id}` }, parts);
+      const row = el('div', { class: rowClass }, parts);
+      editOnHold(row, () => row.replaceWith(payEdit(p, async (changes) => {
+        if (!changes) return redraw();
+        try {
+          await api('PATCH', `/api/payments/${p.id}`, changes);
+        } catch (err) {
+          toast(err.message);
+        }
+        // The totals on the card's face follow the amount, so the screen is read again.
+        jobsView.typing = null;
+        route();
+      })), { words: null });
+      return swipeToDelete(row, `Delete ${p.title}`, async () => {
+        // Removing a line also removes the payments recorded on it, so it asks first.
+        if (!confirm(`Remove the payment "${p.title}"?`)) return;
+        try {
+          await api('DELETE', `/api/payments/${p.id}`);
+        } catch (err) {
+          toast(err.message);
+        }
+        route();
+      });
+    };
+    const stateOf = (p) => [p.isChangeOrder && 'Change order', p.receivedOn ? `Received ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : ''].filter(Boolean).join(' · ');
     const billed = held.payments.filter((p) => p.billedOn || p.receivedOn);
-    const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn);
+    // Change orders only add to the total: they are listed plainly. "Next" and
+    // "later" are for the contract's own payments (milestones), which come in order.
+    const extras = held.payments.filter((p) => !p.billedOn && !p.receivedOn && p.isChangeOrder);
+    const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn && !p.isChangeOrder);
     const showLater = jobsView.later.has(job.id);
     const laterToggle = later.length > 0 && el(
       'button',
@@ -1598,12 +1647,13 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     body.append(...[
       // The heading row also carries the "later payments" toggle, so it takes no row of its own.
       el('div', { class: 'jc-labrow' }, el('small', { class: 'jc-lab' }, 'Payments'), laterToggle),
-      ...billed.map((p) => line(p, '')),
+      ...billed.map((p) => line(p, '', stateOf(p))),
+      ...extras.map((p) => line(p, '', stateOf(p))),
       next && el(
         'div',
         { class: 'jc-nextpay' },
-        el('div', { class: 'jc-step' }, el('span', { class: 'jc-tick' }), el('span', { class: 't' }, el('b', {}, next.title), el('small', {}, 'Next · not billed')), el('span', { class: 'amt' }, dollars(next.amountCents)), iconButton('mail', `E-mail about ${next.title}`, { href: mailAbout(job, next.title) })),
-        showLater && later.map((p) => line(p, 'later')),
+        line(next, 'next', 'Not billed', iconButton('mail', `E-mail about ${next.title}`, { href: mailAbout(job, next.title) })),
+        showLater && later.map((p) => line(p, 'later', '')),
       ),
     ].filter(Boolean));
     if (may.moneyEdit) {
@@ -1632,7 +1682,7 @@ function jobBody(job, money, labels, may, redraw, estimate) {
       t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
     );
     if (!may.edit) return row;
-    // Holding a finger on the step for a moment, or clicking its words with a mouse, turns it into boxes for its name and day (see stepEdit).
+    // Clicking the step's words turns it into boxes for its name and day (see stepEdit).
     editOnHold(row, () => row.replaceWith(stepEdit(t, async (changes) => {
       if (changes) {
         try {
@@ -1807,10 +1857,11 @@ function jobGrid(job, money, may, redraw, estimate) {
   const clips = (n) => n > 0 && el('span', { class: 'jc-clip', title: `${n} ${n === 1 ? 'file' : 'files'}` }, icon('clip'), String(n));
   const rows = [];
   const contract = money?.contractAmountCents ?? null;
-  if (may.money && (contract !== null || estimate || may.moneyEdit)) rows.push(el('tr', {}, el('td', {}), el('td', {}, el('b', {}, 'Bid amount')), el('td', {}), el('td', {}), el('td', { class: 'num big' }, bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)), el('td', {}), el('td', {})));
+  if (may.money && (contract !== null || estimate || may.moneyEdit)) rows.push(el('tr', {}, el('td', {}), el('td', {}, el('b', {}, 'Amount')), el('td', {}), el('td', {}), el('td', { class: 'num big' }, bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)), el('td', {}), el('td', {})));
   if (may.money) {
-    const billed = held.payments.filter((p) => p.billedOn || p.receivedOn);
-    const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn);
+    const billed = held.payments.filter((p) => p.billedOn || p.receivedOn || p.isChangeOrder);
+    // Change orders only add to the total, so they are not queued as next or later (same rule as the card).
+    const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn && !p.isChangeOrder);
     const showLater = jobsView.later.has(job.id);
     const line = (p, cls) => el(
       'tr',
@@ -2273,16 +2324,12 @@ function cardHead(title, key, canEdit, extras = [], addLabel = null) {
 }
 
 /**
- * A card head with no pencil: holding it for a second (or clicking its title
- * with a mouse) goes to the edit screen at `hash`. The title is also a real
- * link with `label`, so the keyboard and screen readers reach the same place.
+ * A card head with no pencil: its title is a link to the edit screen at `hash`.
  */
 function holdHead(canEdit, hash, label, [title, ...extras]) {
   if (!canEdit) return el('div', { class: 'head' }, el('div', { class: 'row' }, title, extras));
-  const link = el('a', { class: 'hold-title', href: hash, 'aria-label': label, title: label, onclick: (e) => { if (e.pointerType && e.pointerType !== 'mouse') e.preventDefault(); } }, title);
-  const head = el('div', { class: 'head' }, el('div', { class: 'row' }, link, extras));
-  editOnHold(head, () => go(hash), { ms: LINE_HOLD.ms, words: '.none' });
-  return head;
+  const link = el('a', { class: 'hold-title', href: hash, 'aria-label': label, title: label }, title);
+  return el('div', { class: 'head' }, el('div', { class: 'row' }, link, extras));
 }
 
 /** An "add" form inside a card: its fields, then Save and Cancel. */
@@ -2312,12 +2359,11 @@ function addForm(key, fields, onSave) {
   return form;
 }
 
-/** How long a money line is held before its boxes open (the owner asked for a full second). */
-const LINE_HOLD = { ms: 1000, words: '.what' };
+/** Which part of a money line opens its boxes when clicked: its whole face (name, note and amount). */
+const LINE_HOLD = { words: '.face' };
 
 /**
- * A money line opened for changes (after a hold, or a mouse click on its
- * words): its fields as boxes, Save and Cancel. Removing a line is done by
+ * A money line opened for changes (by a click on it): its fields as boxes, Save and Cancel. Removing a line is done by
  * sliding it (lineSwipe), not here. `key` is the line's entry in `editing`;
  * save(form) sends the change.
  */
@@ -2560,7 +2606,7 @@ function schedule(job, canEdit, reload, files) {
     const late = !task.isDone && task.dueDate && task.dueDate < today();
     const word = task.isDone ? 'Done' : late ? 'Late' : task.dueDate === today() ? 'Today' : task.dueDate ? 'Scheduled' : 'Not scheduled';
     const state = task.dueTime && !task.isDone ? `${word} · ${clock(task.dueTime)}` : word;
-    // Held for a second (or its words clicked with a mouse) a step's name opens as a box; sliding it right deletes it.
+    // Clicked, a step's name opens as a box; sliding it right deletes it.
     const rowKey = `task:${task.id}`;
     const isEditing = canEdit && editing.has(rowKey);
     const node = el(
@@ -2751,7 +2797,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
-  // The contract box opens after a hold on the card's head (there is no pencil).
+  // The contract box opens when the total in the head is clicked (there is no pencil).
   const isEditing = canEdit && (editing.has(key) || contract === null);
   // Part payments count, so this adds what has come in, not just finished lines.
   // booksReceived: what QuickBooks shows as paid on this job's invoices, so the total agrees with the Jobs card.
@@ -2794,7 +2840,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
 
   const row = (p) => {
-    // One line at a time is opened for changes, by holding it.
+    // A line is opened for changes by clicking its words or amount.
     const rowKey = `pay:${p.id}`;
     const isEditing = canEdit && editing.has(rowKey);
     const filed = clipFor(clips, 'payment', p.id, p.title, canEdit);
@@ -2945,8 +2991,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   };
 
   const head = cardHead('Payments', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))], 'Add a change order or payment');
-  // Holding the head (or clicking the total with a mouse) opens the contract amount.
-  if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { ms: LINE_HOLD.ms, words: '.amount.total' });
+  // Clicking the total opens the contract amount.
+  if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { words: '.amount.total' });
   return el(
     'section',
     { class: 'card', 'aria-label': 'Payments' },
@@ -3010,7 +3056,7 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
   const problem = el('div', {});
   const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
   const row = (c) => {
-    // Held for a second (or clicked with a mouse), a cost opens with all its fields as boxes.
+    // Clicked, a cost opens with all its fields as boxes.
     const rowKey = `cost:${c.id}`;
     const isEditing = canEdit && editing.has(rowKey);
     const filed = clipFor(clips, 'cost', c.id, c.description, canEdit);
@@ -4390,8 +4436,8 @@ async function checksScreen(me, message) {
       filed.list,
     );
     if (!canEdit) return face;
-    // A check opens for changes after a one-second hold (or a mouse click on its name) and is removed by sliding its card.
-    editOnHold(face, () => { checksView.editing = c.id; checksView.adding = false; redraw(); }, { ms: LINE_HOLD.ms, words: '.name' });
+    // A check opens for changes when it is clicked and is removed by sliding its card.
+    editOnHold(face, () => { checksView.editing = c.id; checksView.adding = false; redraw(); }, { words: null });
     const wrap = swipeToDelete(face, `Delete check ${checkTitle(c)}`, async () => {
       if (!confirm(`Remove the check "${checkTitle(c)}"?`)) return;
       await api('DELETE', `/api/checks/${c.id}`);
@@ -5615,8 +5661,8 @@ async function statementScreen(me, id) {
       chips,
       editor,
     );
-    // A settled line opens again after a one-second hold (or a mouse click on its words).
-    if (may && settled(l) && reconView.editing !== l.id) editOnHold(node, () => { reconView.editing = l.id; redraw(); }, LINE_HOLD);
+    // A settled line opens again when its words are clicked.
+    if (may && settled(l) && reconView.editing !== l.id) editOnHold(node, () => { reconView.editing = l.id; redraw(); }, { words: '.row' });
     return node;
   };
 
@@ -5770,7 +5816,7 @@ async function clientScreen(me, id, isEditing) {
     client.notes && el('p', { class: 'notes' }, client.notes),
   );
 
-  // A contact opens for changes after a one-second hold (or a mouse click on its words) and is removed by sliding it.
+  // A contact opens for changes when its words are clicked and is removed by sliding it.
   const contactRow = (k) => {
     const rowKey = `contact:${k.id}`;
     if (editing.has(rowKey)) return el('li', {}, contactForm(k));

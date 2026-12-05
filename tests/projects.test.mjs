@@ -581,3 +581,31 @@ test('a step can keep a day without a time only when that is said outright', asy
   const timed = (await call('alice', 'PATCH', `/api/tasks/${step.id}`, { dueDate: '2026-01-30', dueTime: '07:30' })).body;
   assert.deepEqual([timed.dueDate, timed.dueTime], ['2026-01-30', '07:30']);
 });
+
+test('a cost marked as a change order also adds a billable line to Payments, both or neither', async () => {
+  const { call } = await setup();
+  const id = (await call('alice', 'POST', '/api/projects', { name: 'CO job' })).body.id;
+  const body = { description: 'Extra outlet', amountCents: 40000, changeOrder: { name: 'CO 1 - Extra outlet' } };
+  // No contract yet: the change order is refused and the cost is not saved either.
+  assert.equal((await call('alice', 'POST', `/api/projects/${id}/costs`, body)).body.error, 'contract_required');
+  assert.equal((await call('alice', 'GET', `/api/projects/${id}/costs`)).body.length, 0);
+  await call('alice', 'PUT', `/api/projects/${id}/money`, { contractAmountCents: 1000000 });
+  // Billable defaults to the cost; the contract goes up by it.
+  const same = (await call('alice', 'POST', `/api/projects/${id}/costs`, body)).body;
+  let lines = (await call('alice', 'GET', `/api/projects/${id}/payments`)).body;
+  assert.deepEqual(lines.map((p) => [p.id, p.title, p.amountCents, p.isChangeOrder]), [[same.changeOrderPaymentId, 'CO 1 - Extra outlet', 40000, true]]);
+  // A marked-up billable amount is kept apart from the cost.
+  await call('alice', 'POST', `/api/projects/${id}/costs`, { description: 'Paint', amountCents: 10000, changeOrder: { name: 'CO 2', amountCents: 15000 } });
+  lines = (await call('alice', 'GET', `/api/projects/${id}/payments`)).body;
+  assert.deepEqual(lines.map((p) => p.amountCents), [40000, 15000]);
+  assert.equal((await call('alice', 'GET', `/api/projects/${id}/money`)).body.contractAmountCents, 1055000);
+  assert.deepEqual((await call('alice', 'GET', `/api/projects/${id}/costs`)).body.map((c) => c.amountCents).sort(), [10000, 40000]);
+  // A change order needs its name, and a malformed one saves nothing.
+  for (const changeOrder of [{ name: '' }, 'yes', []]) {
+    assert.equal((await call('alice', 'POST', `/api/projects/${id}/costs`, { description: 'Bad', amountCents: 1, changeOrder })).status, 400, JSON.stringify(changeOrder));
+  }
+  assert.equal((await call('alice', 'GET', `/api/projects/${id}/costs`)).body.length, 2);
+  // An ordinary cost adds nothing to Payments.
+  await call('alice', 'POST', `/api/projects/${id}/costs`, { description: 'Permit', amountCents: 500 });
+  assert.equal((await call('alice', 'GET', `/api/projects/${id}/payments`)).body.length, 2);
+});

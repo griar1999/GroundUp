@@ -481,6 +481,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
       amountCents: body.amountCents,
       paidBy: body.paidBy,
       costDate: body.costDate,
+      changeOrder: body.changeOrder ?? null,
     });
   }));
 

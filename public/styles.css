@@ -842,3 +842,20 @@ input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-varian
 .jc-edit { position: relative; background: var(--bg); display: grid; gap: 6px; padding: 8px 8px 8px 4px; border-bottom: 1px solid var(--border); }
 .jc-edit .when { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .jc-edit .when input { flex: 1 1 0; min-width: 0; -webkit-appearance: none; appearance: none; }
+
+/* The job's Money tab holds the most cards (Payments, Documents, Costs, QuickBooks,
+   Profit), so they are set tighter than elsewhere. Controls keep their 40px height. */
+.panel[aria-label="Money"] { gap: 8px; }
+.panel[aria-label="Money"] > .card { padding: 10px 12px; gap: 6px; }
+.panel[aria-label="Money"] .line { min-height: 40px; padding: 1px 0; gap: 6px; }
+.panel[aria-label="Money"] .line .what span { font-size: 12.5px; line-height: 1.25; }
+.panel[aria-label="Money"] .form { gap: 6px; }
+.panel[aria-label="Money"] .form.add { padding-top: 8px; }
+.panel[aria-label="Money"] .form label { gap: 2px; font-size: 13px; }
+.panel[aria-label="Money"] .grid-2, .panel[aria-label="Money"] .grid-3 { gap: 6px 8px; }
+.panel[aria-label="Money"] .actions { gap: 8px; }
+.panel[aria-label="Money"] .card > p.meta { font-size: 13px; }
+/* The add-cost form: amount, who paid and the day share one row even on a phone. */
+.panel[aria-label="Money"] .form.add .grid-3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); }
+.panel[aria-label="Money"] .form.add .grid-2 { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+.form .co[hidden] { display: none; }

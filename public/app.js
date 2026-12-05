@@ -2910,14 +2910,62 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
             el('label', {}, 'Paid by', el('input', { name: 'paidBy', maxlength: 80, autocomplete: 'off' })),
             el('label', {}, 'Date', el('input', { name: 'costDate', type: 'date', value: today() })),
           ),
+          // A cost the client pays for as extra work: ticking this shows the
+          // change order's fields, and saving adds it to Payments as well.
+          el(
+            'label',
+            { class: 'check' },
+            el('input', {
+              type: 'checkbox',
+              name: 'isChange',
+              onchange: (e) => {
+                const form = e.target.form;
+                form.querySelector('.co').hidden = !e.target.checked;
+                form.coName.required = e.target.checked;
+                if (e.target.checked) form.coName.focus();
+              },
+            }),
+            'Is it CO?',
+          ),
+          el(
+            'div',
+            { class: 'co form', hidden: true },
+            el(
+              'div',
+              { class: 'grid-2' },
+              el('label', {}, 'CO name', el('input', { name: 'coName', maxlength: 120, autocomplete: 'off', placeholder: 'Change order 1' })),
+              el('label', {}, 'Bill client ($)', el('input', { name: 'coAmount', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Same as cost' })),
+            ),
+            el('label', {}, 'Attachment', el('input', { name: 'coFile', type: 'file', accept: CLIP_TYPES })),
+          ),
         ],
         async (form) => {
-          await api('POST', `/api/projects/${job.id}/costs`, {
+          const isChange = form.isChange.checked;
+          // Checked before anything is saved, so a file that is too big never leaves a change order without it.
+          const file = isChange && form.coFile.files[0] ? await shrinkPhoto(form.coFile.files[0]) : null;
+          if (file && file.size > MAX_FILE_BYTES) throw new Error('Files can be up to 5 MB.');
+          const billed = isChange ? parseDollars(form.coAmount.value) : null;
+          if (billed === undefined) throw new Error('Enter the amount to bill as a number, for example 559.83.');
+          const cost = await api('POST', `/api/projects/${job.id}/costs`, {
             description: form.description.value,
             amountCents: needDollars(form.amount.value, 'the cost'),
             paidBy: form.paidBy.value,
             costDate: form.costDate.value || null,
+            // Blank "Bill client" means the client is billed what it cost.
+            changeOrder: isChange ? { name: form.coName.value, ...(billed === null ? {} : { amountCents: billed }) } : null,
           });
+          // The file goes on the new Payments line, where the client's bill is made.
+          if (file) {
+            try {
+              await api('POST', `/api/projects/${job.id}/attachments`, { ownerKind: 'payment', ownerId: cost.changeOrderPaymentId, fileName: file.name, fileBase64: await fileBase64(file) });
+            } catch (err) {
+              // The cost and change order are saved; only the file is missing. The form
+              // closes (saving again would add them twice) and the screen says so.
+              flash = notice(`${form.coName.value} was added to Payments, but its file was not attached: ${err.message}`, 'error');
+              return;
+            }
+          }
+          if (isChange) toast(`Added ${form.coName.value} to Payments`);
         },
       ),
   );

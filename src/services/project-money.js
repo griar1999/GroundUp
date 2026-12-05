@@ -407,21 +407,33 @@ export async function listCosts(tx, projectId) {
   return (await tx.query(`SELECT ${COST_COLUMNS} FROM project_costs WHERE project_id = $1 ORDER BY cost_date NULLS LAST, created_at`, [projectId])).rows;
 }
 
-export async function addCost(tx, ctx, projectId, { description, amountCents, paidBy, costDate }) {
+/**
+ * Adds a cost. With changeOrder ({ name, amountCents }) the cost is extra work
+ * the client pays for, so a change-order line is added to Payments in the same
+ * step (and the contract goes up by it, see addPayment). Both are saved
+ * together or not at all: a job with no contract amount refuses the whole save.
+ * The billable amount (cents) defaults to the cost when left out.
+ */
+export async function addCost(tx, ctx, projectId, { description, amountCents, paidBy, costDate, changeOrder = null }) {
   const name = await jobName(tx, projectId);
+  if (changeOrder !== null && (typeof changeOrder !== 'object' || Array.isArray(changeOrder))) throw new HttpError(400, 'invalid_cost');
+  const cents = cleanCents(amountCents, 'Enter the cost as a number, for example 559.83.');
   const { rows } = await tx.query(
     `INSERT INTO project_costs (company_id, project_id, description, amount_cents, paid_by, cost_date)
      VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COST_COLUMNS}`,
     [
       ctx.companyId, projectId,
       cleanText(description, 200, 'invalid_cost', 'Say what the cost was for, in 1 to 200 characters.'),
-      cleanCents(amountCents, 'Enter the cost as a number, for example 559.83.'),
+      cents,
       cleanText(paidBy ?? '', 80, 'invalid_cost', '"Paid by" can be up to 80 characters.', { required: false }),
       cleanDay(costDate) ?? null,
     ],
   );
   await audit(tx, ctx, 'project.cost_added', name);
-  return rows[0];
+  if (changeOrder === null) return rows[0];
+  const line = await addPayment(tx, ctx, projectId, { title: changeOrder.name, amountCents: changeOrder.amountCents ?? cents, changeOrder: true });
+  // The id lets the screen attach the change order's file to its payment line.
+  return { ...rows[0], changeOrderPaymentId: line.id };
 }
 
 export async function deleteCost(tx, ctx, id) {

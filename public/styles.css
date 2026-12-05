@@ -790,3 +790,13 @@ table.jb { width: 100%; border-collapse: collapse; }
 .jb-inner tr.later .jc-tick { border-style: dashed; }
 .jb-inner .tag { font-size: 11.5px; font-weight: 700; border-radius: 6px; padding: 3px 7px; white-space: nowrap; }
 .jb-inner .tag.ok { background: #dff3e8; color: #0d5f43; } .jb-inner .tag.wait { background: #fdf0c8; color: #7a5600; } .jb-inner .tag.no { background: #fde3e1; color: var(--danger); }
+
+/* Moving a card up or down the queue (cardDrag in app.js). The handle takes
+   the finger itself (touch-action: none), so the page does not scroll under
+   it; the line above or below a card is where the moved card will land. */
+.jc-grip { flex: none; width: 28px; margin-left: -8px; touch-action: none; }
+.card.job.jc.dragging { z-index: 5; box-shadow: 0 10px 28px rgba(11, 27, 54, .22); opacity: .96; cursor: grabbing; }
+.card.job.jc.drop-before { box-shadow: 0 -4px 0 -1px var(--action); }
+.card.job.jc.drop-after { box-shadow: 0 4px 0 -1px var(--action); }
+body.card-moving { user-select: none; -webkit-user-select: none; cursor: grabbing; }
+@media (hover: hover) and (pointer: fine) { .card.job.jc { cursor: grab; } }

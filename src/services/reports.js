@@ -14,6 +14,12 @@
 //   * The screen does the adding up and the period filter, so each row
 //     carries its own calendar day ("2026-12-03", no time zone) and its job.
 //   * Amounts are whole US cents.
+//   * A job's contract value is the amount typed on its Money tab. A job
+//     with none typed uses the total of its QuickBooks invoices instead
+//     ("fromBooks"): the company invoices the contract in QuickBooks, so
+//     that total is the awarded amount. "booksDate" is the job's earliest
+//     QuickBooks invoice day, which the Dashboard uses as the awarded day
+//     when none is typed on the job.
 //   * Money that came in is listed once: each recorded receipt; then, for a
 //     payment line marked paid without receipts (older and imported lines),
 //     the part no receipt covers, dated the day the line was marked received;
@@ -46,7 +52,14 @@ export async function workData(tx) {
 export async function moneyData(tx) {
   const rows = async (sql) => (await tx.query(sql)).rows;
   const [contracts, lines, income, openInvoices, costs, estimates] = await Promise.all([
-    rows(`SELECT m.project_id AS "projectId", m.contract_amount_cents::float8 AS "contractCents" FROM project_money m WHERE m.contract_amount_cents IS NOT NULL`),
+    rows(
+      `SELECT p.id AS "projectId", COALESCE(m.contract_amount_cents, q.total)::float8 AS "contractCents",
+              m.contract_amount_cents IS NULL AS "fromBooks", q.first AS "booksDate"
+         FROM projects p
+         LEFT JOIN project_money m ON m.project_id = p.id
+         LEFT JOIN (SELECT i.project_id, sum(i.total_cents) AS total, ${DAY('min(i.txn_date)')} AS first FROM qb_invoices i GROUP BY i.project_id) q ON q.project_id = p.id
+        WHERE COALESCE(m.contract_amount_cents, q.total) IS NOT NULL`,
+    ),
     rows(
       `SELECT y.id, y.project_id AS "projectId", y.title, y.amount_cents::float8 AS "amountCents", y.paid_cents::float8 AS "paidCents",
               y.is_change_order AS "isChangeOrder", ${DAY('y.billed_on')} AS "billedOn", ${DAY('y.received_on')} AS "receivedOn", ${DAY('y.created_at')} AS "addedOn"

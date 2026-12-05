@@ -4702,12 +4702,15 @@ async function dashboardScreen(me, message, loaded) {
     // Outstanding = everything billed and still unpaid today, whatever the period: it is what is owed now.
     owed = money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0);
     // Revenue = contract value (change orders are already inside the contract amount) of every job
-    // awarded in the period, started or not. A job counts as awarded once it has a contract amount;
-    // its day is the awarded date, else the construction date, else today (so a job with neither is
-    // not lost: it shows in the current month and year). Billed = everything billed so far on those
+    // awarded in the period, started or not. A job counts as awarded once it has a contract amount,
+    // typed on the job or, failing that, the total of its QuickBooks invoices (the server sends
+    // whichever applies). Its day is the awarded date, else its first QuickBooks invoice day, else
+    // the construction date, else today (so a job with none is not lost: it shows in the current
+    // month and year). Billed = everything billed so far on those
     // same jobs, whenever it was billed, so the share reaches 100% once they are fully billed. A
     // payment line received without being billed counts as billed; QuickBooks invoices count open and paid.
-    const started = new Set(live.filter((j) => inPeriod(j.awardedOn ?? j.startDate ?? now)).map((j) => j.id));
+    const booksDay = new Map(money.contracts.map((c) => [c.projectId, c.booksDate]));
+    const started = new Set(live.filter((j) => inPeriod(j.awardedOn ?? booksDay.get(j.id) ?? j.startDate ?? now)).map((j) => j.id));
     revenue = money.contracts.filter((c) => started.has(c.projectId)).reduce((s, c) => s + c.contractCents, 0);
     billed = money.lines.filter((l) => started.has(l.projectId) && (l.billedOn || l.receivedOn)).reduce((s, l) => s + l.amountCents, 0) + money.openInvoices.filter((l) => started.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0) + money.income.filter((r) => r.method === 'books' && started.has(r.projectId)).reduce((s, r) => s + r.amountCents, 0);
     received = money.income.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);

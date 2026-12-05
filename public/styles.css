@@ -825,3 +825,11 @@ body.card-moving { user-select: none; -webkit-user-select: none; cursor: grabbin
 .jb .acts .icon-btn.del:hover, .jb .acts .icon-btn.del:focus-visible { color: var(--danger); }
 .jb-inner tr.add td { padding-top: 6px; padding-bottom: 6px; }
 .jb-inner tr.add input { max-width: 420px; }
+
+/* Money typed on the board: the bid amount as a tap-to-edit button (bidEdit) and the row that adds a payment (paymentAdd). */
+button.jc-amount { min-height: 40px; padding: 0 2px; border: 0; background: transparent; font: inherit; font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: text; }
+button.jc-amount.none { padding: 0 12px; min-height: 40px; border: 1.5px dashed var(--border); border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; }
+input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.jc-add input.jc-amt-in { flex: 0 0 96px; width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
+.jb-inner td.big button.jc-amount { font-size: inherit; }
+.jb-inner tr.add input.jc-amt-in { width: 130px; text-align: right; }

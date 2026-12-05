@@ -1129,6 +1129,76 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   return node;
 }
 
+/**
+ * The bid (contract) amount of a job on the board. People with
+ * financials.edit tap it to type a new amount: Enter or leaving the box
+ * saves (PUT /api/projects/:id/money, which takes the payment status along
+ * unchanged), Escape gives up. With no amount yet it is a dashed "Add"
+ * button. The board is then loaded again, because the payment bar and the
+ * totals on the card's face come from the server.
+ * @param shown cents to display: the contract amount, or the estimate's total while there is no contract
+ */
+function bidEdit(job, money, shown, mayEdit) {
+  if (!mayEdit) return el('b', {}, shown === null ? '' : dollars(shown));
+  const face = el('button', { type: 'button', class: shown === null ? 'jc-amount none' : 'jc-amount', 'aria-label': `Bid amount of ${job.name}`, title: 'Bid amount', onclick: () => {
+    const box = el('input', { class: 'jc-amount', inputmode: 'decimal', value: money?.contractAmountCents != null ? (money.contractAmountCents / 100).toFixed(2) : '', placeholder: '0.00', 'aria-label': `Bid amount of ${job.name}` });
+    let over = false;
+    const save = async () => {
+      if (over) return;
+      over = true;
+      const cents = parseDollars(box.value);
+      if (cents === undefined) toast('Enter the amount as a number, for example 5000 or 5000.50.');
+      else if (cents !== (money?.contractAmountCents ?? null)) {
+        try {
+          await api('PUT', `/api/projects/${job.id}/money`, { contractAmountCents: cents, paymentStatusId: money?.paymentStatusId ?? null });
+        } catch (err) {
+          toast(err.message);
+        }
+      }
+      route();
+    };
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') save();
+      if (e.key === 'Escape') { over = true; box.replaceWith(face); }
+    });
+    box.addEventListener('blur', save);
+    face.replaceWith(box);
+    box.focus();
+    box.select();
+  } }, shown === null ? 'Add' : dollars(shown));
+  return face;
+}
+
+/**
+ * The two boxes and the plus that add a payment line to a job from the board
+ * (POST /api/projects/:id/payments): what it is called and how much. Returns
+ * { title, amount, button } so the card and the desktop grid can lay them
+ * out their own way. The board is loaded again afterwards, for the same
+ * reason as in bidEdit, and the name box keeps the keyboard for the next line.
+ */
+function paymentAdd(job) {
+  const title = el('input', { 'aria-label': `New payment for ${job.name}`, placeholder: 'Add a payment', maxlength: '120' });
+  const amount = el('input', { class: 'jc-amt-in', inputmode: 'decimal', 'aria-label': `Amount of the new payment for ${job.name}`, placeholder: '$' });
+  const add = async () => {
+    if (!title.value.trim()) return title.focus();
+    const cents = parseDollars(amount.value);
+    if (cents == null) { toast('Enter the amount as a number, for example 5000 or 5000.50.'); return amount.focus(); }
+    try {
+      await api('POST', `/api/projects/${job.id}/payments`, { title: title.value.trim(), amountCents: cents });
+      jobsView.typing = `pay:${job.id}`;
+    } catch (err) {
+      return toast(err.message);
+    }
+    route();
+  };
+  for (const box of [title, amount]) box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (box === title && !amount.value) amount.focus(); else add(); } });
+  if (jobsView.typing === `pay:${job.id}`) {
+    jobsView.typing = null;
+    setTimeout(() => title.focus(), 0);
+  }
+  return { title, amount, button: iconButton('plus', `Add payment to ${job.name}`, { onclick: add }) };
+}
+
 /** After a step is added or deleted on the board, the job's own counts and "next" line follow without asking the server again. */
 function recountSteps(job, tasks) {
   job.taskCount = tasks.length;
@@ -1418,11 +1488,11 @@ function jobBody(job, money, labels, may, redraw, estimate) {
   const tick = (state, label, onclick) => el('button', { type: 'button', class: `jc-tick ${state}`, 'aria-label': label, title: label, disabled: !onclick, onclick }, state === 'on' && icon('check'));
 
   const contract = money?.contractAmountCents ?? null;
-  if (may.money && (contract !== null || estimate)) {
-    body.append(el('div', { class: 'jc-bid' }, el('small', {}, 'Bid amount'), el('b', {}, dollars(contract ?? estimate.totalCents))));
+  if (may.money && (contract !== null || estimate || may.moneyEdit)) {
+    body.append(el('div', { class: 'jc-bid' }, el('small', {}, 'Bid amount'), bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)));
   }
 
-  if (may.money && held.payments.length > 0) {
+  if (may.money && (held.payments.length > 0 || may.moneyEdit)) {
     // A payment line opens the job's own screen, where it is changed.
     const line = (p, cls) => el(
       'a',
@@ -1452,6 +1522,10 @@ function jobBody(job, money, labels, may, redraw, estimate) {
         showLater ? 'Hide later payments' : `${later.length} later ${later.length === 1 ? 'payment' : 'payments'}`,
       ),
     ].filter(Boolean));
+    if (may.moneyEdit) {
+      const fresh = paymentAdd(job);
+      body.append(el('div', { class: 'jc-step jc-add' }, fresh.title, fresh.amount, fresh.button));
+    }
   }
 
   const recount = () => recountSteps(job, held.tasks);
@@ -1636,7 +1710,7 @@ function jobGrid(job, money, may, redraw, estimate) {
   const clips = (n) => n > 0 && el('span', { class: 'jc-clip', title: `${n} ${n === 1 ? 'file' : 'files'}` }, icon('clip'), String(n));
   const rows = [];
   const contract = money?.contractAmountCents ?? null;
-  if (may.money && (contract !== null || estimate)) rows.push(el('tr', {}, el('td', {}), el('td', {}, el('b', {}, 'Bid amount')), el('td', {}), el('td', {}), el('td', { class: 'num big' }, dollars(contract ?? estimate.totalCents)), el('td', {}), el('td', {})));
+  if (may.money && (contract !== null || estimate || may.moneyEdit)) rows.push(el('tr', {}, el('td', {}), el('td', {}, el('b', {}, 'Bid amount')), el('td', {}), el('td', {}), el('td', { class: 'num big' }, bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)), el('td', {}), el('td', {})));
   if (may.money) {
     const billed = held.payments.filter((p) => p.billedOn || p.receivedOn);
     const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn);
@@ -1657,6 +1731,10 @@ function jobGrid(job, money, may, redraw, estimate) {
     if (later.length > 0) {
       rows.push(el('tr', {}, el('td', {}), el('td', { colspan: '6' }, el('button', { type: 'button', class: 'jc-more', 'aria-expanded': String(showLater), onclick: () => { if (showLater) jobsView.later.delete(job.id); else jobsView.later.add(job.id); redraw(); } }, icon(showLater ? 'chevUp' : 'chevDown'), showLater ? 'Hide later payments' : `${later.length} later ${later.length === 1 ? 'payment' : 'payments'}`))));
       if (showLater) rows.push(...later.map((p) => line(p, 'later')));
+    }
+    if (may.moneyEdit) {
+      const fresh = paymentAdd(job);
+      rows.push(el('tr', { class: 'add' }, el('td', {}), el('td', { colspan: '3' }, fresh.title), el('td', { class: 'num' }, fresh.amount), el('td', {}), el('td', { class: 'acts' }, el('span', {}, fresh.button))));
     }
   }
   rows.push(...held.tasks.map((t) => el(

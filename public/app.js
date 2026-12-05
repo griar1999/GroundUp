@@ -972,8 +972,8 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   const opened = jobsView.open.has(job.id);
   const phase = labelById(labels, job.phaseId);
 
-  // The three statuses sit in a centred row in the middle of the card, as
-  // icons: the contract (a tick or a cross), the payment (a "$" whose green
+  // Contract, payment and phase sit close together at the left of one row in
+  // the middle of the card, as icons: the contract (a tick or a cross), the payment (a "$" whose green
   // ring is the share received) and the phase spelled out. Each names itself
   // on hover and, for people who may change it, opens its choices on a tap.
   const stat = (face, name, kind, currentId, save) => {
@@ -1013,6 +1013,29 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   const share = payShare(labelById(labels, money?.paymentStatusId)?.label, money);
   const payFace = el('span', { class: share >= 100 ? 'jc-ico pay full' : 'jc-ico pay' }, el('b', {}, '$'));
   payFace.style.background = `conic-gradient(#12805c ${share}%, var(--border) 0)`;
+  // Fourth in the row: the job's status (which part of the board it sits in), as a white outlined button at the right edge.
+  const groups = ofKind(labels, 'group');
+  const status = labelById(labels, job.groupId);
+  const statusPick = may.edit && groups.length > 0 && el(
+    'select',
+    {
+      'aria-label': `Status of ${job.name}`,
+      onchange: async () => {
+        try {
+          await api('PATCH', `/api/projects/${job.id}`, { groupId: statusPick.value || null });
+          job.groupId = statusPick.value || null;
+          toast(`Status: ${labelById(labels, job.groupId)?.label ?? 'No status'}`);
+        } catch (err) {
+          toast(err.message);
+        }
+        redraw();
+      },
+    },
+    el('option', { value: '' }, 'No status'),
+    groups.map((g) => el('option', { value: g.id, selected: g.id === job.groupId }, g.label)),
+  );
+  const statusFace = (statusPick || status) && el('span', { class: statusPick ? 'jc-status pick-over' : 'jc-status', title: `Status: ${status?.label ?? 'not set'}` }, el('span', {}, status?.label ?? 'Status'), statusPick);
+  if (statusFace && !status) statusFace.classList.add('none');
   const phaseFace = el('span', { class: phase ? 'jc-phase' : 'jc-phase none' }, el('span', {}, phase?.label ?? 'Phase'));
   if (phase && PHASE_COLOR.test(phase.color ?? '')) phaseFace.style.background = `${phase.color}40`;
   const saveJob = (field) => async (value) => {
@@ -1063,13 +1086,14 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       dateEdit(job, may.edit, redraw),
     ),
     (who.length > 0 || place) && el('span', { class: 'jc-who' }, who, who.length > 0 && place && ' · ', place),
-    // Contract, payment and phase each sit in the middle of their third of the card, where the three boxes used to be.
+    // One row: contract, payment and phase close together at the left, the job's status at the right.
     el(
       'div',
       { class: 'jc-stats' },
       el('span', { class: 'jc-slot' }, stat(signFace, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId'))),
       may.money && el('span', { class: 'jc-slot' }, stat(payFace, 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay)),
       el('span', { class: 'jc-slot' }, stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'))),
+      statusFace,
     ),
     track,
     moneyLine,
@@ -1378,34 +1402,8 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     );
   }
 
-  // The job's status (which part of the board it sits in) and the way into its full screen.
-  const groups = ofKind(labels, 'group');
-  const status = labelById(labels, job.groupId);
-  const statusPick = may.edit && groups.length > 0 && el(
-    'select',
-    {
-      'aria-label': `Status of ${job.name}`,
-      onchange: async () => {
-        try {
-          await api('PATCH', `/api/projects/${job.id}`, { groupId: statusPick.value || null });
-          job.groupId = statusPick.value || null;
-          toast(`Status: ${labelById(labels, job.groupId)?.label ?? 'No status'}`);
-        } catch (err) {
-          toast(err.message);
-        }
-        redraw();
-      },
-    },
-    el('option', { value: '' }, 'No status'),
-    groups.map((g) => el('option', { value: g.id, selected: g.id === job.groupId }, g.label)),
-  );
-  body.append(el(
-    'div',
-    { class: 'jc-end' },
-    statusPick ? el('span', { class: 'pill pick-over' }, el('span', {}, status?.label ?? 'No status'), statusPick) : status && el('span', { class: 'chip' }, status.label),
-    el('span', { class: 'spacer' }),
-    iconButton('external', `Open ${job.name}`, { href: `#/jobs/${job.id}` }),
-  ));
+  // The way into the job's full screen. (Its status is changed on the card's face.)
+  body.append(el('div', { class: 'jc-end' }, el('span', { class: 'spacer' }), iconButton('external', `Open ${job.name}`, { href: `#/jobs/${job.id}` })));
   return body;
 }
 

@@ -1093,3 +1093,12 @@ textarea.inplace { padding-top: 4px; padding-bottom: 4px; }
 .cp-row.new { justify-content: flex-start; color: var(--focus); font-weight: 600; }
 .cp-row.new svg { flex: none; width: 16px; height: 16px; }
 .cp-row:focus-visible { outline-offset: -3px; }
+
+/* --- Job tab details: a small heading over each value (address, client, job number...) ------ */
+.js-fact { flex: 1 1 0; min-width: 0; display: grid; gap: 1px; padding: 7px 0; justify-items: start; }
+.js-fact .jc-lab { padding: 0; }
+.js-fact .js-words { flex: none; display: grid; gap: 0; }
+.js-name { font-size: 15px; font-weight: 600; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.js-sub { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+/* The short facts sit side by side, two to a row on a phone. */
+.js-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 0 12px; align-items: start; }

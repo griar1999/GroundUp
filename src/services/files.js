@@ -11,7 +11,7 @@
 //     plans, permits and site photos follow the job; bids, contracts and a
 //     client's files are money; crew can add but never remove. This file
 //     only checks ahead so the answers are clear instead of a bare refusal.
-//   * PDF, photos (JPEG, PNG), Excel and CSV, up to 25 MB. The type comes
+//   * PDF, photos (JPEG, PNG), Excel, Word and CSV, up to 25 MB. The type comes
 //     from the file's first bytes (src/services/attachments.js, sniff).
 //   * Files are added and removed, never edited.
 
@@ -78,8 +78,8 @@ export async function addFile(tx, ctx, owner, input, store) {
   const bytes = input.bytes;
   if (!(bytes instanceof Uint8Array) || bytes.length < 1) throw invalid('Choose a file to add.');
   if (bytes.length > MAX_FILE_BYTES) throw invalid('Files can be up to 25 MB.');
-  const mime = sniff(bytes, fileName);
-  if (!mime) throw invalid('Add a PDF, a photo (JPEG or PNG), an Excel file or a CSV file.');
+  const mime = sniff(bytes, fileName, { documents: true });
+  if (!mime) throw invalid('Add a PDF, a photo (JPEG or PNG), an Excel, Word or CSV file.');
 
   // Bytes first, under a key made from checked ids; removed again if the row fails.
   const id = crypto.randomUUID();

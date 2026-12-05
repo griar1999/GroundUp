@@ -731,11 +731,16 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     if (!ctx.permissions.includes('settings.manage') || !ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     return ctx;
   };
-  app.get('/api/monday', async (c) => c.json({ boards: await monday.listBoards({ db, connectors }, (await mondayPerson(c)).companyId) }));
+  app.get('/api/monday', async (c) => {
+    const ctx = await mondayPerson(c);
+    return c.json({ boards: await monday.listBoards({ db, connectors }, ctx.companyId), files: await withTenant(db, ctx, (tx) => monday.fileStatus(tx)) });
+  });
   app.post('/api/monday/import', async (c) => {
     const ctx = await mondayPerson(c);
     return c.json(await monday.importBoard({ db, connectors }, ctx, (await jsonBody(c)).boardId));
   });
+  // The board's files come over a few per request; the screen asks until none are waiting.
+  app.post('/api/monday/files', async (c) => c.json(await monday.copyFiles({ db, connectors, files }, await mondayPerson(c))));
   // The check register kept in a Google Sheet (read-only; src/services/sheets.js).
   app.get('/api/sheets', tenant('settings.manage', (c, tx) => sheets.status(tx)));
   app.post('/api/sheets/sync', async (c) => {

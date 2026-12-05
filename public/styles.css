@@ -979,3 +979,9 @@ tr.swipe-row.sliding button.row-del, button.row-del:focus-visible { opacity: 1; 
 .jc-nextpay .jc-swipe > .jc-step { background: var(--surface); }
 .jc-nextpay > .jc-swipe:first-child { border-radius: 10px 10px 0 0; }
 .jc-swipe > div.jc-step, .line.face { cursor: pointer; }
+
+/* A row of the desktop job grid opened for editing: the boxes sit on one line. */
+tr.swipe-row { cursor: pointer; }
+tr.grid-edit .jc-edit { display: flex; gap: 8px; align-items: center; margin: 0; }
+tr.grid-edit .jc-edit > input { flex: 2 1 0; }
+tr.grid-edit .jc-edit .when { flex: 3 1 0; }

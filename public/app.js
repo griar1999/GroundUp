@@ -1005,7 +1005,10 @@ function jobCard(job, money, labels, may, redraw, estimate) {
   };
   // Contract: green tick once signed, amber tick once sent, red cross until then.
   const signed = signState(labelById(labels, job.signatureStatusId)?.label);
-  const signFace = el('span', { class: `jc-ico sign ${signed}` }, icon(signed === 'no' ? 'x' : 'check'));
+  // The mark lies over a faint sheet of paper, so the icon reads as "the contract".
+  const sheet = icon('file');
+  sheet.classList.add('sheet');
+  const signFace = el('span', { class: `jc-ico sign ${signed}` }, sheet, icon(signed === 'no' ? 'x' : 'check'));
   // Payment: the ring fills green by the share received.
   const share = payShare(labelById(labels, money?.paymentStatusId)?.label, money);
   const payFace = el('span', { class: share >= 100 ? 'jc-ico pay full' : 'jc-ico pay' }, el('b', {}, '$'));

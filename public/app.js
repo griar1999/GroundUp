@@ -966,7 +966,7 @@ function attention(job, money) {
  * `estimate` was loaded, which the server allows only with financials.view.
  * @param may { edit: projects.edit, money: financials.view, moneyEdit: financials.edit }
  */
-function jobCard(job, money, labels, may, redraw, estimate) {
+function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   const late = job.nextDue && job.nextDue < today();
   const contract = money?.contractAmountCents ?? null;
   const opened = jobsView.open.has(job.id);
@@ -1057,6 +1057,8 @@ function jobCard(job, money, labels, may, redraw, estimate) {
     el(
       'div',
       { class: 'jc-head' },
+      // The handle for moving the card up or down the queue (see cardDrag).
+      move && el('button', { type: 'button', class: 'jb-grip jc-grip', 'aria-label': `Move ${job.name}. Drag, or press the up or down arrow key.`, title: 'Drag to move' }, icon('grip')),
       may.edit ? nameEdit(job, redraw) : el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name),
       dateEdit(job, may.edit, redraw),
     ),
@@ -1091,7 +1093,89 @@ function jobCard(job, money, labels, may, redraw, estimate) {
   );
   // The coloured edge is the phase's own colour.
   if (phase && PHASE_COLOR.test(phase.color ?? '')) node.style.setProperty('--rail', phase.color);
+  node.dataset.id = job.id;
+  if (move) cardDrag(node, job, move);
   return node;
+}
+
+/**
+ * Moving a job card up or down the queue. A finger drags the handle at the
+ * card's top left (anywhere else a finger scrolls the page); a mouse can also
+ * grab the card by any part that is not a control. The card follows the
+ * pointer, a line shows where it will land, the page scrolls near its top and
+ * bottom edge, and letting go saves the order (move -> PUT /api/projects/order).
+ * The handle also takes the up and down arrow keys.
+ */
+function cardDrag(node, job, move) {
+  const grip = node.querySelector('.jc-grip');
+  const others = () => [...node.parentNode.querySelectorAll('.card.job')].filter((c) => c !== node);
+  grip.addEventListener('keydown', (e) => {
+    const cards = [...node.parentNode.querySelectorAll('.card.job')];
+    const at = cards.indexOf(node);
+    if (e.key === 'ArrowUp' && at > 0) { e.preventDefault(); move(job.id, cards[at - 1].dataset.id, job.id, 'before'); }
+    if (e.key === 'ArrowDown' && at < cards.length - 1) { e.preventDefault(); move(job.id, cards[at + 1].dataset.id, job.id, 'after'); }
+  });
+  node.addEventListener('pointerdown', (down) => {
+    if (down.button !== 0) return;
+    const onGrip = down.target.closest('.jc-grip');
+    // Away from the handle, only a mouse on a quiet part of the closed card's face starts a move.
+    if (!onGrip && (down.pointerType !== 'mouse' || down.target.closest('a, button, select, input, .pick-over, .jc-body'))) return;
+    let moving = false;
+    let target = null; // { card, place }
+    let frame = 0;
+    let lastY = down.clientY;
+    const startScroll = window.scrollY;
+    const mark = (next) => {
+      target?.card.classList.remove('drop-before', 'drop-after');
+      target = next;
+      target?.card.classList.add(`drop-${target.place}`);
+    };
+    const place = () => {
+      node.style.transform = `translateY(${lastY - down.clientY + (window.scrollY - startScroll)}px)`;
+      const cards = others();
+      const below = cards.find((c) => { const r = c.getBoundingClientRect(); return lastY < r.top + r.height / 2; });
+      mark(below ? { card: below, place: 'before' } : cards.length > 0 ? { card: cards[cards.length - 1], place: 'after' } : null);
+    };
+    // Near the top or bottom edge the page scrolls, so a card can travel further than one screen.
+    const edge = () => {
+      const step = lastY < 90 ? -10 : lastY > window.innerHeight - 110 ? 10 : 0;
+      if (step !== 0) { window.scrollBy(0, step); place(); }
+      frame = requestAnimationFrame(edge);
+    };
+    const onMove = (e) => {
+      lastY = e.clientY;
+      if (!moving) {
+        if (Math.abs(e.clientY - down.clientY) < 6) return;
+        moving = true;
+        node.classList.add('dragging');
+        document.body.classList.add('card-moving');
+        frame = requestAnimationFrame(edge);
+      }
+      e.preventDefault();
+      place();
+    };
+    const end = (e) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      cancelAnimationFrame(frame);
+      if (!moving) return;
+      node.classList.remove('dragging');
+      document.body.classList.remove('card-moving');
+      node.style.transform = '';
+      const drop = target;
+      mark(null);
+      // The click that ends a mouse drag must not also press whatever lies under the pointer.
+      // A finger drag may send no click at all, so the guard is lifted again straight away.
+      const swallow = (click) => { click.stopPropagation(); click.preventDefault(); };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 60);
+      if (e.type === 'pointerup' && drop) move(job.id, drop.card.dataset.id, null, drop.place);
+    };
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
 }
 
 /** How far a contract is, from its signature label: 'yes' signed, 'sent' out for signature, 'no' otherwise ("CA - Pending", not sent, not set). */
@@ -1505,12 +1589,12 @@ async function jobsScreen(me, message) {
   const board = el('div', { class: 'groups' });
   // The grid needs room for its columns; below this width the board is cards.
   const wide = window.matchMedia('(min-width: 1100px)');
-  /** Puts one job just before another in the queue and saves the whole board's order. `focus`: the job whose handle keeps the keyboard. */
-  const move = async (id, beforeId, focus) => {
+  /** Puts one job just before (or, with place 'after', just after) another in the queue and saves the whole board's order. `focus`: the job whose handle keeps the keyboard. */
+  const move = async (id, beforeId, focus, place) => {
     const from = jobs.findIndex((j) => j.id === id);
     if (from < 0 || id === beforeId) return;
-    // Dragged downwards, the job lands just after the one it was dropped on; upwards, just before it.
-    const after = !focus && from < jobs.findIndex((j) => j.id === beforeId);
+    // A card says exactly where it was dropped (`place`). A grid row dragged downwards lands just after the one it was dropped on; upwards, just before it.
+    const after = place ? place === 'after' : !focus && from < jobs.findIndex((j) => j.id === beforeId);
     const [job] = jobs.splice(from, 1);
     jobs.splice(jobs.findIndex((j) => j.id === beforeId) + (after ? 1 : 0), 0, job);
     draw();
@@ -1583,7 +1667,8 @@ async function jobsScreen(me, message) {
       board.replaceChildren(el('p', { class: 'card meta center' }, text));
       return;
     }
-    const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id));
+    // Archived jobs have no queue, so their cards cannot be moved.
+    const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id), canEdit && !old ? move : null);
     // On a computer the board is a grid, one status per panel; a phone keeps the cards.
     if (wide.matches) {
       const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move };

@@ -860,6 +860,7 @@ function labelChip(label) {
 const SVG = 'http://www.w3.org/2000/svg';
 const ICONS = {
   pencil: 'M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4',
+  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
   shield: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4',
   plus: 'M12 5v14M5 12h14',
   filter: 'M4 6h16M7 12h10M10 18h4',
@@ -2602,7 +2603,8 @@ function needDollars(text, what) {
   return cents;
 }
 
-const hiddenChip = () => el('span', { class: 'chip' }, 'Hidden from crew');
+// A small lock instead of the words, to keep card heads on one line; the words are its label.
+const hiddenChip = () => el('span', { class: 'hid', role: 'img', 'aria-label': 'Hidden from crew', title: 'Hidden from crew' }, icon('lock'));
 
 /**
  * The Payments card on a job: the contract amount and the bills on it. Shown
@@ -2895,7 +2897,6 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
     { class: 'card', 'aria-label': 'Costs' },
     // The pencil only removes, so it is left out until there is a cost to remove.
     cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))], 'Add a cost', costs.length > 0),
-    count === 0 && el('p', { class: 'meta' }, canEdit ? 'No costs recorded yet.' : 'No costs recorded.'),
     problem,
     count > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row), checks.map(checkRow)),
     canEdit && adding.has(key) &&
@@ -3670,7 +3671,6 @@ function documentsCard(job, documents, canEdit, templates, money) {
     'section',
     { class: 'card', 'aria-label': 'Documents' },
     cardHead('Documents', key, canEdit, [hiddenChip()], 'Send a document for signature', false),
-    documents.length === 0 && el('p', { class: 'meta' }, canEdit ? 'No contracts or change orders yet.' : 'No contracts or change orders yet.'),
     documents.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Documents' }, documents.map(row)),
     canEdit && adding.has(key) &&
       addForm(

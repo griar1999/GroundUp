@@ -1120,6 +1120,11 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   // The coloured edge is the phase's own colour.
   if (phase && PHASE_COLOR.test(phase.color ?? '')) node.style.setProperty('--rail', phase.color);
   node.dataset.id = job.id;
+  // A tap on the card's face (not on one of its controls, nor inside the opened part) goes straight to the job's own screen.
+  node.addEventListener('click', (e) => {
+    if (e.target.closest('a, button, select, input, .pick-over, .jc-body')) return;
+    go(`#/jobs/${job.id}`);
+  });
   if (move) cardDrag(node, job, move);
   return node;
 }

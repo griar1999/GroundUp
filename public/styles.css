@@ -647,7 +647,7 @@ select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
    next; the arrow opens bid amount, payments and steps in place. The coloured
    left edge is the job's phase colour (--rail, set from script). */
 .jc-sec { display: flex; justify-content: space-between; margin: 6px 4px 0; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.card.job.jc { cursor: default; position: relative; gap: 6px; padding: 12px 8px 6px 16px; min-width: 0; }
+.card.job.jc { cursor: pointer; position: relative; gap: 6px; padding: 12px 8px 6px 16px; min-width: 0; }
 /* One-line text inside must not push the card wider than the phone. */
 .card.job.jc > :not(.jc-body) { min-width: 0; max-width: 100%; }
 .card.job.jc > .jc-body { min-width: 0; }
@@ -712,7 +712,7 @@ button.jc-undate svg { width: 13px; height: 13px; stroke-width: 2.6; }
 .jc-next.late, .jc-next.late b { color: var(--danger); }
 .jc .icon-btn { border-color: transparent; background: transparent; color: var(--action); flex: none; }
 .jc-foot .icon-btn[aria-expanded], .jc-end .icon-btn { color: var(--muted); }
-.jc-body { display: grid; gap: 0; margin: 0 -8px -6px -16px; padding: 0 8px 6px 16px; border-top: 1px solid var(--border); background: var(--bg); border-radius: 0 0 12px 12px; }
+.jc-body { cursor: default; display: grid; gap: 0; margin: 0 -8px -6px -16px; padding: 0 8px 6px 16px; border-top: 1px solid var(--border); background: var(--bg); border-radius: 0 0 12px 12px; }
 .jc-bid { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 8px 10px 0; border-bottom: 1px solid var(--border); }
 .jc-bid b { font-size: 19px; font-variant-numeric: tabular-nums; }
 .jc-lab { padding: 12px 0 2px; }
@@ -818,7 +818,6 @@ table.jb { width: 100%; border-collapse: collapse; }
 .card.job.jc.drop-before { box-shadow: 0 -4px 0 -1px var(--action); }
 .card.job.jc.drop-after { box-shadow: 0 4px 0 -1px var(--action); }
 body.card-moving { user-select: none; -webkit-user-select: none; cursor: grabbing; }
-@media (hover: hover) and (pointer: fine) { .card.job.jc { cursor: grab; } }
 
 /* Steps in the desktop grid: the delete icon is quiet until pointed at, and the last row is the box for a new step. */
 .jb .acts > span { align-items: center; gap: 2px; }

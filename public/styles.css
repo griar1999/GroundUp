@@ -27,6 +27,8 @@
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
+/* Nothing may make the page wider than the screen (a phone would zoom the whole app out). */
+html, body { overflow-x: clip; }
 body {
   margin: 0;
   background: var(--bg);
@@ -285,7 +287,11 @@ a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height
    over it, and one line that says which status is showing. A red dot on the
    icon means something needs attention. */
 .pick-over { position: relative; }
-.pick-over select { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; opacity: 0; cursor: pointer; }
+/* The invisible control must never be wider than what it lies over: iPhones
+   size a select by its longest choice and a date box by its own text unless
+   told otherwise, and one too-wide control makes the whole page zoom out. */
+.pick-over select, .pick-over input { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; -webkit-appearance: none; appearance: none; }
+.icon-btn.pick-over, .jc-date.pick-over { overflow: hidden; }
 .pick-over:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
 .pick-over.flagged::after { content: ""; position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
 .showing { margin: 0; font-size: 14px; font-weight: 600; display: flex; gap: 6px; }
@@ -654,7 +660,8 @@ select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
 .jc-head input.name { flex: 1 1 140px; min-height: 40px; padding: 0 8px; font-weight: 700; }
 .jc-date { flex: none; margin-left: auto; font-size: 14px; font-weight: 700; white-space: nowrap; }
 .jc-date.none { font-weight: 500; color: var(--muted); }
-.jc-date.pick-over input { position: absolute; inset: -8px 0; width: 100%; height: calc(100% + 16px); min-height: 0; opacity: 0; cursor: pointer; }
+/* Tall enough to tap; the date box inside is clipped to it. */
+.jc-date.pick-over { display: inline-flex; align-items: center; min-height: 40px; }
 .jc-who { font-size: 13.5px; color: var(--muted); padding-right: 8px; overflow-wrap: anywhere; }
 .jc-who b { color: var(--text); font-weight: 600; }
 .jc-who small { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; margin-right: 4px; }
@@ -664,7 +671,7 @@ select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
 .jc-slot:nth-child(3) { flex: 1.7 1 0; }
 .jc-ico, .jc-phase { position: relative; flex: none; }
 /* The select lying over an icon reaches past it, so the target is 40px tall. */
-.jc-ico.pick-over select, .jc-phase.pick-over select { inset: -5px -3px; width: calc(100% + 6px); height: calc(100% + 10px); }
+.jc-ico.pick-over select, .jc-phase.pick-over select { inset: -6px -3px; width: calc(100% + 6px); height: calc(100% + 12px); max-width: none; }
 .jc-ico { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; }
 /* Sheet and mark share the one grid cell, the mark on top, a little below the sheet's folded corner. */
 .jc-ico svg { grid-area: 1 / 1; width: 14px; height: 14px; stroke-width: 3.4; margin-top: 5px; }

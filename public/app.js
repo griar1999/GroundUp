@@ -1290,8 +1290,9 @@ function recountSteps(job, tasks) {
  * anywhere else, covers it again. The row only follows a sideways move, so
  * scrolling the page up and down still works. The button is also reached
  * with the Tab key, which uncovers it. Returns the wrapper to put in the list.
+ * Used across the app (owner's rule: deleting is always done by sliding).
  */
-function swipeToDelete(row, label, onDelete) {
+function swipeToDelete(row, label, onDelete, { fromInputs = false } = {}) {
   const WIDTH = 68; // how far the row slides, which is the button's width
   const del = el('button', { type: 'button', class: 'jc-del', 'aria-label': label, title: 'Delete', onclick: onDelete }, icon('trash'));
   const wrap = el('div', { class: 'jc-swipe' }, del, row);
@@ -1299,6 +1300,8 @@ function swipeToDelete(row, label, onDelete) {
   const set = (x, glide) => {
     row.style.transition = glide ? 'transform .15s ease' : 'none';
     row.style.transform = x > 0 ? `translateX(${x}px)` : '';
+    // The button is see-through until the row moves, so it never shows behind a card's rounded corners.
+    wrap.classList.toggle('sliding', x > 0);
   };
   const shut = (e) => {
     if (e && wrap.contains(e.target)) return;
@@ -1314,7 +1317,9 @@ function swipeToDelete(row, label, onDelete) {
   del.addEventListener('focus', () => { if (!open) show(); });
   del.addEventListener('blur', () => { if (open) shut(null); });
   row.addEventListener('pointerdown', (down) => {
-    if (down.button !== 0 || down.target.closest('select, input')) return;
+    // Rows made of text boxes (Settings) may be slid from a box with a finger; a mouse drag there selects text instead.
+    const onBox = down.target.closest('select, input');
+    if (down.button !== 0 || (onBox && !(fromInputs && down.pointerType !== 'mouse' && !down.target.closest('select, input[type=color], input[type=checkbox]')))) return;
     const from = open ? WIDTH : 0;
     let sideways = null; // decided by the first few pixels of the move
     const move = (e) => {
@@ -2173,12 +2178,7 @@ function jobSummary(job, labels, canEdit, reload) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Job details' },
-    el(
-      'div',
-      { class: 'head' },
-      el('div', { class: 'row' }, el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`), tintChip(labelById(labels, job.phaseId)), tintChip(labelById(labels, job.signatureStatusId))),
-      canEdit && iconButton('pencil', 'Edit job details', { href: `#/jobs/${job.id}/edit` }),
-    ),
+    holdHead(canEdit, `#/jobs/${job.id}/edit`, 'Edit job details', [el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`), tintChip(labelById(labels, job.phaseId)), tintChip(labelById(labels, job.signatureStatusId))]),
     canEdit && el('div', { class: 'grid-2 status' }, status('Phase', 'phase', 'phaseId'), status('Status', 'group', 'groupId')),
     el(
       'div',
@@ -2259,7 +2259,7 @@ function dateButton(date, time, label, onPick) {
 }
 
 /** The heading row of a job card: title, extras, then the add and edit icons. */
-function cardHead(title, key, canEdit, extras = [], addLabel = null, canRemove = true) {
+function cardHead(title, key, canEdit, extras = [], addLabel = null) {
   const toggle = (set) => () => {
     set.has(key) ? set.delete(key) : set.add(key);
     redraw();
@@ -2270,8 +2270,20 @@ function cardHead(title, key, canEdit, extras = [], addLabel = null, canRemove =
     { class: 'head' },
     el('div', { class: 'row' }, el('h2', {}, title), extras),
     canEdit && addLabel && iconButton('plus', addLabel, { 'aria-pressed': String(adding.has(key)), onclick: toggle(adding) }),
-    canEdit && canRemove && iconButton('pencil', `Edit ${title.toLowerCase()}`, { 'aria-pressed': String(editing.has(key)), onclick: toggle(editing) }),
   );
+}
+
+/**
+ * A card head with no pencil: holding it for a second (or clicking its title
+ * with a mouse) goes to the edit screen at `hash`. The title is also a real
+ * link with `label`, so the keyboard and screen readers reach the same place.
+ */
+function holdHead(canEdit, hash, label, [title, ...extras]) {
+  if (!canEdit) return el('div', { class: 'head' }, el('div', { class: 'row' }, title, extras));
+  const link = el('a', { class: 'hold-title', href: hash, 'aria-label': label, title: label, onclick: (e) => { if (e.pointerType && e.pointerType !== 'mouse') e.preventDefault(); } }, title);
+  const head = el('div', { class: 'head' }, el('div', { class: 'row' }, link, extras));
+  editOnHold(head, () => go(hash), { ms: LINE_HOLD.ms, words: '.none' });
+  return head;
 }
 
 /** An "add" form inside a card: its fields, then Save and Cancel. */
@@ -2336,12 +2348,24 @@ function lineEdit(key, name, fields, save, extras = []) {
 }
 
 /**
+ * A Settings row made of text boxes, made slidable: on a phone the row slides
+ * right (from anywhere, boxes included) to uncover delete. The row's own
+ * small trash (class mouse-only) stays for mouse users, who cannot slide a
+ * text box, and is what the slide-out button presses.
+ */
+function slideLi(li, label) {
+  const face = el('div', { class: `${li.className} face` });
+  face.append(...li.childNodes);
+  return el('li', { class: 'slide-li' }, swipeToDelete(face, label, () => face.querySelector('.mouse-only').click(), { fromInputs: true }));
+}
+
+/**
  * The face of a money line (tick, words, amount) wrapped so that sliding it
  * to the right uncovers the red delete button, the same way as a step on a
  * job card. People who may not change money get the plain face.
  */
-function lineSwipe(canEdit, name, parts, onDelete) {
-  const face = el('div', { class: 'line face' }, parts);
+function lineSwipe(canEdit, name, parts, onDelete, cls = 'line face') {
+  const face = el('div', { class: cls }, parts);
   return canEdit ? swipeToDelete(face, `Delete ${name}`, onDelete) : face;
 }
 
@@ -2510,7 +2534,7 @@ function schedule(job, canEdit, reload, files) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Schedule' },
-    cardHead('Schedule', key, canEdit, [], 'Add a step', false),
+    cardHead('Schedule', key, canEdit, [], 'Add a step'),
     problem,
     job.tasks.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Schedule' }, job.tasks.map(item)),
     canEdit && adding.has(key) &&
@@ -2548,7 +2572,7 @@ function crewCard(job, crew, canEdit, reload) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Crew' },
-    cardHead('Crew', key, canEdit, [], 'Choose who is on this job', false),
+    cardHead('Crew', key, canEdit, [], 'Choose who is on this job'),
     problem,
     !isEditing && on.length > 0 && el('div', { class: 'row' }, on.map((c) => el('span', { class: 'chip' }, c.name))),
     isEditing &&
@@ -2774,7 +2798,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
         { class: 'files', 'aria-label': `Payments received for ${p.title}` },
         mine.map((r) => {
           const words = `${dollars(r.amountCents)} · ${day(r.receivedOn)} · ${[PAID_BY[r.method], r.reference].filter(Boolean).join(' ')}`;
-          return el('li', {}, el('span', {}, words), iconButton('trash', `Remove the payment of ${words}`, { onclick: () => confirm(`Remove the payment of ${words}?`) && act(() => api('DELETE', `/api/receipts/${r.id}`)) }));
+          return el('li', {}, lineSwipe(true, `the payment of ${words}`, [el('span', {}, words)], () => confirm(`Remove the payment of ${words}?`) && act(() => api('DELETE', `/api/receipts/${r.id}`))));
         }),
       );
     const node = el(
@@ -2863,7 +2887,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     return form;
   };
 
-  const head = cardHead('Payments', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))], 'Add a change order or payment', false);
+  const head = cardHead('Payments', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))], 'Add a change order or payment');
   // Holding the head (or clicking the total with a mouse) opens the contract amount.
   if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { ms: LINE_HOLD.ms, words: '.amount.total' });
   return el(
@@ -2985,7 +3009,7 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Costs' },
-    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))], 'Add a cost', false),
+    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))], 'Add a cost'),
     problem,
     count > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row), checks.map(checkRow)),
     canEdit && adding.has(key) &&
@@ -3491,14 +3515,9 @@ function estimateCards(job, data, canEdit, reload) {
     });
     amount.addEventListener('change', save);
     comment.addEventListener('change', save);
-    return el(
-      'li',
-      { class: 'est-line' },
-      el('span', { class: 'est-item' }, line.item),
-      amount,
-      comment,
-      canEdit && line.custom && iconButton('trash', `Remove ${line.item}`, { onclick: () => attempt(async () => { await api('DELETE', `${at}/lines/${line.id}`); await reload(); }) }),
-    );
+    // A line added by hand is removed by sliding it (also from its boxes, with a finger); the form's own lines stay.
+    const face = el('div', { class: 'est-line face' }, el('span', { class: 'est-item' }, line.item), amount, comment);
+    return el('li', {}, canEdit && line.custom ? swipeToDelete(face, `Delete ${line.item}`, () => attempt(async () => { await api('DELETE', `${at}/lines/${line.id}`); await reload(); }), { fromInputs: true }) : face);
   };
 
   const sections = [...new Set(e.lines.map((l) => l.section))];
@@ -3768,7 +3787,7 @@ function documentsCard(job, documents, canEdit, templates, money) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Documents' },
-    cardHead('Documents', key, canEdit, [hiddenChip()], 'Send a document for signature', false),
+    cardHead('Documents', key, canEdit, [hiddenChip()], 'Send a document for signature'),
     documents.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Documents' }, documents.map(row)),
     canEdit && adding.has(key) &&
       addForm(
@@ -4250,14 +4269,6 @@ function checkForm(check, jobs, onDone) {
       { class: 'actions' },
       el('button', { type: 'submit', class: 'primary' }, 'Save'),
       el('button', { type: 'button', onclick: () => onDone() }, 'Cancel'),
-      check.id &&
-        iconButton('trash', `Remove check ${checkTitle(check)}`, {
-          onclick: async () => {
-            if (!confirm(`Remove the check "${checkTitle(check)}"?`)) return;
-            await api('DELETE', `/api/checks/${check.id}`);
-            await onDone();
-          },
-        }),
     ),
   );
   return form;
@@ -4303,7 +4314,7 @@ async function checksScreen(me, message) {
   const card = (c) => {
     if (canEdit && checksView.editing === c.id) return el('section', { class: 'card', 'aria-label': `Edit check ${checkTitle(c)}` }, checkForm(c, jobs, done));
     const filed = clipFor(clips, 'check', c.id, checkTitle(c), canEdit);
-    return el(
+    const face = el(
       'section',
       { class: 'card', 'aria-label': checkTitle(c) },
       el('div', { class: 'row' }, el('span', { class: 'name' }, checkTitle(c)), filed.clip, el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(c.amountCents))),
@@ -4312,12 +4323,20 @@ async function checksScreen(me, message) {
         { class: 'row' },
         c.projectId ? el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName) : el('span', { class: 'chip off' }, 'No job'),
         c.category && el('span', { class: 'chip tint' }, c.category),
-        el('span', { class: 'spacer' }),
-        canEdit && iconButton('pencil', `Edit check ${checkTitle(c)}`, { onclick: () => { checksView.editing = c.id; checksView.adding = false; redraw(); } }),
       ),
       el('span', { class: 'meta' }, [day(c.checkDate), c.description, c.invoice && `Inv ${c.invoice}`].filter(Boolean).join(' · ')),
       filed.list,
     );
+    if (!canEdit) return face;
+    // A check opens for changes after a one-second hold (or a mouse click on its name) and is removed by sliding its card.
+    editOnHold(face, () => { checksView.editing = c.id; checksView.adding = false; redraw(); }, { ms: LINE_HOLD.ms, words: '.name' });
+    const wrap = swipeToDelete(face, `Delete check ${checkTitle(c)}`, async () => {
+      if (!confirm(`Remove the check "${checkTitle(c)}"?`)) return;
+      await api('DELETE', `/api/checks/${c.id}`);
+      await done();
+    });
+    wrap.classList.add('card-swipe');
+    return wrap;
   };
 
   // Newest month first, each under its own total.
@@ -4467,14 +4486,6 @@ async function templatesScreen(me, which, message) {
         el('button', { type: 'submit', class: 'primary' }, 'Save'),
         el('a', { class: 'button', href: '#/settings/templates' }, 'Cancel'),
         iconButton('external', 'Preview', { onclick: showPreview }),
-        !adding && !isMessage &&
-          iconButton('trash', `Remove template ${t.name}`, {
-            onclick: async () => {
-              if (!confirm(`Remove the template "${t.name}"? Documents already sent keep their text.`)) return;
-              await api('DELETE', `/api/templates/${t.id}`);
-              go('#/settings/templates');
-            },
-          }),
       ),
     );
     return show(...top, el('main', { class: 'main' }, el('a', { class: 'back', href: '#/settings/templates' }, '‹ Templates'), el('section', { class: 'card', 'aria-label': adding ? 'New template' : `Template ${t.name}` }, form), preview));
@@ -4486,13 +4497,19 @@ async function templatesScreen(me, which, message) {
     el(
       'li',
       {},
-      el(
-        'a',
-        { class: 'line', href: `#/settings/templates/${t.id}`, 'aria-label': `Edit template ${t.name}` },
-        el('div', { class: 'what' }, el('b', {}, t.name), el('span', {}, t.kind === 'message' ? (t.slot === 'milestone_reminder' ? 'To owner and client' : 'To client') : DOC_KIND_WORDS[t.docKind])),
-        t.isStarter && el('span', { class: 'chip' }, 'Starter'),
-        icon('pencil'),
-      ),
+      // A tap opens the template; a document template is removed by sliding its row (messages are fixed and cannot be removed).
+      lineSwipe(t.kind !== 'message', `template ${t.name}`, [
+        el(
+          'a',
+          { class: 'line', href: `#/settings/templates/${t.id}`, 'aria-label': `Edit template ${t.name}` },
+          el('div', { class: 'what' }, el('b', {}, t.name), el('span', {}, t.kind === 'message' ? (t.slot === 'milestone_reminder' ? 'To owner and client' : 'To client') : DOC_KIND_WORDS[t.docKind])),
+          t.isStarter && el('span', { class: 'chip' }, 'Starter'),
+        ),
+      ], async () => {
+        if (!confirm(`Remove the template "${t.name}"? Documents already sent keep their text.`)) return;
+        await api('DELETE', `/api/templates/${t.id}`);
+        redraw();
+      }, 'face'),
     );
   const shown = templates.filter((t) => t.kind === tab);
   show(
@@ -4742,7 +4759,7 @@ function labelRow(label, index, list, word, reload, fail) {
   // One compact line: color, name, then move and remove. "Finished" is only
   // offered where it does something: on signature statuses it names the status
   // a job is given when its contract is signed (src/services/documents.js).
-  return el(
+  const li = el(
     'li',
     { class: 'phase' },
     el('input', { type: 'color', value: label.color, 'aria-label': `Color for ${label.label}`, onchange: (e) => save({ color: e.target.value }) }),
@@ -4760,6 +4777,7 @@ function labelRow(label, index, list, word, reload, fail) {
       iconButton('up', `Move ${label.label} up`, { disabled: index === 0, onclick: () => move(-1) }),
       iconButton('down', `Move ${label.label} down`, { disabled: index === list.length - 1, onclick: () => move(1) }),
       iconButton('trash', `Remove ${label.label}`, {
+        class: 'mouse-only',
         onclick: async () => {
           // Removing a label cannot be undone, so it is the one place that asks first.
           if (!confirm(`Remove the ${word} "${label.label}"? Jobs that use it are kept and simply lose this ${word}.`)) return;
@@ -4773,6 +4791,7 @@ function labelRow(label, index, list, word, reload, fail) {
       }),
     ),
   );
+  return slideLi(li, `Delete ${label.label}`);
 }
 
 /** One list of labels with its own "add" box. */
@@ -4826,7 +4845,7 @@ function milestonesCard(milestones, reload, steps) {
     await reload();
   };
   const row = (m, index) =>
-    el(
+    slideLi(el(
       'li',
       { class: 'phase' },
       el(
@@ -4836,6 +4855,7 @@ function milestonesCard(milestones, reload, steps) {
         el('input', { value: String(m.percent), inputmode: 'decimal', 'aria-label': `Percent for ${m.label}`, onchange: (e) => save(m, { percent: Number(e.target.value) }) }),
         el('span', { class: 'meta' }, '%'),
         iconButton('trash', `Remove ${m.label}`, {
+            class: 'mouse-only',
             onclick: async () => {
               try {
                 await api('DELETE', `/api/settings/milestones/${m.id}`);
@@ -4858,7 +4878,7 @@ function milestonesCard(milestones, reload, steps) {
             steps.map((s) => el('option', { value: s.id, selected: s.id === m.stepId }, s.label)),
           ),
         ),
-    );
+    ), `Delete ${m.label}`);
   const addForm = el(
     'form',
     {
@@ -5516,7 +5536,7 @@ async function statementScreen(me, id) {
       el('input', { name: 'note', 'aria-label': 'Note', placeholder: 'Note', maxlength: 200, value: l.note, autocomplete: 'off' }),
       el('button', { type: 'submit', class: 'primary' }, 'Save'),
     );
-    return el(
+    const node = el(
       'li',
       { class: 'tx' },
       el(
@@ -5524,11 +5544,13 @@ async function statementScreen(me, id) {
         { class: 'row' },
         el('span', { class: 'what' }, el('b', {}, l.description), el('span', { class: 'meta' }, [day(l.txnDate), l.checkNumber && `check ${l.checkNumber}`].filter(Boolean).join(' · '))),
         el('span', { class: l.amountCents > 0 ? 'amount in' : 'amount' }, dollars(l.amountCents)),
-        may && settled(l) && reconView.editing !== l.id && iconButton('pencil', `Change ${l.description}`, { onclick: () => { reconView.editing = l.id; redraw(); } }),
       ),
       chips,
       editor,
     );
+    // A settled line opens again after a one-second hold (or a mouse click on its words).
+    if (may && settled(l) && reconView.editing !== l.id) editOnHold(node, () => { reconView.editing = l.id; redraw(); }, LINE_HOLD);
+    return node;
   };
 
   const filter = (key, label) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String(reconView.filter === key), onclick: () => { reconView.filter = key; redraw(); } }, label, el('span', { class: 'count' }, String(shown[key].length)));
@@ -5645,7 +5667,6 @@ async function clientScreen(me, id, isEditing) {
     }
   };
   const key = `client:${id}`;
-  const editingContacts = editing.has(`${key}:contacts`);
   const where = [client.addressLine, [client.city, [client.region, client.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
   const reach = (phone, email) => [phone && iconButton('phone', `Call ${phone}`, { href: telHref(phone) }), email && iconButton('share', `Email ${email}`, { href: `mailto:${email}` })];
 
@@ -5662,13 +5683,14 @@ async function clientScreen(me, id, isEditing) {
             const data = Object.fromEntries(new FormData(f));
             await (contact ? api('PATCH', `/api/client-contacts/${contact.id}`, data) : api('POST', `/api/clients/${id}/contacts`, data));
             adding.delete(key);
+            if (contact) editing.delete(`contact:${contact.id}`);
             await reload();
           });
         },
       },
       el('div', { class: 'grid-2' }, el('label', {}, 'Name', el('input', { name: 'name', required: true, maxlength: 120, autocomplete: 'off', value: contact?.name ?? '' })), el('label', {}, 'Role', el('input', { name: 'title', maxlength: 80, autocomplete: 'off', value: contact?.title ?? '' }))),
       el('div', { class: 'grid-2' }, el('label', {}, 'Phone', el('input', { name: 'phone', maxlength: 40, type: 'tel', inputmode: 'tel', autocomplete: 'off', value: contact?.phone ?? '' })), el('label', {}, 'E-Mail', el('input', { name: 'email', maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none', autocomplete: 'off', value: contact?.email ?? '' }))),
-      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), !contact && el('button', { type: 'button', onclick: () => { adding.delete(key); reload(); } }, 'Cancel'), contact && iconButton('trash', `Remove ${contact.name}`, { onclick: () => confirm(`Remove the contact "${contact.name}"?`) && act(() => api('DELETE', `/api/client-contacts/${contact.id}`)) })),
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => { adding.delete(key); if (contact) editing.delete(`contact:${contact.id}`); reload(); } }, 'Cancel')),
     );
     return f;
   };
@@ -5676,7 +5698,7 @@ async function clientScreen(me, id, isEditing) {
   const details = el(
     'section',
     { class: 'card', 'aria-label': 'Client details' },
-    el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, client.name)), iconButton('pencil', 'Edit client details', { href: `#/clients/${id}/edit` })),
+    holdHead(true, `#/clients/${id}/edit`, 'Edit client details', [el('h2', {}, client.name)]),
     problem,
     (client.phone || client.email) && el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, client.phone || client.email), client.phone && client.email && el('span', { class: 'wrap' }, client.email)), reach(client.phone, client.email)),
     where && el('a', { class: 'meta', href: `https://maps.apple.com/?q=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener' }, where),
@@ -5684,6 +5706,15 @@ async function clientScreen(me, id, isEditing) {
     (client.paymentTerms || client.taxId) && el('span', { class: 'meta' }, [client.paymentTerms, client.taxId && `Tax ID ${client.taxId}`].filter(Boolean).join(' · ')),
     client.notes && el('p', { class: 'notes' }, client.notes),
   );
+
+  // A contact opens for changes after a one-second hold (or a mouse click on its words) and is removed by sliding it.
+  const contactRow = (k) => {
+    const rowKey = `contact:${k.id}`;
+    if (editing.has(rowKey)) return el('li', {}, contactForm(k));
+    const node = el('li', {}, lineSwipe(true, k.name, [el('div', { class: 'what' }, el('b', {}, k.name), el('span', { class: 'wrap' }, [k.title, k.email].filter(Boolean).join(' · '))), reach(k.phone, k.email)], () => confirm(`Remove the contact "${k.name}"?`) && act(() => api('DELETE', `/api/client-contacts/${k.id}`))));
+    editOnHold(node, () => { editing.add(rowKey); reload(); }, LINE_HOLD);
+    return node;
+  };
 
   const contacts = el(
     'section',
@@ -5693,12 +5724,11 @@ async function clientScreen(me, id, isEditing) {
       { class: 'head' },
       el('div', { class: 'row' }, el('h2', {}, 'Contacts')),
       iconButton('plus', 'Add a contact', { onclick: () => { adding.add(key); reload(); } }),
-      client.contacts.length > 0 && iconButton('pencil', editingContacts ? 'Done editing contacts' : 'Edit contacts', { 'aria-pressed': String(editingContacts), onclick: () => { editingContacts ? editing.delete(`${key}:contacts`) : editing.add(`${key}:contacts`); reload(); } }),
     ),
     adding.has(key) && contactForm(null),
     client.contacts.length > 0 &&
       el('ul', { class: 'lines', 'aria-label': 'Contacts' }, client.contacts.map((k) =>
-        el('li', {}, editingContacts ? contactForm(k) : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, k.name), el('span', { class: 'wrap' }, [k.title, k.email].filter(Boolean).join(' · '))), reach(k.phone, k.email))))),
+        contactRow(k))),
   );
 
   const sum = (label, cents, cls = '') => el('div', { class: `sum ${cls}`.trim() }, el('span', {}, label), el('b', {}, dollars(cents)));
@@ -5853,10 +5883,9 @@ function inviteSection(reload, invitations, created, jobs) {
       el(
         'ul',
         { class: 'list', 'aria-label': 'Pending invitations' },
+        // An invitation is cancelled by sliding its row.
         invitations.map((inv) =>
-          el(
-            'li',
-            {},
+          el('li', {}, lineSwipe(true, `invitation for ${inv.email}`, [
             el(
               'div',
               { class: 'row' },
@@ -5864,17 +5893,12 @@ function inviteSection(reload, invitations, created, jobs) {
               el('span', { class: 'chip' }, ROLE_LABELS[inv.role] ?? inv.role),
               inv.role === 'crew' && el('span', { class: 'chip' }, SCOPE_LABELS[inv.jobScope]),
               inv.jobName && el('span', { class: 'chip' }, inv.jobName),
-              el('span', { class: 'spacer' }),
-              iconButton('trash', `Cancel invitation for ${inv.email}`, {
-                  onclick: async (e) => {
-                    e.currentTarget.disabled = true;
-                    await api('DELETE', `/api/invitations/${inv.id}`).catch(() => {});
-                    await reload();
-                  },
-              }),
             ),
             el('span', { class: 'meta' }, `Pending · expires ${new Date(inv.expiresAt).toLocaleDateString()}`),
-          ),
+          ], async () => {
+            await api('DELETE', `/api/invitations/${inv.id}`).catch(() => {});
+            await reload();
+          }, 'face stack')),
         ),
       ),
   );

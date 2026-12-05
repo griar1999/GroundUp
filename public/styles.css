@@ -891,3 +891,8 @@ input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-varian
 .co-name:empty { display: none; }
 .line-edit .actions { flex-wrap: nowrap; }
 .line-edit .actions > button:not(.icon-btn) { flex: 1 1 0; min-width: 0; }
+
+/* A money line slides right to uncover its delete button (see lineSwipe). */
+.line > .jc-swipe, .line > .line.face { flex: 0 0 100%; min-width: 0; }
+.jc-swipe > .line.face { position: relative; background: var(--surface); touch-action: pan-y; }
+.line > .jc-swipe > button.jc-del { bottom: 0; }

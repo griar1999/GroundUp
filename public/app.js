@@ -2298,10 +2298,11 @@ const LINE_HOLD = { ms: 1000, words: '.what' };
 
 /**
  * A money line opened for changes (after a hold, or a mouse click on its
- * words): its fields as boxes, Save and Cancel, and a trash icon to remove the
- * line. `key` is the line's entry in `editing`; save(form) sends the change.
+ * words): its fields as boxes, Save and Cancel. Removing a line is done by
+ * sliding it (lineSwipe), not here. `key` is the line's entry in `editing`;
+ * save(form) sends the change.
  */
-function lineEdit(key, name, fields, save, remove, extras = []) {
+function lineEdit(key, name, fields, save, extras = []) {
   const close = () => { editing.delete(key); return redraw(); };
   const form = el(
     'form',
@@ -2321,10 +2322,19 @@ function lineEdit(key, name, fields, save, remove, extras = []) {
       { class: 'actions' },
       el('button', { type: 'submit', class: 'primary' }, 'Save'),
       el('button', { type: 'button', onclick: close }, 'Cancel'),
-      iconButton('trash', `Remove ${name}`, { onclick: () => submitting(form, async () => { if (await remove()) await close(); }) }),
     ),
   );
   return form;
+}
+
+/**
+ * The face of a money line (tick, words, amount) wrapped so that sliding it
+ * to the right uncovers the red delete button, the same way as a step on a
+ * job card. People who may not change money get the plain face.
+ */
+function lineSwipe(canEdit, name, parts, onDelete) {
+  const face = el('div', { class: 'line face' }, parts);
+  return canEdit ? swipeToDelete(face, `Delete ${name}`, onDelete) : face;
 }
 
 // --- Files clipped to a line ---------------------------------------------------
@@ -2766,11 +2776,16 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     const node = el(
       'li',
       { class: 'line' },
-      tick(p.receivedOn ? 'done' : p.billedOn ? 'now' : '', label, onTap),
-      el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
-      el('span', { class: p.receivedOn ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents)} due`)),
+      lineSwipe(canEdit, p.title, [
+        tick(p.receivedOn ? 'done' : p.billedOn ? 'now' : '', label, onTap),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
+        el('span', { class: p.receivedOn ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents)} due`)),
+      ], () => {
+        // Removing a line also removes the payments recorded on it, so it asks first.
+        if (confirm(`Remove the payment "${p.title}"?`)) act(() => api('DELETE', `/api/payments/${p.id}`));
+      }),
       filed.list,
-      // Opened: name and amount as boxes, each recorded payment with its own remove, and the line's trash.
+      // Opened: name and amount as boxes, and each recorded payment with its own remove.
       isEditing &&
         lineEdit(
           rowKey,
@@ -2782,11 +2797,6 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
             el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', value: (p.amountCents / 100).toFixed(2) })),
           ),
           (form) => api('PATCH', `/api/payments/${p.id}`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the amount') }),
-          async () => {
-            if (!confirm(`Remove the payment "${p.title}"?`)) return false;
-            await api('DELETE', `/api/payments/${p.id}`);
-            return true;
-          },
           [taken],
         ),
     );
@@ -2922,8 +2932,18 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
     const node = el(
       'li',
       { class: 'line' },
-      el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, c.description), filed.clip), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate)].filter(Boolean).join(' · '))),
-      el('span', { class: 'when' }, dollars(c.amountCents)),
+      lineSwipe(canEdit, c.description, [
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, c.description), filed.clip), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate)].filter(Boolean).join(' · '))),
+        el('span', { class: 'when' }, dollars(c.amountCents)),
+      ], async () => {
+        if (!confirm(`Remove the cost "${c.description}"?`)) return;
+        try {
+          await api('DELETE', `/api/costs/${c.id}`);
+          await reload();
+        } catch (err) {
+          problem.replaceChildren(notice(err.message, 'error'));
+        }
+      }),
       filed.list,
       isEditing &&
         lineEdit(
@@ -2940,11 +2960,6 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
             ),
           ],
           (form) => api('PATCH', `/api/costs/${c.id}`, { description: form.description.value, amountCents: needDollars(form.amount.value, 'the cost'), paidBy: form.paidBy.value, costDate: form.costDate.value || null }),
-          async () => {
-            if (!confirm(`Remove the cost "${c.description}"?`)) return false;
-            await api('DELETE', `/api/costs/${c.id}`);
-            return true;
-          },
         ),
     );
     if (canEdit && !isEditing) editOnHold(node, () => { editing.add(rowKey); redraw(); }, LINE_HOLD);

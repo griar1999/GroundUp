@@ -6290,6 +6290,10 @@ async function clientScreen(me, id, isEditing) {
     return f;
   };
 
+  const town = [client.city, [client.region, client.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const fact = (heading, value, ...icons) => el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), value), ...icons);
+  // Tax ID is on the client only for people allowed to see it (the server leaves it out otherwise).
+  const shorts = [['Billing e-mail', client.billingEmail], ['Terms', client.paymentTerms], ['Tax ID', client.taxId]].filter((t) => t[1]);
   const details = el(
     'section',
     { class: 'card', 'aria-label': 'Client details' },
@@ -6301,11 +6305,20 @@ async function clientScreen(me, id, isEditing) {
       iconButton(client.archived ? 'restore' : 'archive', client.archived ? 'Restore client' : 'Archive client', { onclick: () => act(async () => { await api('PATCH', `/api/clients/${id}`, { archived: !client.archived }); toast(client.archived ? 'Restored' : 'Archived'); }) }),
     ]),
     problem,
-    (client.phone || client.email) && el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, client.phone || client.email), client.phone && client.email && el('span', { class: 'wrap' }, client.email)), reach(client.phone, client.email)),
-    where && el('a', { class: 'meta', href: `https://maps.apple.com/?q=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener' }, where),
-    client.billingEmail && el('span', { class: 'meta wrap' }, `Billing e-mail · ${client.billingEmail}`),
-    (client.paymentTerms || client.taxId) && el('span', { class: 'meta' }, [client.paymentTerms, client.taxId && `Tax ID ${client.taxId}`].filter(Boolean).join(' · ')),
-    client.notes && el('p', { class: 'notes' }, client.notes),
+    // The detail-card standard (AGENTS.md): a small heading over each value, icons on the right.
+    el(
+      'div',
+      { class: 'job-sum' },
+      client.phone && fact('Phone', el('span', { class: 'js-val' }, client.phone), iconButton('phone', `Call ${client.phone}`, { href: telHref(client.phone) })),
+      client.email && fact('E-mail', el('span', { class: 'js-val' }, client.email), iconButton('mail', `Email ${client.email}`, { href: `mailto:${client.email}` })),
+      where && fact(
+        'Address',
+        el('span', { class: 'js-val' }, el('span', {}, client.addressLine || town), client.addressLine && town && el('span', {}, town)),
+        iconButton('pin', 'Open the address in maps', { href: `https://maps.apple.com/?q=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener' }),
+      ),
+      shorts.length > 0 && el('div', { class: 'js-row js-facts' }, shorts.map(([heading, value]) => el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), el('span', { class: 'js-val' }, value)))),
+      client.notes && fact('Notes', el('span', { class: 'js-val notes' }, client.notes)),
+    ),
   );
 
   // A contact opens for changes when its words are clicked and is removed by sliding it.

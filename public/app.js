@@ -4665,14 +4665,13 @@ async function dashboardScreen(me, message, loaded) {
   // Whole dollars from cents, for the narrow category lines.
   const whole = (cents) => `$${Math.round(cents / 100).toLocaleString()}`;
   const lateBy = sumBy(late, (t) => t.projectId, () => 1);
-  // Money tiles for the chosen period. Received = money that came in during it;
-  // Revenue = Received plus what was billed in it and is still unpaid; Cost = every cost dated in it. Amounts are cents.
+  // Money tiles for the chosen period. Received = money that came in during it; Cost = every cost dated in it. Amounts are cents.
   const thisMonth = now.slice(0, 7);
   const ym = dashView.month ?? thisMonth;
   const year = Number(now.slice(0, 4));
   const [from, to] = dashView.mode === 'ytd' ? [`${year}-01-01`, now] : dashView.mode === 'ly' ? [`${year - 1}-01-01`, `${year - 1}-12-31`] : [`${ym}-01`, `${ym}-31`];
   const inPeriod = (d) => Boolean(d) && d >= from && d <= to;
-  let waiting = 0;
+  let revenue = 0;
   let received = 0;
   let spent = 0;
   let billed = 0;
@@ -4688,10 +4687,13 @@ async function dashboardScreen(me, message, loaded) {
     topCats = [...sumBy(costs, (r) => r.category || (r.source === 'cost' ? 'Job costs' : 'No category'))].slice(0, 4);
     // Outstanding = everything billed and still unpaid today, whatever the period: it is what is owed now.
     owed = money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0);
-    waiting = money.lines.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn) && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn)).reduce((s, l) => s + l.amountCents, 0);
-    // Billed = everything billed in the period, paid or not: payment lines by their billed day
-    // (or received day when a line was paid without being billed), plus QuickBooks invoices, open and paid.
-    billed = money.lines.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn ?? l.receivedOn)).reduce((s, l) => s + l.amountCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn)).reduce((s, l) => s + l.amountCents, 0) + money.income.filter((r) => r.method === 'books' && inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
+    // Revenue = contract value (change orders are already inside the contract amount) of the jobs
+    // whose construction date falls in the period. Billed = everything billed so far on those same
+    // jobs, whenever it was billed, so the share reaches 100% once they are fully billed. A payment
+    // line received without being billed counts as billed; QuickBooks invoices count open and paid.
+    const started = new Set(live.filter((j) => inPeriod(j.startDate)).map((j) => j.id));
+    revenue = money.contracts.filter((c) => started.has(c.projectId)).reduce((s, c) => s + c.contractCents, 0);
+    billed = money.lines.filter((l) => started.has(l.projectId) && (l.billedOn || l.receivedOn)).reduce((s, l) => s + l.amountCents, 0) + money.openInvoices.filter((l) => started.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0) + money.income.filter((r) => r.method === 'books' && started.has(r.projectId)).reduce((s, r) => s + r.amountCents, 0);
     received = money.income.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
   }
   const setPeriod = (mode, month) => { dashView.mode = mode; if (month) dashView.month = month; dashboardScreen(me, null, data); };
@@ -4719,7 +4721,7 @@ async function dashboardScreen(me, message, loaded) {
       el(
         'div',
         { class: 'db-tiles' },
-        money && tile(dollars(waiting + received), 'Revenue', '#/reports/revenue-job', '', [sub(`Billed${share(billed, waiting + received)}`, dollars(billed))]),
+        money && tile(dollars(revenue), 'Revenue', '#/reports/contracts', '', [sub(`Billed${share(billed, revenue)}`, dollars(billed))]),
         money && tile(dollars(received), 'Received', '#/reports/revenue-list', 'ok', [sub('Outstanding', dollars(owed))]),
         money && tile(dollars(spent), `Total cost${share(spent, received)}`, '#/reports/costs-job'),
         money && el('a', { class: 'db-tile', href: '#/reports/costs-category', 'aria-label': 'Top cost categories' }, topCats.length === 0 ? el('small', {}, 'Categories') : topCats.map(([k, v]) => sub(k, whole(v.total)))),

@@ -1099,19 +1099,24 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       statusFace,
     ),
     track,
-    moneyLine,
-    bidLine,
     attention(job, money).filter((text) => !text.startsWith('Late:')).map((text) => el('span', { class: 'banner late' }, text)),
+    // One row closes the face: the money line and the next step stacked at the left, the mail and open arrows at the right.
     el(
       'div',
       { class: 'jc-foot' },
       el(
-        'span',
-        { class: late ? 'jc-next late' : 'jc-next' },
-        job.taskCount > 0 && `${job.doneCount} of ${job.taskCount}`,
-        job.nextDue && job.taskCount > 0 && ' · ',
-        job.nextDue && (late ? 'Late ' : 'Next '),
-        job.nextDue && el('b', {}, job.nextTitle),
+        'div',
+        { class: 'jc-info' },
+        moneyLine,
+        bidLine,
+        (job.taskCount > 0 || job.nextDue) && el(
+          'span',
+          { class: late ? 'jc-next late' : 'jc-next' },
+          job.taskCount > 0 && `${job.doneCount} of ${job.taskCount}`,
+          job.nextDue && job.taskCount > 0 && ' · ',
+          job.nextDue && (late ? 'Late ' : 'Next '),
+          job.nextDue && el('b', {}, job.nextTitle),
+        ),
       ),
       iconButton('mail', `E-mail about ${job.name}`, { href: mailAbout(job) }),
       iconButton(opened ? 'chevUp' : 'chevDown', opened ? `Close ${job.name}` : `Open ${job.name}`, { 'aria-expanded': String(opened), onclick: toggle }),
@@ -1558,6 +1563,7 @@ function jobBody(job, money, labels, may, redraw, estimate) {
   const clips = (n) => n > 0 && el('span', { class: 'jc-clip', title: `${n} ${n === 1 ? 'file' : 'files'}` }, icon('clip'), String(n));
   const tick = (state, label, onclick) => el('button', { type: 'button', class: `jc-tick ${state}`, 'aria-label': label, title: label, disabled: !onclick, onclick }, state === 'on' && icon('check'));
 
+  const openJob = iconButton('external', `Open ${job.name}`, { href: `#/jobs/${job.id}` });
   const contract = money?.contractAmountCents ?? null;
   if (may.money && (contract !== null || estimate || may.moneyEdit)) {
     body.append(el('div', { class: 'jc-bid' }, el('small', {}, 'Bid amount'), bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)));
@@ -1576,21 +1582,22 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     const billed = held.payments.filter((p) => p.billedOn || p.receivedOn);
     const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn);
     const showLater = jobsView.later.has(job.id);
+    const laterToggle = later.length > 0 && el(
+      'button',
+      { type: 'button', class: 'jc-more', 'aria-expanded': String(showLater), onclick: () => { if (showLater) jobsView.later.delete(job.id); else jobsView.later.add(job.id); redraw(); } },
+      icon(showLater ? 'chevUp' : 'chevDown'),
+      showLater ? 'Hide later payments' : `${later.length} later ${later.length === 1 ? 'payment' : 'payments'}`,
+    );
     // append() would print a missing part as the text "undefined" or "false", so those are dropped.
     body.append(...[
-      el('small', { class: 'jc-lab' }, 'Payments'),
+      // The heading row also carries the "later payments" toggle, so it takes no row of its own.
+      el('div', { class: 'jc-labrow' }, el('small', { class: 'jc-lab' }, 'Payments'), laterToggle),
       ...billed.map((p) => line(p, '')),
       next && el(
         'div',
         { class: 'jc-nextpay' },
         el('div', { class: 'jc-step' }, el('span', { class: 'jc-tick' }), el('span', { class: 't' }, el('b', {}, next.title), el('small', {}, 'Next · not billed')), el('span', { class: 'amt' }, dollars(next.amountCents)), iconButton('mail', `E-mail about ${next.title}`, { href: mailAbout(job, next.title) })),
         showLater && later.map((p) => line(p, 'later')),
-      ),
-      later.length > 0 && el(
-        'button',
-        { type: 'button', class: 'jc-more', 'aria-expanded': String(showLater), onclick: () => { if (showLater) jobsView.later.delete(job.id); else jobsView.later.add(job.id); redraw(); } },
-        icon(showLater ? 'chevUp' : 'chevDown'),
-        showLater ? 'Hide later payments' : `${later.length} later ${later.length === 1 ? 'payment' : 'payments'}`,
       ),
     ].filter(Boolean));
     if (may.moneyEdit) {
@@ -1645,7 +1652,8 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     });
   };
   if (held.tasks.length > 0 || may.edit) {
-    body.append(el('small', { class: 'jc-lab' }, 'Steps'), ...held.tasks.map(stepRow));
+    // The way into the job's full screen sits on the Steps heading row.
+    body.append(el('div', { class: 'jc-labrow' }, el('small', { class: 'jc-lab' }, 'Steps'), openJob), ...held.tasks.map(stepRow));
   }
   if (may.edit) {
     // A new step is typed straight into the list: Enter or the plus adds it (POST /api/projects/:id/tasks).
@@ -1671,8 +1679,8 @@ function jobBody(job, money, labels, may, redraw, estimate) {
     }
   }
 
-  // The way into the job's full screen. (Its status is changed on the card's face.)
-  body.append(el('div', { class: 'jc-end' }, el('span', { class: 'spacer' }), iconButton('external', `Open ${job.name}`, { href: `#/jobs/${job.id}` })));
+  // With no Steps heading to carry it, the way into the job's full screen gets a row of its own.
+  if (!openJob.parentNode) body.append(el('div', { class: 'jc-end' }, el('span', { class: 'spacer' }), openJob));
   return body;
 }
 

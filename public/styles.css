@@ -660,17 +660,21 @@ select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
 .jc-who small { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; margin-right: 4px; }
 .jc-stats { display: flex; align-items: center; gap: 6px; margin: 4px 8px 2px 0; min-height: 30px; }
 .jc-slot { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; }
+/* The phase is words, so its third is the widest. */
+.jc-slot:nth-child(3) { flex: 1.7 1 0; }
 .jc-ico, .jc-phase { position: relative; flex: none; }
 /* The select lying over an icon reaches past it, so the target is 40px tall. */
-.jc-ico.pick-over select, .jc-phase.pick-over select { inset: -7px -3px; width: calc(100% + 6px); height: calc(100% + 14px); }
-.jc-ico { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; }
-.jc-ico svg { width: 15px; height: 15px; stroke-width: 3; }
+.jc-ico.pick-over select, .jc-phase.pick-over select { inset: -5px -3px; width: calc(100% + 6px); height: calc(100% + 10px); }
+.jc-ico { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; }
+/* Sheet and mark share the one grid cell, the mark on top, a little below the sheet's folded corner. */
+.jc-ico svg { grid-area: 1 / 1; width: 14px; height: 14px; stroke-width: 3.4; margin-top: 5px; }
+.jc-ico svg.sheet { width: 24px; height: 24px; stroke-width: 1.5; margin-top: 0; opacity: .5; }
 .jc-ico.sign.yes { background: #dff3ea; color: #12805c; }
 .jc-ico.sign.sent { background: #fdebd0; color: #c2620a; }
 .jc-ico.sign.no { background: #fbe3e4; color: var(--danger); }
-.jc-ico.pay b { width: 16px; height: 16px; border-radius: 50%; background: var(--surface); display: grid; place-items: center; font-size: 11.5px; font-weight: 800; color: var(--muted); }
+.jc-ico.pay b { width: 22px; height: 22px; border-radius: 50%; background: var(--surface); display: grid; place-items: center; font-size: 13.5px; font-weight: 800; color: var(--muted); }
 .jc-ico.pay.full b { color: #12805c; }
-.jc-phase { flex: 0 1 auto; min-width: 0; max-width: 100%; height: 26px; padding: 0 10px; border-radius: 999px; display: inline-flex; align-items: center; font-size: 12.5px; font-weight: 700; background: var(--wash); }
+.jc-phase { flex: 0 1 auto; min-width: 0; max-width: 100%; height: 30px; padding: 0 10px; border-radius: 999px; display: inline-flex; align-items: center; font-size: 12.5px; font-weight: 700; background: var(--wash); }
 .jc-phase > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jc-phase.none { background: transparent; border: 1.5px dashed var(--border); color: var(--muted); font-weight: 600; }
 .jc-lab, .jc-bid small { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }

@@ -759,7 +759,8 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
       const provider = await connections.finishConnect((fn) => withSystem(db, fn), user.id, { state: c.req.query('state'), code: c.req.query('code'), realmId: c.req.query('realmId') }, connectors, originOf(c));
       return c.redirect(`/#/settings/connections/${provider}`);
     } catch (err) {
-      if (!(err instanceof HttpError)) console.error('Connection sign-in failed');
+      // The kind of failure only (our own error code or the error's class), never the state, code or tokens.
+      console.error(`Connection sign-in failed: ${err instanceof HttpError ? `${err.status} ${err.code}` : `${err?.name}: ${String(err?.message).replace(/\w+:\/\/\S+/g, "<address>").slice(0, 160)}`}`);
       return c.redirect('/#/settings/connections/failed');
     }
   });

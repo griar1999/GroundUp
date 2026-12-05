@@ -199,9 +199,13 @@ export function createConnectors(env = {}, fetchFn = fetch) {
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, client_id: env.MONDAY_CLIENT_ID, client_secret: env.MONDAY_CLIENT_SECRET, code_verifier: query.verifier ?? '' }),
         });
-        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Monday.com did not accept the sign-in. Try again.');
-        const tokens = { accessToken: (await res.json()).access_token };
-        if (!tokens.accessToken) throw new HttpError(502, 'connection_failed', 'Monday.com did not accept the sign-in. Try again.');
+        const answer = await res.json().catch(() => ({}));
+        const tokens = { accessToken: answer.access_token };
+        if (!res.ok || !tokens.accessToken) {
+          // Monday's own reason (an OAuth error name such as "invalid_grant"), never the code or a key, so a failed sign-in can be diagnosed from the logs.
+          console.error(`Monday.com token exchange refused: ${res.status} ${String(answer.error ?? '').slice(0, 60)} ${String(answer.error_description ?? '').slice(0, 160)}`);
+          throw new HttpError(502, 'connection_failed', 'Monday.com did not accept the sign-in. Try again.');
+        }
         // The account's name, when the app may read it; otherwise a plain label.
         const who = await this.query(tokens, 'query { me { account { name } } }').catch(() => ({}));
         return { tokens, accountLabel: who.me?.account?.name || 'Monday.com account' };

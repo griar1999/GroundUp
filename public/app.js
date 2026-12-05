@@ -2218,19 +2218,45 @@ function jobForm(job, labels, onSave, extra) {
       el('option', { value: '' }, none),
       byLabel(ofKind(labels, kind)).map((l) => el('option', { value: l.id, selected: l.id === job[name] }, l.label)),
     );
-  // The Client box offers the company's existing clients as you type; a new
-  // name makes a new client when the job is saved. Picking an existing one
-  // fills in its phone and email if those boxes are still empty.
-  const clientNames = el('datalist', { id: 'client-names' });
+  // Client: a list of the company's existing client profiles, because one client has many jobs
+  // and a phone shows no suggestions in a plain box. Picking one puts its name, phone and email
+  // on the job (the profile is where those are kept); "New client" swaps the list for a box to
+  // type a name, which makes a new profile when the job is saved (src/services/clients.js
+  // linkJobClient). The name travels in the hidden-or-shown `clientName` box either way.
+  const NEW_CLIENT = '__new';
+  const clientName = input('clientName', { maxlength: 120, 'aria-label': 'Client name', placeholder: 'New client name' });
+  const clientPick = el('select', { 'aria-label': 'Client' }, el('option', { value: '' }, job.clientName || 'No client'));
+  clientName.hidden = true;
   api('GET', '/api/clients').then((clients) => {
-    clientNames.replaceChildren(...clients.map((c) => el('option', { value: c.name })));
-    form.clientName.addEventListener('change', () => {
-      const found = clients.find((c) => c.name.toLowerCase() === form.clientName.value.trim().toLowerCase());
-      if (!found) return;
-      if (!form.clientPhone.value) form.clientPhone.value = found.phone;
-      if (!form.clientEmail.value) form.clientEmail.value = found.email;
+    // With no profiles yet there is nothing to choose from: just the box.
+    if (clients.length === 0) { clientPick.hidden = true; clientName.hidden = false; clientName.placeholder = ''; return; }
+    const current = clients.find((c) => c.name.toLowerCase() === (job.clientName ?? '').trim().toLowerCase());
+    clientPick.replaceChildren(
+      el('option', { value: '' }, 'No client'),
+      // A name on the job that has no profile yet stays selectable as it is.
+      job.clientName && !current ? el('option', { value: 'keep', selected: true }, job.clientName) : null,
+      ...clients.map((c) => el('option', { value: c.id, selected: c === current }, c.name)),
+      el('option', { value: NEW_CLIENT }, 'New client…'),
+    );
+    // Set outright as well: a list refilled after it is on the page does not always honour "selected".
+    clientPick.value = current ? current.id : job.clientName ? 'keep' : '';
+    clientPick.addEventListener('change', () => {
+      if (clientPick.value === NEW_CLIENT) {
+        clientPick.hidden = true;
+        clientName.hidden = false;
+        clientName.value = '';
+        form.clientPhone.value = '';
+        form.clientEmail.value = '';
+        clientName.focus();
+        return;
+      }
+      if (clientPick.value === 'keep') { clientName.value = job.clientName; return; }
+      const found = clients.find((c) => c.id === clientPick.value);
+      clientName.value = found?.name ?? '';
+      form.clientPhone.value = found?.phone ?? '';
+      form.clientEmail.value = found?.email ?? '';
     });
-  }, () => {});
+  }, () => { clientPick.hidden = true; clientName.hidden = false; });
   const notes = el('textarea', { name: 'notes', rows: 3, maxlength: 4000 }, job.notes ?? '');
   const form = el(
     'form',
@@ -2247,7 +2273,7 @@ function jobForm(job, labels, onSave, extra) {
     el('label', {}, 'Job name', input('name', { required: true, maxlength: 120 })),
     el('div', { class: 'grid-2' }, el('label', {}, 'Status', pick('groupId', 'group', 'No status')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Client', input('clientName', { maxlength: 120, list: 'client-names' }), clientNames), el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' }))),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Client', clientPick, clientName), el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' }))),
     el('label', {}, 'Client E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' })),
     el('div', { class: 'grid-2' }, el('label', {}, 'Client PM', input('clientPm', { maxlength: 120 })), el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' }))),
     el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' })),

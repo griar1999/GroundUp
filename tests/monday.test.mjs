@@ -19,10 +19,21 @@ const ITEMS = [
 ];
 
 async function setup() {
-  const asked = [];
+  const asked = Object.assign([], { refreshes: [], life: 3600 });
   const fakeMonday = async (url, init = {}) => {
     const u = String(url);
-    if (u.includes('oauth2/token')) { asked.verifier = init.body.get('code_verifier'); return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 }); }
+    // The older token address refuses the codes of a PKCE sign-in, as Monday's does.
+    if (u.includes('oauth2/token')) return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 401 });
+    if (u.includes('oauth_ms/oauth/token')) {
+      if (init.body.get('grant_type') === 'refresh_token') {
+        asked.refreshes.push(init.body.get('refresh_token'));
+        // Single-use: an old refresh token is refused.
+        if (init.body.get('refresh_token') !== `r${asked.refreshes.length}`) return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 401 });
+        return new Response(JSON.stringify({ access_token: 'tok', refresh_token: `r${asked.refreshes.length + 1}`, expires_in: asked.life }), { status: 200 });
+      }
+      asked.verifier = init.body.get('code_verifier');
+      return new Response(JSON.stringify({ access_token: 'tok', refresh_token: 'r1', expires_in: asked.life }), { status: 200 });
+    }
     const { query } = JSON.parse(init.body);
     asked.push({ query, auth: init.headers.authorization });
     if (query.includes('next_items_page')) return new Response(JSON.stringify({ data: { next_items_page: { cursor: null, items: ITEMS.slice(2) } } }), { status: 200 });
@@ -42,7 +53,7 @@ async function setup() {
     await app.request(`/api/connections/callback?state=${url.searchParams.get('state')}&code=good`, { headers: { 'x-test-user': user } });
     return url;
   };
-  return { call, connect, asked };
+  return { db, connectors, call, connect, asked };
 }
 
 test('an item becomes a job by its column titles; unknown labels are left empty', () => {
@@ -56,7 +67,7 @@ test('an item becomes a job by its column titles; unknown labels are left empty'
 });
 
 test('a board comes in once, as jobs with their schedule; roles and companies are kept apart', async () => {
-  const { call, connect, asked } = await setup();
+  const { db, connectors, call, connect, asked } = await setup();
   assert.equal((await call('alice', 'GET', '/api/monday')).status, 409, 'not connected yet');
   const url = await connect('alice');
   assert.equal(url.origin + url.pathname, 'https://auth.monday.com/oauth2/authorize');
@@ -72,7 +83,7 @@ test('a board comes in once, as jobs with their schedule; roles and companies ar
   assert.equal((await call('alice', 'POST', '/api/monday/import', { boardId: '5' })).status, 404);
   await call('alice', 'POST', '/api/projects', { name: 'existing JOB' });
   assert.deepEqual((await call('alice', 'POST', '/api/monday/import', { boardId: '77' })).body, { added: 2, duplicates: 1 });
-  assert.ok(asked.every((a) => a.auth === 'tok' && !/mutation/i.test(a.query)), 'reads only');
+  assert.ok(asked.every((a) => a.auth === 'Bearer tok' && !/mutation/i.test(a.query)), 'reads only');
   const jobs = (await call('alice', 'GET', '/api/projects')).body;
   const job = jobs.find((j) => j.name === 'UPS 8166');
   assert.deepEqual([job.city, job.clientName, job.startDate], ['Santa Clarita', 'The UPS Store', '2026-01-12']);
@@ -82,6 +93,14 @@ test('a board comes in once, as jobs with their schedule; roles and companies ar
   const plain = (await call('alice', 'GET', `/api/projects/${jobs.find((j) => j.name === 'UPS 8157').id}`)).body;
   assert.ok(plain.tasks.length > 0 && !plain.tasks.some((t) => t.title === 'Electrical Plans'));
   assert.deepEqual((await call('alice', 'POST', '/api/monday/import', { boardId: '77' })).body, { added: 0, duplicates: 3 });
+  // The access token is still good, so nothing was refreshed. Once it is about to
+  // run out, each use refreshes with the newest single-use refresh token.
+  assert.deepEqual(asked.refreshes, []);
+  asked.life = 60;
+  await db.query(`UPDATE connections SET token_cipher = $1 WHERE provider = 'monday'`, [await connectors.seal({ accessToken: 'tok', refreshToken: 'r1', expiresAt: Date.now() - 1000 })]);
+  assert.equal((await call('alice', 'GET', '/api/monday')).status, 200);
+  assert.equal((await call('alice', 'GET', '/api/monday')).status, 200);
+  assert.deepEqual(asked.refreshes, ['r1', 'r2'], 'the rotated refresh token was stored and used next');
   // The other company is not connected and has none of it.
   assert.equal((await call('bob', 'POST', '/api/monday/import', { boardId: '77' })).status, 409);
   assert.equal((await call('bob', 'GET', '/api/projects')).body.length, 0);

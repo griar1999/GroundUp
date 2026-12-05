@@ -187,34 +187,50 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
     },
     // Monday.com, read-only (boards:read), to bring a company's jobs over
-    // (src/services/monday.js). Monday's token does not expire and there is
-    // no refresh; disconnecting forgets it here, and the company can also
-    // remove Metivo under its Monday.com apps.
+    // (src/services/monday.js). Monday's OAuth 2.1: PKCE is required on
+    // sign-in, the code is exchanged at the oauth_ms token address (the older
+    // /oauth2/token answers "Invalid authorization code" for these codes), the
+    // access token expires, and the refresh token is single-use: each refresh
+    // hands back a new one that must be stored at once, because using an old
+    // one again makes Monday revoke the whole connection.
     monday: env.MONDAY_CLIENT_ID && env.MONDAY_CLIENT_SECRET && {
-      // Monday refuses a sign-in without PKCE ("code_challenge is required").
-      authorize: (state, redirect, challenge) => `https://auth.monday.com/oauth2/authorize?${new URLSearchParams({ client_id: env.MONDAY_CLIENT_ID, redirect_uri: redirect, state, code_challenge: challenge, code_challenge_method: 'S256' })}`,
-      async exchange(code, redirect, query = {}) {
-        const res = await fetchFn('https://auth.monday.com/oauth2/token', {
+      authorize: (state, redirect, challenge) => `https://auth.monday.com/oauth2/authorize?${new URLSearchParams({ client_id: env.MONDAY_CLIENT_ID, response_type: 'code', redirect_uri: redirect, state, code_challenge: challenge, code_challenge_method: 'S256' })}`,
+      // One token request (first exchange or refresh). @returns tokens with the time the access token runs out
+      async token(fields, problem) {
+        const res = await fetchFn('https://auth.monday.com/oauth_ms/oauth/token', {
           method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, client_id: env.MONDAY_CLIENT_ID, client_secret: env.MONDAY_CLIENT_SECRET, code_verifier: query.verifier ?? '' }),
+          headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+          body: new URLSearchParams({ ...fields, client_id: env.MONDAY_CLIENT_ID, client_secret: env.MONDAY_CLIENT_SECRET }),
         });
         const answer = await res.json().catch(() => ({}));
-        const tokens = { accessToken: answer.access_token };
-        if (!res.ok || !tokens.accessToken) {
+        if (!res.ok || !answer.access_token) {
           // Monday's own reason (an OAuth error name such as "invalid_grant"), never the code or a key, so a failed sign-in can be diagnosed from the logs.
-          console.error(`Monday.com token exchange refused: ${res.status} ${String(answer.error ?? '').slice(0, 60)} ${String(answer.error_description ?? '').slice(0, 160)}`);
-          throw new HttpError(502, 'connection_failed', 'Monday.com did not accept the sign-in. Try again.');
+          console.error(`Monday.com token request refused: ${res.status} ${String(answer.error ?? '').slice(0, 60)} ${String(answer.error_description ?? '').slice(0, 160)}`);
+          throw new HttpError(502, 'connection_failed', problem);
         }
+        // A missing lifetime is treated as short, so the next use refreshes rather than trusting a stale token.
+        return { accessToken: answer.access_token, refreshToken: answer.refresh_token ?? fields.refresh_token ?? null, expiresAt: Date.now() + (Number(answer.expires_in) > 0 ? Number(answer.expires_in) : 300) * 1000 };
+      },
+      async exchange(code, redirect, query = {}) {
+        const tokens = await this.token({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: query.verifier ?? '' }, 'Monday.com did not accept the sign-in. Try again.');
         // The account's name, when the app may read it; otherwise a plain label.
         const who = await this.query(tokens, 'query { me { account { name } } }').catch(() => ({}));
         return { tokens, accountLabel: who.me?.account?.name || 'Monday.com account' };
       },
+      /** Whether the access token is still good for a couple of minutes. */
+      fresh: (tokens) => Number(tokens.expiresAt) - Date.now() > 120_000 || !tokens.refreshToken,
+      refresh(tokens) {
+        return this.token({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken }, 'Monday.com needs to be connected again.');
+      },
       // Read-only: one GraphQL query. Monday answers 200 with "errors" when a query is refused.
       async query(tokens, query, variables = {}) {
-        const res = await fetchFn('https://api.monday.com/v2', { method: 'POST', headers: { authorization: tokens.accessToken, 'content-type': 'application/json', 'api-version': '2024-10' }, body: JSON.stringify({ query, variables }) });
-        const body = res.ok ? await res.json().catch(() => null) : null;
-        if (!body || body.errors || body.error_message || !body.data) throw new HttpError(502, 'connection_failed', res.status === 401 || res.status === 403 ? 'Monday.com needs to be connected again.' : 'Monday.com could not be read. Try again.');
+        const res = await fetchFn('https://api.monday.com/v2', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/json', 'api-version': '2025-04' }, body: JSON.stringify({ query, variables }) });
+        const body = await res.json().catch(() => null);
+        if (!res.ok || !body || body.errors || body.error_message || !body.data) {
+          // The kind of refusal only (status and Monday's error code), for the logs.
+          console.error(`Monday.com query refused: ${res.status} ${String(body?.error_code ?? body?.errors?.[0]?.extensions?.code ?? '').slice(0, 60)} ${String(body?.error_message ?? body?.errors?.[0]?.message ?? '').slice(0, 160)}`);
+          throw new HttpError(502, 'connection_failed', res.status === 401 || res.status === 403 ? 'Monday.com needs to be connected again.' : 'Monday.com could not be read. Try again.');
+        }
         return body.data;
       },
     },

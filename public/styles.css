@@ -876,7 +876,7 @@ button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
 /* Files under a line: one tight row each, the "attach another" plus at the end of the last row. */
 .files { margin: 0; padding-left: 0; gap: 0; display: flex; flex-wrap: wrap; align-items: center; }
 .files li { flex: 1 1 100%; }
-.files li:has(> .icon-btn:only-child) { flex: 0 0 auto; margin: -40px 40px 0 auto; }
+.files li:has(> .icon-btn:only-child) { flex: 0 0 auto; margin: -40px 0 0 auto; position: relative; }
 .files li:nth-last-child(2):has(~ li > .icon-btn:only-child) .link { padding-right: 40px; }
 
 /* A money line opened for changes sits under the line, full width; its trash stays icon-sized. */
@@ -937,3 +937,7 @@ button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
 .jc-nextpay { margin-top: 2px; }
 .jc-add { padding: 4px 8px 4px 0; }
 .jc-body { padding-bottom: 4px; }
+
+/* Files slide to delete too: under a paperclip, and in the Files card. */
+.files li > .jc-swipe, .files li > .line.face, .lines > li > .jc-swipe { flex: 1 1 100%; min-width: 0; }
+.files li .line.face { padding: 0; }

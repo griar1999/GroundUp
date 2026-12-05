@@ -2441,15 +2441,12 @@ function clipFor(ctx, kind, id, name, canEdit) {
             el(
               'li',
               {},
-              el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`, f.fileName).catch(ctx.fail) }, f.fileName),
-              canEdit &&
-                iconButton('trash', `Remove ${f.fileName}`, {
-                  onclick: async () => {
-                    if (!confirm(`Remove the file "${f.fileName}"?`)) return;
-                    await api('DELETE', `/api/attachments/${f.id}`).catch(ctx.fail);
-                    await ctx.reload();
-                  },
-                }),
+              // Sliding the file's name to the right uncovers its delete button.
+              lineSwipe(canEdit, f.fileName, [el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`, f.fileName).catch(ctx.fail) }, f.fileName)], async () => {
+                if (!confirm(`Remove the file "${f.fileName}"?`)) return;
+                await api('DELETE', `/api/attachments/${f.id}`).catch(ctx.fail);
+                await ctx.reload();
+              }),
             ),
           ),
           canEdit && el('li', {}, iconButton('plus', `Attach another file to ${name}`, { onclick: () => picker.click() })),
@@ -2462,7 +2459,6 @@ function clipFor(ctx, kind, id, name, canEdit) {
     list replaces separate "scheduled" date and "delivered" status columns. */
 function schedule(job, canEdit, reload, files) {
   const key = `${job.id}:schedule`;
-  const isEditing = canEdit && editing.has(key);
   const problem = el('div', {});
   const act = async (work) => {
     try {
@@ -2483,39 +2479,39 @@ function schedule(job, canEdit, reload, files) {
     const late = !task.isDone && task.dueDate && task.dueDate < today();
     const word = task.isDone ? 'Done' : late ? 'Late' : task.dueDate === today() ? 'Today' : task.dueDate ? 'Scheduled' : 'Not scheduled';
     const state = task.dueTime && !task.isDone ? `${word} · ${clock(task.dueTime)}` : word;
-    return el(
+    // Held for a second (or its words clicked with a mouse) a step's name opens as a box; sliding it right deletes it.
+    const rowKey = `task:${task.id}`;
+    const isEditing = canEdit && editing.has(rowKey);
+    const node = el(
       'li',
       { class: 'line' },
-      tick(
-        task.isDone ? 'done' : task === current ? 'now' : '',
-        canEdit ? (task.isDone ? `Mark ${task.title} not done` : `Mark ${task.title} done`) : `${task.title}: ${state}`,
-        canEdit && (() => patch(task, { isDone: !task.isDone })),
-      ),
-      el(
-        'div',
-        { class: 'what' },
-        el(
-          'div',
-          { class: 'title' },
-          isEditing
-            ? el('input', { value: task.title, maxlength: 200, 'aria-label': `Name of step ${task.title}`, onchange: (e) => (e.target.value.trim() ? patch(task, { title: e.target.value }) : reload()) })
-            : el('b', {}, task.title),
-          filed.clip,
+      lineSwipe(canEdit, task.title, [
+        tick(
+          task.isDone ? 'done' : task === current ? 'now' : '',
+          canEdit ? (task.isDone ? `Mark ${task.title} not done` : `Mark ${task.title} done`) : `${task.title}: ${state}`,
+          canEdit && (() => patch(task, { isDone: !task.isDone })),
         ),
-        el('span', { class: late ? 'flag' : '' }, state),
-      ),
-      canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
-      isEditing && iconButton('trash', `Remove ${task.title}`, { onclick: () => act(() => api('DELETE', `/api/tasks/${task.id}`)) }),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: late ? 'flag' : '' }, state)),
+        canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
+      ], () => act(() => api('DELETE', `/api/tasks/${task.id}`))),
       filed.list,
+      isEditing &&
+        lineEdit(
+          rowKey,
+          task.title,
+          el('label', {}, 'Step', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off', value: task.title })),
+          (form) => api('PATCH', `/api/tasks/${task.id}`, { title: form.title.value }),
+        ),
     );
+    if (canEdit && !isEditing) editOnHold(node, () => { editing.add(rowKey); redraw(); }, LINE_HOLD);
+    return node;
   };
 
   return el(
     'section',
     { class: 'card', 'aria-label': 'Schedule' },
-    cardHead('Schedule', key, canEdit, [], 'Add a step'),
+    cardHead('Schedule', key, canEdit, [], 'Add a step', false),
     problem,
-    job.tasks.length === 0 && el('p', { class: 'meta' }, canEdit ? 'Nothing on the schedule yet.' : 'Nothing on the schedule.'),
     job.tasks.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Schedule' }, job.tasks.map(item)),
     canEdit && adding.has(key) &&
       addForm(
@@ -2534,10 +2530,11 @@ function schedule(job, canEdit, reload, files) {
 }
 
 /** Who is on the job. Crew limited to "only assigned jobs" see a job only
-    when they are listed here; the pencil opens the whole team to tick. */
+    when they are listed here; the plus opens the whole team to tick. */
 function crewCard(job, crew, canEdit, reload) {
   const key = `${job.id}:crew`;
-  const isEditing = canEdit && editing.has(key);
+  // The plus in the head opens the whole team to tick, and closes it again.
+  const isEditing = canEdit && adding.has(key);
   const problem = el('div', {});
   const toggle = async (person) => {
     try {
@@ -2551,9 +2548,8 @@ function crewCard(job, crew, canEdit, reload) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Crew' },
-    cardHead('Crew', key, canEdit),
+    cardHead('Crew', key, canEdit, [], 'Choose who is on this job', false),
     problem,
-    !isEditing && on.length === 0 && el('p', { class: 'meta' }, 'Nobody is on this job yet.'),
     !isEditing && on.length > 0 && el('div', { class: 'row' }, on.map((c) => el('span', { class: 'chip' }, c.name))),
     isEditing &&
       el(
@@ -3595,7 +3591,6 @@ async function uploadFile(path, folder, file) {
  */
 function filesCard(o) {
   const canAdd = o.canAdd.length > 0;
-  const isEditing = editing.has(o.key);
   const all = [...o.files, ...(o.extra ?? [])];
   const folder = filesView[o.key] ?? '';
   const shown = folder ? all.filter((f) => f.folder === folder) : all;
@@ -3644,22 +3639,16 @@ function filesCard(o) {
     return el(
       'li',
       {},
-      el(
-        'div',
-        { class: 'line' },
-        el('button', { type: 'button', class: 'file-open', 'aria-label': `Open ${file.fileName}`, onclick: open }, mark, words),
-        isEditing && o.canRemove(file) && iconButton('trash', `Remove ${file.fileName}`, {
-          onclick: async () => {
-            if (!confirm(`Remove "${file.fileName}"?`)) return;
-            try {
-              await api('DELETE', `/api/files/${file.id}`);
-              await o.reload();
-            } catch (err) {
-              problem.replaceChildren(notice(err.message, 'error'));
-            }
-          },
-        }),
-      ),
+      // A file this person may remove slides to the right to uncover its delete button.
+      lineSwipe(o.canRemove(file), file.fileName, [el('button', { type: 'button', class: 'file-open', 'aria-label': `Open ${file.fileName}`, onclick: open }, mark, words)], async () => {
+        if (!confirm(`Remove "${file.fileName}"?`)) return;
+        try {
+          await api('DELETE', `/api/files/${file.id}`);
+          await o.reload();
+        } catch (err) {
+          problem.replaceChildren(notice(err.message, 'error'));
+        }
+      }),
     );
   };
 
@@ -3675,7 +3664,6 @@ function filesCard(o) {
       { class: 'head' },
       el('div', { class: 'row' }, el('h2', {}, o.title), o.chip),
       canAdd && iconButton('plus', 'Add files', { 'aria-pressed': String(adding.has(o.key)), onclick: toggle(adding) }),
-      o.files.some(o.canRemove) && iconButton('pencil', `Edit ${o.title.toLowerCase()}`, { 'aria-pressed': String(isEditing), onclick: toggle(editing) }),
     ),
     problem,
     el('div', { class: 'filters', role: 'group', 'aria-label': 'Folder' }, pill('', 'All'), Object.entries(o.folders).map(([k, label]) => pill(k, label))),

@@ -995,3 +995,48 @@ tr.grid-edit .jc-edit .when { flex: 3 1 0; }
 .jc-sec > span:last-child { color: #fff; }
 .jb-title { background: linear-gradient(90deg, #dfe6f3 30%, #0b1f44); border-radius: 11px 11px 0 0; color: #0b1f44; }
 .jb-title .count { color: #33415c; }
+
+/* The Job tab (jobSummary): rows of 40px with the words left and icons right. */
+.job-sum { gap: 0; }
+.js-row { display: flex; align-items: center; gap: 8px; min-height: 40px; min-width: 0; border-bottom: 1px solid var(--border); }
+.job-sum > .js-row:last-child, .js-row.add { border-bottom: 0; }
+.js-row .spacer { flex: 1; }
+.js-row.top .jc-status { margin-left: 0; }
+.js-words { flex: 1 1 0; min-width: 0; font-size: 15px; color: inherit; text-decoration: none; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 0 6px; align-items: center; }
+.js-words small { flex-basis: 100%; color: var(--muted); font-size: 12.5px; }
+.js-words .chip { margin: 2px 0; }
+button.js-jump { width: 100%; padding: 4px 0; background: none; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+button.js-jump:last-child { border-bottom: 0; }
+button.js-jump > svg { flex: none; width: 20px; height: 20px; transform: rotate(-90deg); color: var(--muted); }
+.js-jump .jc-track { flex-basis: 100%; margin: 4px 0 2px; }
+.js-notes p { margin: 0; padding: 5px 0; font-size: 15px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.js-notes:empty { display: none; }
+.js-row.add input { flex: 1 1 0; min-width: 0; }
+.job-sum textarea { width: 100%; }
+
+/* Job tabs, condensed (owner-approved mock-up): card titles are small labels,
+   adding is one row at the foot of a list, and tab-named headings are dropped. */
+.panel .card .head h2 { font-size: 12px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.quick-add { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 0 2px; }
+.quick-add input { flex: 1 1 0; min-width: 0; min-height: 40px; }
+.quick-add input.qa-amt { flex: 0 0 88px; width: 88px; text-align: right; }
+.quick-add input.qa-cat { flex: 0 1 30%; }
+.quick-add .icon-btn { flex: none; color: var(--accent, #1d5fe0); }
+.quick-add button.qa-words { display: block; flex: 1 1 0; min-height: 40px; padding: 0; background: none; border: 0; text-align: left; font: inherit; color: var(--muted); cursor: pointer; }
+.est-adder .quick-add { flex-wrap: wrap; }
+.est-adder .quick-add input.qa-cat { flex: 1 1 100%; }
+.card > small.jc-lab { display: block; padding: 6px 0 2px; }
+/* Folder chips stay on one row and scroll sideways inside the card. */
+.files-card .filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -4px 4px; padding: 2px 4px; }
+.files-card .filters::-webkit-scrollbar { display: none; }
+.files-card .filters .filter { flex: none; }
+/* Estimate: type, size and due day on one row without labels above them. */
+.est-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.est-head label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.est-head select { width: auto; border-radius: 999px; font-weight: 700; }
+.est-head label.sf input { width: 76px; text-align: right; }
+.est-head label.due { margin-left: auto; }
+.est-head label.due input { width: auto; }
+.est-sf b { color: var(--text, #0b1f44); }
+.est-total { font-size: 22px; }
+.card[aria-label="Amount"] .pay { flex-wrap: wrap; }

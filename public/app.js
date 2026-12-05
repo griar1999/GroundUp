@@ -2289,52 +2289,135 @@ async function editJobScreen(me, id) {
   );
 }
 
-/** The job at a glance. Everyone sees this; people who can change jobs get a pencil. */
 /** A phone number as a link the phone can dial: digits and a leading + only. */
 const telHref = (phone) => `tel:${phone.replace(/(?!^\+)[^0-9]/g, '')}`;
 
-function jobSummary(job, labels, canEdit, reload) {
-  const fact = (label, value) => value && el('div', {}, el('span', {}, label), value);
-  // Where the job stands is changed right here, without opening the edit form.
-  const status = (label, kind, field) => {
+/**
+ * The Job tab's cards: the job at a glance. Everyone on the job sees it.
+ *  1. Where it stands: phase and status pills (changed in place, PATCH
+ *     /api/projects/:id), the construction date, the address with a map
+ *     link, and the client and the client's PM with call and e-mail icons.
+ *     Clicking the written details opens the edit screen (#/jobs/:id/edit).
+ *  2. One line each for Money, Schedule and Files that jumps to that tab.
+ *     Money is passed only for people who may see it (financials.view), so
+ *     the line is simply absent for crew and outside collaborators.
+ *  3. Updates: the job's notes, one line per update. A new update is added
+ *     as a dated line at the end; clicking the words opens them all to edit.
+ * `glance` is { money, fileCount, openTab(key) } from jobScreen.
+ */
+function jobSummary(job, labels, canEdit, reload, glance) {
+  const patch = async (body) => {
+    try {
+      await api('PATCH', `/api/projects/${job.id}`, body);
+    } catch (err) {
+      toast(err.message);
+    }
+    await reload();
+  };
+  // A pill that is its own picker: one tap opens the choices.
+  const pill = (name, kind, field, cls) => {
     const options = ofKind(labels, kind);
-    if (options.length === 0) return null;
+    const current = labelById(labels, job[field]);
+    if (!current && (!canEdit || options.length === 0)) return null;
+    const face = el('span', { class: current ? cls : `${cls} none`, title: `${name}: ${current?.label ?? 'not set'}` }, el('span', {}, current?.label ?? name));
+    if (kind === 'phase' && current && PHASE_COLOR.test(current.color ?? '')) face.style.background = `${current.color}40`;
+    if (!canEdit || options.length === 0) return face;
     const pick = el(
       'select',
-      {
-        'aria-label': label,
-        onchange: async () => {
-          await api('PATCH', `/api/projects/${job.id}`, { [field]: pick.value || null });
-          await reload();
-        },
-      },
+      { 'aria-label': name, onchange: () => patch({ [field]: pick.value || null }) },
       el('option', { value: '' }, 'Not set'),
       byLabel(options).map((o) => el('option', { value: o.id, selected: o.id === job[field] }, o.label)),
     );
-    return el('label', {}, label, pick);
+    face.classList.add('pick-over');
+    face.append(pick);
+    return face;
   };
-  return el(
-    'section',
-    { class: 'card', 'aria-label': 'Job details' },
-    holdHead(canEdit, `#/jobs/${job.id}/edit`, 'Edit job details', [el('h2', {}, job.name), job.jobNumber && el('span', { class: 'chip' }, `#${job.jobNumber}`), tintChip(labelById(labels, job.phaseId)), tintChip(labelById(labels, job.signatureStatusId))]),
-    canEdit && el('div', { class: 'grid-2 status' }, status('Phase', 'phase', 'phaseId'), status('Status', 'group', 'groupId')),
-    el(
-      'div',
-      { class: 'facts' },
-      fact('Client', job.clientName && (job.clientId && canEdit ? el('a', { href: `#/clients/${job.clientId}` }, job.clientName) : job.clientName)),
-      fact('Client Phone', job.clientPhone && el('a', { href: telHref(job.clientPhone) }, job.clientPhone)),
-      fact('Client E-Mail', job.clientEmail && el('a', { class: 'wrap', href: `mailto:${job.clientEmail}` }, job.clientEmail)),
-      fact('Client PM', job.clientPm),
-      fact('PM Phone', job.clientPmPhone && el('a', { href: telHref(job.clientPmPhone) }, job.clientPmPhone)),
-      fact('PM E-Mail', job.clientPmEmail && el('a', { class: 'wrap', href: `mailto:${job.clientPmEmail}` }, job.clientPmEmail)),
-      fact('City', [job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')),
-      fact('Type', labelById(labels, job.typeId)?.label),
-      fact('Address', job.address),
-      !canEdit && fact('Status', labelById(labels, job.groupId)?.label),
-      fact('Dates', dateRange(job)),
-    ),
-    job.notes && el('p', { class: 'notes' }, job.notes),
+  const edit = `#/jobs/${job.id}/edit`;
+  // Written details lead to the edit screen for people who may change the job.
+  const words = (content, label) => (canEdit ? el('a', { class: 'js-words', href: edit, 'aria-label': label, title: label }, content) : el('span', { class: 'js-words' }, content));
+  const place = [job.address, job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const person = (name, note, phone, email, label) => (name || phone || email) && el(
+    'div',
+    { class: 'js-row' },
+    words([name || label, el('small', {}, note)], `Edit ${label.toLowerCase()}`),
+    phone && iconButton('phone', `Call ${name || label}`, { href: telHref(phone) }),
+    email && iconButton('mail', `E-mail ${name || label}`, { href: `mailto:${email}` }),
   );
+  const tags = [job.jobNumber && `#${job.jobNumber}`, labelById(labels, job.typeId)?.label, labelById(labels, job.signatureStatusId)?.label, job.endDate && `Ends ${day(job.endDate)}`].filter(Boolean);
+  const details = el(
+    'section',
+    { class: 'card job-sum', 'aria-label': 'Job details' },
+    el('div', { class: 'js-row top' }, pill('Phase', 'phase', 'phaseId', 'jc-phase'), pill('Status', 'group', 'groupId', 'jc-status'), el('span', { class: 'spacer' }), dateEdit(job, canEdit, reload)),
+    (place || canEdit) && el(
+      'div',
+      { class: 'js-row' },
+      words(place || el('small', {}, 'Address'), 'Edit address'),
+      place && iconButton('pin', 'Open the address in maps', { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener' }),
+    ),
+    person(job.clientName, 'Client', job.clientPhone, job.clientEmail, 'Client') || (canEdit && el('div', { class: 'js-row' }, words(el('small', {}, 'Client'), 'Edit client'))),
+    person(job.clientPm, 'Client PM', job.clientPmPhone, job.clientPmEmail, 'Client PM'),
+    tags.length > 0 && el('div', { class: 'js-row' }, words(tags.map((t) => el('span', { class: 'chip' }, t)), 'Edit job details')),
+  );
+
+  // One line per tab, so nobody opens a tab only to see where the job stands.
+  const jump = (key, title, body) => el('button', { type: 'button', class: 'js-row js-jump', 'aria-label': `${title}: open`, onclick: () => glance.openTab(key) }, el('span', { class: 'js-words' }, title, body), icon('chevDown'));
+  const money = glance.money;
+  const contract = money?.contractAmountCents ?? null;
+  const tasks = job.tasks ?? [];
+  const next = tasks.find((t) => !t.isDone);
+  const glanceCard = el(
+    'section',
+    { class: 'card job-sum', 'aria-label': 'At a glance' },
+    money && jump('money', 'Money', [
+      contract > 0 && el('span', { class: 'jc-track' }, [[money.receivedCents, 'on'], [money.waitingCents, 'bill'], [Math.max(contract - money.receivedCents - money.waitingCents, 0), '']].filter(([n]) => n > 0).map(([n, c]) => { const seg = el('i', { class: c }); seg.style.flexGrow = String(n); return seg; })),
+      el('small', {}, contract === null ? 'No amount yet' : `${dollars(money.receivedCents)} received of ${dollars(contract)}`),
+    ]),
+    jump('schedule', 'Schedule', el('small', {}, tasks.length === 0 ? 'No steps yet' : [`${tasks.filter((t) => t.isDone).length} of ${tasks.length}`, next?.title, next?.dueDate && day(next.dueDate)].filter(Boolean).join(' · '))),
+    jump('files', 'Files', el('small', {}, glance.fileCount === 1 ? '1 file' : `${glance.fileCount} files`)),
+  );
+
+  // Updates are the job's notes: one update per line, newest at the end.
+  const noteKey = `${job.id}:notes`;
+  const lines = (job.notes ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  let updates = null;
+  if (lines.length > 0 || canEdit) {
+    let listing;
+    if (canEdit && editing.has(noteKey)) {
+      const box = el('textarea', { 'aria-label': 'Updates', rows: String(Math.max(lines.length + 1, 3)), maxlength: '4000' }, job.notes ?? '');
+      let over = false;
+      const finish = async (save) => {
+        if (over) return;
+        over = true;
+        editing.delete(noteKey);
+        if (save && box.value !== (job.notes ?? '')) return patch({ notes: box.value });
+        await reload();
+      };
+      // Leaving the box saves; Escape puts the words back as they were.
+      box.addEventListener('blur', () => finish(true));
+      box.addEventListener('keydown', (e) => { if (e.key === 'Escape') finish(false); });
+      setTimeout(() => box.focus(), 0);
+      listing = box;
+    } else {
+      listing = el('div', { class: 'js-notes' }, lines.map((l) => el('p', {}, l)));
+      if (canEdit) editOnHold(listing, () => { editing.add(noteKey); reload(); }, { words: null });
+    }
+    const fresh = canEdit && el('input', { 'aria-label': 'New update', placeholder: 'Add an update', maxlength: '300', enterkeyhint: 'done' });
+    const add = () => {
+      const text = fresh.value.trim();
+      if (!text) return fresh.focus();
+      // The day goes in front so the list reads as a dated log.
+      patch({ notes: [...(job.notes ? [job.notes.trimEnd()] : []), `${day(today())}: ${text}`].join('\n') });
+    };
+    fresh?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    updates = el(
+      'section',
+      { class: 'card job-sum', 'aria-label': 'Updates' },
+      el('small', { class: 'jc-lab' }, 'Updates'),
+      listing,
+      fresh && el('div', { class: 'js-row add' }, fresh, iconButton('plus', 'Add update', { onclick: add })),
+    );
+  }
+  return [details, glanceCard, updates].filter(Boolean);
 }
 
 // Which cards are open for editing, as "<job id>:<card>". Kept while the job
@@ -2418,6 +2501,38 @@ function holdHead(canEdit, hash, label, [title, ...extras]) {
   if (!canEdit) return el('div', { class: 'head' }, el('div', { class: 'row' }, title, extras));
   const link = el('a', { class: 'hold-title', href: hash, 'aria-label': label, title: label }, title);
   return el('div', { class: 'head' }, el('div', { class: 'row' }, link, extras));
+}
+
+/**
+ * Adding in one row, used at the foot of a list: a box for the name, an
+ * optional box for dollars, and a plus. Enter in the name moves to the
+ * amount (or adds, when there is none); Enter in the amount or the plus adds.
+ * onAdd(name, cents) does the saving; cents is null when the amount is left
+ * blank and undefined is never passed (a figure that is not money is refused
+ * here with a toast).
+ */
+function quickAdd({ label, placeholder, amount = false, onAdd }) {
+  const name = el('input', { 'aria-label': label, placeholder, maxlength: '200', autocomplete: 'off', enterkeyhint: amount ? 'next' : 'done' });
+  const money = amount ? el('input', { class: 'qa-amt', 'aria-label': `${label}: amount`, placeholder: '$', inputmode: 'decimal', autocomplete: 'off', enterkeyhint: 'done' }) : null;
+  let busy = false;
+  const add = async () => {
+    const text = name.value.trim();
+    if (!text) return name.focus();
+    const cents = money ? parseDollars(money.value) : null;
+    if (cents === undefined) { toast('Enter the amount as a number, for example 5000 or 5000.50.'); return money.focus(); }
+    if (busy) return;
+    busy = true;
+    try {
+      await onAdd(text, cents);
+    } catch (err) {
+      toast(err.message);
+    }
+    busy = false;
+  };
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (money && name.value.trim()) money.focus(); else add(); } });
+  money?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  // The box is named by `label` ("New step") and the plus by `placeholder` ("Add a step"), so the two are told apart by name.
+  return el('div', { class: 'quick-add' }, name, money, iconButton('plus', placeholder, { onclick: add }));
 }
 
 /** An "add" form inside a card: its fields, then Save and Cancel. */
@@ -2673,7 +2788,6 @@ function clipFor(ctx, kind, id, name, canEdit) {
 /** The job's schedule: its steps in order, each with a tick and a date. One
     list replaces separate "scheduled" date and "delivered" status columns. */
 function schedule(job, canEdit, reload, files) {
-  const key = `${job.id}:schedule`;
   const problem = el('div', {});
   const act = async (work) => {
     try {
@@ -2708,6 +2822,7 @@ function schedule(job, canEdit, reload, files) {
         ),
         el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: late ? 'flag' : '' }, state)),
         canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
+        !task.isDone && iconButton('mail', `E-mail about ${task.title}`, { href: mailAbout(job, task.title) }),
       ], () => act(() => api('DELETE', `/api/tasks/${task.id}`))),
       filed.list,
       isEditing &&
@@ -2725,22 +2840,10 @@ function schedule(job, canEdit, reload, files) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Schedule' },
-    cardHead('Schedule', key, canEdit, [], 'Add a step'),
     problem,
     job.tasks.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Schedule' }, job.tasks.map(item)),
-    canEdit && adding.has(key) &&
-      addForm(
-        key,
-        [
-          el('label', {}, 'Step', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' })),
-          // Optional, but a day always comes with its time of day.
-          el('label', {}, 'Date and time', el('input', { name: 'when', type: 'datetime-local' })),
-        ],
-        async (form) => {
-          const [d, t] = form.when.value.split('T');
-          await api('POST', `/api/projects/${job.id}/tasks`, { title: form.title.value, dueDate: d || null, dueTime: d ? t.slice(0, 5) : null });
-        },
-      ),
+    // A new step is typed at the foot of the list; its day is set from the step's own date button.
+    canEdit && quickAdd({ label: 'New step', placeholder: 'Add a step', onAdd: (title) => act(() => api('POST', `/api/projects/${job.id}/tasks`, { title })) }),
   );
 }
 
@@ -2947,7 +3050,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
           ? `Billed ${day(p.billedOn)}`
           : invoices && p.invoiceStep ? `Invoice when ${p.invoiceStep}` : 'Not billed';
     const part = !p.receivedOn && p.paidCents > 0 ? ` · ${dollars(p.paidCents)} paid` : '';
-    const state = `${p.isChangeOrder ? 'Change order · ' : ''}${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${part}`;
+    const state = `${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${part}`;
     // The paper plane sends the line's invoice to the client: one that is
     // waiting for approval, or a new one for a line with no step (a change
     // order). Sending one again is kept behind the pencil.
@@ -3078,63 +3181,55 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     return form;
   };
 
-  const head = cardHead('Payments', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))], 'Add a change order or payment');
+  const head = cardHead('Amount', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))]);
   // Clicking the total opens the contract amount.
   if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { words: '.amount.total' });
-  return el(
+  // The contract and how much of it has come in: a small card of its own above the lines.
+  const amountCard = el(
     'section',
-    { class: 'card', 'aria-label': 'Payments' },
+    { class: 'card', 'aria-label': 'Amount' },
     head,
     contractForm,
-    contract !== null &&
-      el('span', { class: 'pay' }, el('span', {}, `Received ${contract ? Math.round((received / contract) * 100) : 0}%`), bar(received, contract), el('span', {}, `${dollars(received)} of ${dollars(contract)}`)),
+    contract !== null && el('span', { class: 'pay' }, bar(received, contract), el('span', {}, `${dollars(received)} received of ${dollars(contract)}`)),
+  );
+  // Change orders add to the contract and are not payments of it, so the two are listed
+  // under their own headings, each with its own box for adding (POST /api/projects/:id/payments).
+  const shares = payments.filter((p) => !p.isChangeOrder);
+  const changes = payments.filter((p) => p.isChangeOrder);
+  const adder = (label, placeholder, changeOrder) => canEdit && contract !== null && quickAdd({
+    label,
+    placeholder,
+    amount: true,
+    onAdd: async (title, cents) => {
+      if (cents === null) throw new Error('Enter the amount.');
+      await api('POST', `/api/projects/${job.id}/payments`, { title, amountCents: cents, changeOrder });
+      await reload();
+    },
+  });
+  const linesCard = contract !== null && el(
+    'section',
+    { class: 'card', 'aria-label': 'Payments' },
+    el('small', { class: 'jc-lab' }, 'Payments'),
     problem,
-    payments.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, payments.map(row)),
-    canEdit && owed > 0 && !receiving.has(job.id) && el('button', { type: 'button', class: 'primary wide', onclick: () => { receiving.set(job.id, ''); reload(); } }, 'Record payment'),
-    canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
+    shares.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, shares.map(row)),
     // With milestones set up, one tap splits the contract by them. Without,
     // the same spot leads to where they are set up (Settings).
-    canEdit && payments.length === 0 && contract !== null && milestones.length > 0 &&
+    canEdit && shares.length === 0 && milestones.length > 0 &&
       el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Use Milestone Payments'),
-    canEdit && payments.length === 0 && contract !== null && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
+    canEdit && shares.length === 0 && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
       el('a', { class: 'link', href: '#/settings/milestones' }, 'Setup Milestone Payments'),
-    canEdit && adding.has(key) &&
-      addForm(
-        key,
-        [
-          // Two different things are added here, so the form says which:
-          // a change order is extra money on top of the contract, a payment
-          // is a share of the contract (deposit, progress payment).
-          el(
-            'label',
-            {},
-            'Type',
-            el(
-              'select',
-              {
-                name: 'lineType',
-                onchange: (e) => {
-                  e.target.form.title.placeholder = e.target.value === 'change' ? 'Change order 1' : 'Deposit';
-                },
-              },
-              // Once the contract is split into payments, what gets added later is usually a change order.
-              el('option', { value: 'change', selected: payments.length > 0 }, 'Change order (adds to contract)'),
-              el('option', { value: 'share', selected: payments.length === 0 }, 'Payment (part of contract)'),
-            ),
-          ),
-          el(
-            'div',
-            { class: 'grid-2' },
-            el('label', {}, 'Name', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: payments.length > 0 ? 'Change order 1' : 'Deposit' })),
-            el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
-          ),
-        ],
-        async (form) => {
-          await api('POST', `/api/projects/${job.id}/payments`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the amount'), changeOrder: form.lineType.value === 'change' });
-        },
-      ),
+    adder('New payment', 'Add a payment', false),
+    (changes.length > 0 || canEdit) && el('small', { class: 'jc-lab' }, 'Change orders'),
+    changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row)),
+    adder('New change order', 'Add a change order', true),
+    // The payment form opens from a billed line's circle (see onTap above).
+    canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
   );
+  return [amountCard, linesCard].filter(Boolean);
 }
+
+// What was typed into a Costs card's quick row, by card key, carried into the full form the plus opens.
+const costDraft = new Map();
 
 /** The Costs card on a job: what was spent and who paid. Same audience as Payments. */
 function costsCard(job, costs, canEdit, reload, files, checks) {
@@ -3200,18 +3295,26 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Costs' },
-    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))], 'Add a cost'),
+    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))]),
     problem,
     count > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row), checks.map(checkRow)),
+    // The name and amount are typed in one row; the plus then opens the rest
+    // (who paid, the day, whether it is a change order) with those two filled in.
+    canEdit && !adding.has(key) && quickAdd({
+      label: 'New cost',
+      placeholder: 'Add a cost',
+      amount: true,
+      onAdd: (description, cents) => { costDraft.set(key, { description, amount: cents === null ? '' : (cents / 100).toFixed(2) }); adding.add(key); redraw(); },
+    }),
     canEdit && adding.has(key) &&
       addForm(
         key,
         [
-          el('label', {}, 'Cost', el('input', { name: 'description', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Electrical permit' })),
+          el('label', {}, 'Cost', el('input', { name: 'description', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Electrical permit', value: costDraft.get(key)?.description ?? '' })),
           el(
             'div',
             { class: 'grid-3' },
-            el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
+            el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: costDraft.get(key)?.amount ?? '' })),
             el('label', {}, 'Paid by', el('input', { name: 'paidBy', maxlength: 80, autocomplete: 'off' })),
             el('label', {}, 'Date', el('input', { name: 'costDate', type: 'date', value: today() })),
           ),
@@ -3320,6 +3423,7 @@ async function jobScreen(me, id, message) {
     // What QuickBooks holds for this job (null until the job is linked there). The page still opens if this fails.
     canSeeMoney ? api('GET', `/api/projects/${id}/quickbooks`).catch(() => null) : null,
   ]);
+  const boardMoney = money ? (await api('GET', '/api/project-money').catch(() => [])).find((m) => m.projectId === id) : null;
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
     const y = window.scrollY;
@@ -3335,11 +3439,19 @@ async function jobScreen(me, id, message) {
   const worksSteps = ['crew', 'guest'].includes(me.current.role);
   if (!pageTab[tabKey] && worksSteps) pageTab[tabKey] = 'schedule';
   const { row: tabRow, panels } = tabbed(tabKey, [
-    ['job', 'Job', [jobSummary(job, statuses, canEdit, reload), crewCard(job, crew, canEdit, reload)]],
+    ['job', 'Job', [
+      ...jobSummary(job, statuses, canEdit, reload, {
+        // The board's own totals (received and waiting, QuickBooks included), so this line always agrees with the job's card.
+        money: money && boardMoney ? { ...money, ...boardMoney } : null,
+        fileCount: files.length + folderFiles.length,
+        openTab: async (key) => { pageTab[tabKey] = key; await jobScreen(me, id); window.scrollTo(0, 0); },
+      }),
+      crewCard(job, crew, canEdit, reload),
+    ]],
     estimate && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
     ['schedule', 'Schedule', [schedule(job, canEdit, reload, files)]],
     (money || documents) && ['money', 'Money', [
-      money && paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0),
+      ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
       ...(books ? quickbooksCards(books) : []),
@@ -3669,9 +3781,9 @@ function estimateCards(job, data, canEdit, reload) {
   });
   const lock = canEdit ? {} : { disabled: true };
   header.append(
-    el('label', {}, 'Type', el('select', { name: 'kind', onchange: saveHeader, ...lock }, el('option', { value: 'budget', selected: e.kind === 'budget' }, 'Budget'), el('option', { value: 'firm', selected: e.kind === 'firm' }, 'Firm'))),
-    el('label', {}, 'Size (SF)', el('input', { name: 'sizeSf', inputmode: 'numeric', value: e.sizeSf ?? '', onchange: saveHeader, ...lock })),
-    el('label', {}, 'Bid due', el('input', { name: 'dueDate', type: 'date', value: e.dueDate ?? '', onchange: saveHeader, ...lock })),
+    el('label', {}, el('select', { name: 'kind', 'aria-label': 'Type', onchange: saveHeader, ...lock }, el('option', { value: 'budget', selected: e.kind === 'budget' }, 'Budget'), el('option', { value: 'firm', selected: e.kind === 'firm' }, 'Firm'))),
+    el('label', { class: 'sf' }, el('input', { name: 'sizeSf', 'aria-label': 'Size (SF)', placeholder: 'Size', inputmode: 'numeric', value: e.sizeSf ?? '', onchange: saveHeader, ...lock }), 'SF'),
+    el('label', { class: 'due' }, 'Bid due', el('input', { name: 'dueDate', type: 'date', value: e.dueDate ?? '', onchange: saveHeader, ...lock })),
   );
   const flagsOf = (lines) => ESTIMATE_FLAGS.filter(([, pattern]) => lines.some((l) => pattern.test(l.comment)));
   const summaryCard = el(
@@ -3682,12 +3794,13 @@ function estimateCards(job, data, canEdit, reload) {
       { class: 'row' },
       totalNode,
       el('span', { class: 'spacer' }),
+      el('span', { class: 'meta est-sf' }, 'Per SF ', perSf),
       canEdit && fileInput,
       canEdit && iconButton('up', 'Fill from an Excel bid', { onclick: () => fileInput.click() }),
       formInput,
       iconButton('down', 'Download on an Excel form', { onclick: () => formInput.click() }),
     ),
-    el('div', { class: 'row' }, el('span', { class: 'chip' }, e.templateName), flagsOf(e.lines).map(([name, pattern, tone]) => el('span', { class: `chip ${tone}`.trim() }, `${name} ${e.lines.filter((l) => pattern.test(l.comment)).length}`)), el('span', { class: 'spacer' }), el('span', { class: 'meta' }, 'Per SF '), perSf),
+    el('div', { class: 'row' }, el('span', { class: 'chip' }, e.templateName), flagsOf(e.lines).map(([name, pattern, tone]) => el('span', { class: `chip ${tone}`.trim() }, `${name} ${e.lines.filter((l) => pattern.test(l.comment)).length}`))),
     header,
     problem,
   );
@@ -3745,30 +3858,21 @@ function estimateCards(job, data, canEdit, reload) {
     );
   });
 
-  const addForm = canEdit && el(
-    'form',
-    {
-      class: 'form est-add',
-      'aria-label': 'Add a line',
-      onsubmit: (ev) => {
-        ev.preventDefault();
-        submitting(addForm, async () => {
-          const bidCents = parseDollars(addForm.elements.amount.value) ?? 0;
-          if (bidCents === undefined) throw new Error('Enter the amount as a number, for example 5000 or 5000.50.');
-          await api('POST', `${at}/lines`, { category: addForm.elements.category.value, item: addForm.elements.lineItem.value, bidCents });
-          await reload();
-        });
-      },
+  // A line added by hand: its category (existing ones are offered), its name and its bid, in one row.
+  const category = el('input', { class: 'qa-cat', 'aria-label': 'Category', placeholder: 'Category', list: 'est-categories', maxlength: '120', autocomplete: 'off' });
+  const adder = canEdit && quickAdd({
+    label: 'New line',
+    placeholder: 'Add a line',
+    amount: true,
+    onAdd: async (item, cents) => {
+      if (!category.value.trim()) { category.focus(); throw new Error('Enter the category.'); }
+      await api('POST', `${at}/lines`, { category: category.value, item, bidCents: cents ?? 0 });
+      await reload();
     },
-    el('datalist', { id: 'est-categories' }, [...new Set(e.lines.map((l) => l.category))].map((c) => el('option', { value: c }))),
-    el('label', {}, 'Category', el('input', { name: 'category', list: 'est-categories', required: true, maxlength: 120, autocomplete: 'off' })),
-    // Not named "item": form.elements.item is the collection's own method.
-    el('label', {}, 'Item', el('input', { name: 'lineItem', required: true, maxlength: 200, autocomplete: 'off' })),
-    el('label', {}, 'Bid', el('input', { name: 'amount', inputmode: 'decimal', placeholder: '0.00', autocomplete: 'off' })),
-    el('button', { type: 'submit', class: 'primary' }, 'Save'),
-  );
+  });
+  if (adder) adder.prepend(el('datalist', { id: 'est-categories' }, [...new Set(e.lines.map((l) => l.category))].map((c) => el('option', { value: c }))), category);
   refresh();
-  return [summary, ...sectionCards, addForm && el('section', { class: 'card', 'aria-label': 'Add a line' }, el('h2', {}, 'Add a line'), addForm)];
+  return [summary, ...sectionCards, adder && el('section', { class: 'card est-adder', 'aria-label': 'Add a line' }, adder)];
 }
 
 // --- Folders of files on a job or a client -------------------------------------
@@ -3816,37 +3920,6 @@ function filesCard(o) {
     return el('button', { type: 'button', class: 'filter', 'aria-pressed': String(folder === which), onclick: () => { filesView[o.key] = which; o.reload(); } }, words, n > 0 && el('span', { class: 'count' }, String(n)));
   };
 
-  const addForm = () => {
-    const picker = el('input', { type: 'file', name: 'files', multiple: true, required: true, accept: CLIP_TYPES, 'aria-label': 'Files' });
-    const f = el(
-      'form',
-      {
-        class: 'form add',
-        'aria-label': 'Add files',
-        onsubmit: (e) => {
-          e.preventDefault();
-          submitting(f, async () => {
-            const into = f.elements.folder.value;
-            // One at a time, so a weak phone signal is not asked to carry several photos at once.
-            for (const chosen of picker.files) {
-              const file = await shrinkPhoto(chosen);
-              if (file.size > FOLDER_FILE_BYTES) throw new Error(`${file.name} is over 25 MB.`);
-              await uploadFile(o.path, into, file);
-            }
-            adding.delete(o.key);
-            filesView[o.key] = into;
-            toast('Saved');
-            await o.reload();
-          });
-        },
-      },
-      el('label', {}, 'Folder', el('select', { name: 'folder' }, o.canAdd.map((k) => el('option', { value: k, selected: k === (o.canAdd.includes(folder) ? folder : o.canAdd.includes('photos') ? 'photos' : o.canAdd[0]) }, o.folders[k])))),
-      picker,
-      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => { adding.delete(o.key); o.reload(); } }, 'Cancel')),
-    );
-    return f;
-  };
-
   const row = (file) => {
     const words = el('div', { class: 'what' }, el('b', { class: 'wrap' }, file.fileName), el('span', {}, file.sub ?? [o.folders[file.folder], day(file.addedOn), o.hidden.includes(file.folder) ? 'Hidden from crew' : file.addedBy].filter(Boolean).join(' · ')));
     const mark = el('span', { class: `file-icon ${file.mime === 'application/pdf' ? 'pdf' : file.mime?.startsWith('image/') ? 'img' : ''}`.trim() }, icon('file'));
@@ -3868,23 +3941,39 @@ function filesCard(o) {
     );
   };
 
-  const toggle = (set) => () => {
-    set.has(o.key) ? set.delete(o.key) : set.add(o.key);
-    o.reload();
-  };
+  // Adding is one tap: the plus opens the phone's file chooser and the files go
+  // into the folder being looked at (or Site photos, or the first folder allowed, from "All").
+  const into = o.canAdd.includes(folder) ? folder : o.canAdd.includes('photos') ? 'photos' : o.canAdd[0];
+  const picker = el('input', {
+    type: 'file',
+    multiple: true,
+    hidden: true,
+    accept: CLIP_TYPES,
+    'aria-label': 'Files',
+    onchange: async () => {
+      try {
+        // One at a time, so a weak phone signal is not asked to carry several photos at once.
+        for (const chosen of picker.files) {
+          const file = await shrinkPhoto(chosen);
+          if (file.size > FOLDER_FILE_BYTES) throw new Error(`${file.name} is over 25 MB.`);
+          await uploadFile(o.path, into, file);
+        }
+        toast(`Saved to ${o.folders[into]}`);
+        await o.reload();
+      } catch (err) {
+        problem.replaceChildren(notice(err.message, 'error'));
+      }
+    },
+  });
   return el(
     'section',
-    { class: 'card', 'aria-label': o.title },
-    el(
-      'div',
-      { class: 'head' },
-      el('div', { class: 'row' }, el('h2', {}, o.title), o.chip),
-      canAdd && iconButton('plus', 'Add files', { 'aria-pressed': String(adding.has(o.key)), onclick: toggle(adding) }),
-    ),
+    { class: 'card files-card', 'aria-label': o.title },
+    // On a job the tab already says "Files"; elsewhere the card keeps its name.
+    !o.bare && el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, o.title), o.chip)),
     problem,
     el('div', { class: 'filters', role: 'group', 'aria-label': 'Folder' }, pill('', 'All'), Object.entries(o.folders).map(([k, label]) => pill(k, label))),
-    canAdd && adding.has(o.key) && addForm(),
     shown.length > 0 && el('ul', { class: 'lines', 'aria-label': o.title }, shown.map(row)),
+    canAdd && el('div', { class: 'quick-add' }, picker, el('button', { type: 'button', class: 'qa-words', onclick: () => picker.click() }, `Add to ${o.folders[into]}`), iconButton('plus', 'Add files', { onclick: () => picker.click() })),
   );
 }
 
@@ -3896,6 +3985,7 @@ function jobFilesCard(me, job, files, documents, reload) {
   return filesCard({
     key: `${job.id}:files`,
     title: 'Files',
+    bare: true,
     path: `/api/projects/${job.id}/files`,
     folders: Object.fromEntries(seen.map((k) => [k, JOB_FOLDERS[k]])),
     files,

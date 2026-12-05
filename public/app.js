@@ -4672,8 +4672,8 @@ async function dashboardScreen(me, message, loaded) {
   let received = 0;
   let spent = 0;
   let billed = 0;
-  // " · 60% of revenue", or nothing when there is nothing to take a share of.
-  const share = (part, whole, of) => (whole > 0 ? ` · ${Math.round((part / whole) * 100)}% ${of}` : '');
+  // " · 60%", or nothing when there is nothing to take a share of. Billed is a share of Revenue, Cost of Received.
+  const share = (part, whole) => (whole > 0 ? ` · ${Math.round((part / whole) * 100)}%` : '');
   if (money) {
     // Every cost dated in the period, overhead (no job) included.
     spent = money.costs.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
@@ -4709,9 +4709,9 @@ async function dashboardScreen(me, message, loaded) {
         'div',
         { class: 'db-tiles' },
         money && tile(dollars(waiting + received), 'Revenue', '#/reports/revenue-job'),
-        money && tile(dollars(billed), `Billed${share(billed, waiting + received, 'of revenue')}`, '#/reports/waiting'),
+        money && tile(dollars(billed), `Billed${share(billed, waiting + received)}`, '#/reports/waiting'),
         money && tile(dollars(received), 'Received', '#/reports/revenue-list', 'ok'),
-        money && tile(dollars(spent), `Cost${share(spent, received, 'of received')}`, '#/reports/costs-job'),
+        money && tile(dollars(spent), `Cost${share(spent, received)}`, '#/reports/costs-job'),
       ),
       [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${weekday(now)}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t)))],
       section('Late', late.length, [...lateBy].map(([id, v]) => {

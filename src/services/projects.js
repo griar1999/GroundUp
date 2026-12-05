@@ -2,7 +2,7 @@
 // Jobs and their checklist items: the job board. Serves /api/projects and
 // /api/tasks in src/app.js, shown by the Jobs screens in public/app.js.
 // Reads/writes: projects, project_tasks, status_options (labels and starter
-// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010, 0012, 0013, 0015, 0035.
+// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010, 0012, 0013, 0015, 0035, 0036.
 //
 // Business rules:
 //   * Everyone in the company can see jobs (crew need them on site). Changing
@@ -59,7 +59,12 @@ const PROJECT_COLUMNS = `
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
   p.notes, p.archived_at IS NOT NULL AS archived`;
 
-const TASK_COLUMNS = `id, title, is_done AS "isDone", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", to_char(due_time, 'HH24:MI') AS "dueTime", sort_order AS "sortOrder"`;
+// "tracksOrder": the step is an order or a delivery (floor, fixtures, "Order
+// graphics"), told from its title so imported and typed steps behave alike;
+// "Change Order" is not one. Such a step carries an order status on the board.
+const TASK_COLUMNS = `id, title, is_done AS "isDone", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", to_char(due_time, 'HH24:MI') AS "dueTime", sort_order AS "sortOrder",
+  order_status AS "orderStatus", (title ~* '(floor|fixture|deliver)' OR title ~* '^order') AS "tracksOrder"`;
+const ORDER_STATUSES = ['paid', 'ordered', 'in_transit', 'delivered'];
 
 function invalid(message) {
   return new HttpError(400, 'invalid_project', message);
@@ -282,16 +287,20 @@ export async function addTask(tx, ctx, projectId, { title, dueDate, dueTime }) {
   return rows[0];
 }
 
-export async function updateTask(tx, id, { title, isDone, dueDate, dueTime }) {
+export async function updateTask(tx, id, { title, isDone, dueDate, dueTime, orderStatus }) {
   if (isDone !== undefined && typeof isDone !== 'boolean') throw new HttpError(400, 'invalid_task', 'Done must be true or false.');
+  if (orderStatus !== undefined && orderStatus !== null && !ORDER_STATUSES.includes(orderStatus)) throw new HttpError(400, 'invalid_task', 'Choose paid, ordered, in transit or delivered.');
   const when = cleanWhen(dueDate, dueTime);
+  // A delivered order is a finished step: nobody should have to tick it as well.
+  const done = orderStatus === 'delivered' ? true : isDone ?? null;
   const { rows } = await tx.query(
     `UPDATE project_tasks SET
         title = COALESCE($2, title), is_done = COALESCE($3, is_done),
         due_date = CASE WHEN $4 THEN $5::date ELSE due_date END,
-        due_time = CASE WHEN $4 THEN $6::time ELSE due_time END
+        due_time = CASE WHEN $4 THEN $6::time ELSE due_time END,
+        order_status = CASE WHEN $7 THEN $8 ELSE order_status END
       WHERE id = $1 RETURNING ${TASK_COLUMNS}`,
-    [id, title === undefined ? null : cleanTitle(title), isDone ?? null, when !== undefined, when?.date ?? null, when?.time ?? null],
+    [id, title === undefined ? null : cleanTitle(title), done, when !== undefined, when?.date ?? null, when?.time ?? null, orderStatus !== undefined, orderStatus ?? null],
   );
   if (rows.length === 0) throw new HttpError(404, 'task_not_found');
   return rows[0];

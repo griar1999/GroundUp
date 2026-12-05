@@ -845,16 +845,16 @@ input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-varian
 
 /* The job's Money tab holds the most cards (Payments, Documents, Costs, QuickBooks,
    Profit), so they are set tighter than elsewhere. Controls keep their 40px height. */
-.panel[aria-label="Money"] { gap: 8px; }
-.panel[aria-label="Money"] > .card { padding: 10px 12px; gap: 6px; }
-.panel[aria-label="Money"] .line { min-height: 40px; padding: 1px 0; gap: 6px; }
-.panel[aria-label="Money"] .line .what span { font-size: 12.5px; line-height: 1.25; }
-.panel[aria-label="Money"] .form { gap: 6px; }
-.panel[aria-label="Money"] .form.add { padding-top: 8px; }
-.panel[aria-label="Money"] .form label { gap: 2px; font-size: 13px; }
-.panel[aria-label="Money"] .grid-2, .panel[aria-label="Money"] .grid-3 { gap: 6px 8px; }
-.panel[aria-label="Money"] .actions { gap: 8px; }
-.panel[aria-label="Money"] .card > p.meta { font-size: 13px; }
+.panel, .main { gap: 8px; }
+.card { padding: 10px 12px; gap: 6px; }
+.line { min-height: 40px; padding: 1px 0; gap: 6px; }
+.line .what span { font-size: 12.5px; line-height: 1.25; }
+.form { gap: 6px; }
+.form.add { padding-top: 8px; }
+.form label { gap: 2px; font-size: 13px; }
+.grid-2, .grid-3 { gap: 6px 8px; }
+.actions { gap: 8px; }
+.card > p.meta { font-size: 13px; }
 /* The add-cost form: amount, who paid and the day share one row even on a phone. */
 .panel[aria-label="Money"] .form.add .grid-3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); }
 .panel[aria-label="Money"] .form.add .grid-2 { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
@@ -867,17 +867,17 @@ input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-varian
 .head > .row > .amount.total { margin-left: auto; padding-right: 4px; white-space: nowrap; }
 /* A card's message slot takes no room (and no gap) while it is empty. */
 .card > div:empty { display: none; }
-.panel[aria-label="Money"] > .card { padding: 8px 12px; gap: 4px; }
-.panel[aria-label="Money"] .pay { font-size: 12.5px; }
-.panel[aria-label="Money"] .line { min-height: 40px; padding: 0; }
-.panel[aria-label="Money"] .line .title b { font-size: 14.5px; }
-.panel[aria-label="Money"] .line .what span { margin-top: -3px; }
-.panel[aria-label="Money"] button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
+.card { padding: 8px 12px; gap: 4px; }
+.pay { font-size: 12.5px; }
+.line { min-height: 40px; padding: 0; }
+.line .title b { font-size: 14.5px; }
+.line .what span { margin-top: -3px; }
+button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
 /* Files under a line: one tight row each, the "attach another" plus at the end of the last row. */
-.panel[aria-label="Money"] .files { margin: 0; padding-left: 0; gap: 0; display: flex; flex-wrap: wrap; align-items: center; }
-.panel[aria-label="Money"] .files li { flex: 1 1 100%; }
-.panel[aria-label="Money"] .files li:has(> .icon-btn:only-child) { flex: 0 0 auto; margin: -40px 40px 0 auto; }
-.panel[aria-label="Money"] .files li:nth-last-child(2):has(~ li > .icon-btn:only-child) .link { padding-right: 40px; }
+.files { margin: 0; padding-left: 0; gap: 0; display: flex; flex-wrap: wrap; align-items: center; }
+.files li { flex: 1 1 100%; }
+.files li:has(> .icon-btn:only-child) { flex: 0 0 auto; margin: -40px 40px 0 auto; }
+.files li:nth-last-child(2):has(~ li > .icon-btn:only-child) .link { padding-right: 40px; }
 
 /* A money line opened for changes sits under the line, full width; its trash stays icon-sized. */
 .line > .line-edit { flex: 0 0 100%; border-top: 0; padding: 0 0 8px; }
@@ -896,3 +896,27 @@ input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-varian
 .line > .jc-swipe, .line > .line.face { flex: 0 0 100%; min-width: 0; }
 .jc-swipe > .line.face { position: relative; background: var(--surface); touch-action: pan-y; }
 .line > .jc-swipe > button.jc-del { bottom: 0; }
+
+/* --- Condensed standard, app-wide (owner's rule: the same tight spacing on every card) ---
+   The rules above that used to be limited to the job's Money tab now apply to every
+   card. Controls keep their 40px height; only padding, gaps and row heights shrink. */
+.main { padding: 10px 12px; }
+/* The job card on the board. */
+.card.job.jc { gap: 2px; padding: 6px 8px 2px 14px; }
+.jc-stats { margin: 0 8px 0 0; }
+.jc-track { margin-top: 2px; }
+.jc-foot { margin-top: -4px; }
+/* With no next step to show, the mail and open arrows sit beside the money line instead of on a row of their own. */
+.jc-money:has(+ .jc-foot > .jc-next:empty) { margin-right: 84px; }
+.jc-money + .jc-foot:has(> .jc-next:empty) { margin-top: -30px; }
+.jc-body { margin-bottom: -2px; padding-bottom: 2px; }
+.jc-bid { padding: 2px 8px 2px 0; }
+.jc-bid b, button.jc-amount { font-size: 16px; }
+.jc-lab { padding: 6px 0 0; }
+.jc-step { min-height: 41px; gap: 8px; }
+.jc-step .t small { margin-top: -2px; }
+.jc-nextpay { margin: 2px 8px 0 0; }
+.jc-more { margin: -2px 0; }
+.jc-add { padding: 2px 8px 0 0; }
+.jc-end { min-height: 40px; margin-top: -4px; }
+.jc-sec { margin-top: 2px; }

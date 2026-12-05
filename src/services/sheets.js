@@ -20,7 +20,8 @@
 //     holds the same thing three times, Metivo ends up with three, not more.
 //   * The Project cell ("UPS8166") is tied to the one job whose name or job
 //     number carries that number. No such job, or two: the check comes in
-//     without a job and shows as unassigned on the Checks screen.
+//     without a job and shows as unassigned on the Checks screen. When the
+//     job is added later, the next read ties the check to it.
 //   * Runs as the system (also without anyone signed in), so every query
 //     names the company. Checks are money: only what the register already
 //     shows to people with financials.view is created here.
@@ -98,7 +99,7 @@ export function readRegister(rows) {
 
 /**
  * Reads the company's sheet and adds the checks Metivo does not have yet.
- * @returns {{ added: number, duplicates: number, skipped: number }}
+ * @returns {{ added: number, duplicates: number, skipped: number, linked: number }}
  */
 export async function importChecks({ db, connectors }, companyId, actorUserId = null) {
   const sys = (fn) => withSystem(db, fn);
@@ -124,14 +125,30 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
         const hits = jobs.filter((j) => { const own = `${j.name} ${j.job_number}`.match(/\d{3,}/g) ?? []; return numbers.every((n) => own.includes(n)); });
         return hits.length === 1 ? hits[0].id : null;
       };
-      // How many of each check Metivo already holds; the sheet may add only what is beyond that.
+      // The checks Metivo already holds, by what makes them the same check; the
+      // sheet may add only what is beyond those. Each one answers for one sheet row.
       const have = new Map();
-      for (const c of (await tx.query(`SELECT to_char(check_date, 'YYYY-MM-DD') AS date, check_number AS number, payee, amount_cents::float8 AS cents FROM checks WHERE company_id = $1`, [companyId])).rows) have.set(sameKey(c), (have.get(sameKey(c)) ?? 0) + 1);
+      for (const c of (await tx.query(`SELECT id, project_id AS "projectId", to_char(check_date, 'YYYY-MM-DD') AS date, check_number AS number, payee, amount_cents::float8 AS cents FROM checks WHERE company_id = $1 ORDER BY created_at`, [companyId])).rows) {
+        if (!have.has(sameKey(c))) have.set(sameKey(c), []);
+        have.get(sameKey(c)).push(c);
+      }
       let added = 0;
       let duplicates = 0;
+      let linked = 0;
       for (const c of checks) {
         const key = sameKey(c);
-        if ((have.get(key) ?? 0) > 0) { have.set(key, have.get(key) - 1); duplicates += 1; continue; }
+        const existing = have.get(key)?.shift();
+        if (existing) {
+          duplicates += 1;
+          // A check that came in before its job existed gets the job now. One a
+          // person already assigned is never moved.
+          const job = existing.projectId ? null : jobFor(c.project);
+          if (job) {
+            await tx.query('UPDATE checks SET project_id = $1 WHERE id = $2 AND company_id = $3 AND project_id IS NULL', [job, existing.id, companyId]);
+            linked += 1;
+          }
+          continue;
+        }
         await tx.query(
           `INSERT INTO checks (company_id, project_id, check_date, check_number, payee, amount_cents, category, description, invoice, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [companyId, jobFor(c.project), c.date, c.number, c.payee, c.cents, c.category, c.description, c.invoice, actorUserId],
@@ -140,7 +157,7 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
       }
       await tx.query('UPDATE connections SET synced_at = now(), sync_error = NULL WHERE id = $1', [row.id]);
       if (added > 0) await recordAudit(tx, { companyId, actorUserId, action: 'checks.imported', target: `${added} from Google Sheets` });
-      return { added, duplicates, skipped };
+      return { added, duplicates, skipped, linked };
     });
     return done;
   } catch (err) {

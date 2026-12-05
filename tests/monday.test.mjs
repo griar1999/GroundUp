@@ -5,6 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { freshDb, testApp, person } from './helpers.mjs';
 import { createConnectors } from '../src/services/connections.js';
 import { jobFrom } from '../src/services/monday.js';
@@ -21,7 +22,7 @@ async function setup() {
   const asked = [];
   const fakeMonday = async (url, init = {}) => {
     const u = String(url);
-    if (u.includes('oauth2/token')) return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+    if (u.includes('oauth2/token')) { asked.verifier = init.body.get('code_verifier'); return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 }); }
     const { query } = JSON.parse(init.body);
     asked.push({ query, auth: init.headers.authorization });
     if (query.includes('next_items_page')) return new Response(JSON.stringify({ data: { next_items_page: { cursor: null, items: ITEMS.slice(2) } } }), { status: 200 });
@@ -59,6 +60,10 @@ test('a board comes in once, as jobs with their schedule; roles and companies ar
   assert.equal((await call('alice', 'GET', '/api/monday')).status, 409, 'not connected yet');
   const url = await connect('alice');
   assert.equal(url.origin + url.pathname, 'https://auth.monday.com/oauth2/authorize');
+  // PKCE: the address carries only the hash of the secret that is sent with the code.
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(url.searchParams.get('code_challenge'), createHash('sha256').update(asked.verifier).digest('base64url'));
+  assert.ok(asked.verifier.length >= 43);
   assert.equal((await call('alice', 'GET', '/api/connections')).body.find((c) => c.provider === 'monday').accountLabel, 'Tectura');
   assert.deepEqual((await call('alice', 'GET', '/api/monday')).body.boards, [{ id: '77', name: 'UPS Projects', items: 3 }]);
   assert.equal((await call('pam', 'GET', '/api/monday')).status, 403);

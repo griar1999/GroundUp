@@ -3997,7 +3997,7 @@ async function sheetSync(redraw) {
       button.disabled = true;
       try {
         const done = await api('POST', '/api/sheets/sync');
-        toast(`${done.added} added · ${done.duplicates} already there${done.skipped ? ` · ${done.skipped} skipped` : ''}`);
+        toast(`${done.added} added · ${done.duplicates} already there${done.linked ? ` · ${done.linked} tied to jobs` : ''}${done.skipped ? ` · ${done.skipped} skipped` : ''}`);
         await redraw();
       } catch (err) {
         button.disabled = false;

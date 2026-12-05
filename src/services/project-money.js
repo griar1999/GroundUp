@@ -283,6 +283,16 @@ export async function addMilestonePayments(tx, ctx, projectId) {
 export async function updatePayment(tx, ctx, id, { title, amountCents, billedOn, receivedOn }) {
   const billed = cleanDay(billedOn);
   const received = cleanDay(receivedOn);
+  // A change order raised the contract by its amount when it was added, so a
+  // new amount moves the contract by the difference (all in cents).
+  if (amountCents !== undefined) {
+    const cents = cleanCents(amountCents, PAYMENT_AMOUNT);
+    await tx.query(
+      `UPDATE project_money m SET contract_amount_cents = m.contract_amount_cents + $2 - p.amount_cents
+         FROM project_payments p WHERE p.id = $1 AND p.is_change_order AND m.project_id = p.project_id AND m.contract_amount_cents IS NOT NULL`,
+      [id, cents],
+    );
+  }
   const { rows } = await tx.query(
     `UPDATE project_payments SET
         title = COALESCE($2, title), amount_cents = COALESCE($3, amount_cents),
@@ -434,6 +444,24 @@ export async function addCost(tx, ctx, projectId, { description, amountCents, pa
   const line = await addPayment(tx, ctx, projectId, { title: changeOrder.name, amountCents: changeOrder.amountCents ?? cents, changeOrder: true });
   // The id lets the screen attach the change order's file to its payment line.
   return { ...rows[0], changeOrderPaymentId: line.id };
+}
+
+/** Changes a cost's own fields (all four are sent). A change order made from it is a separate Payments line and is not touched. */
+export async function updateCost(tx, ctx, id, { description, amountCents, paidBy, costDate }) {
+  const { rows } = await tx.query(
+    `UPDATE project_costs SET description = $2, amount_cents = $3, paid_by = $4, cost_date = $5 WHERE id = $1 RETURNING ${COST_COLUMNS}, project_id`,
+    [
+      id,
+      cleanText(description, 200, 'invalid_cost', 'Say what the cost was for, in 1 to 200 characters.'),
+      cleanCents(amountCents, 'Enter the cost as a number, for example 559.83.'),
+      cleanText(paidBy ?? '', 80, 'invalid_cost', '"Paid by" can be up to 80 characters.', { required: false }),
+      cleanDay(costDate) ?? null,
+    ],
+  );
+  if (rows.length === 0) throw new HttpError(404, 'cost_not_found');
+  const { project_id: projectId, ...cost } = rows[0];
+  await audit(tx, ctx, 'project.cost_updated', await jobName(tx, projectId));
+  return cost;
 }
 
 export async function deleteCost(tx, ctx, id) {

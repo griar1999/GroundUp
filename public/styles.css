@@ -878,3 +878,16 @@ input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-varian
 .panel[aria-label="Money"] .files li { flex: 1 1 100%; }
 .panel[aria-label="Money"] .files li:has(> .icon-btn:only-child) { flex: 0 0 auto; margin: -40px 40px 0 auto; }
 .panel[aria-label="Money"] .files li:nth-last-child(2):has(~ li > .icon-btn:only-child) .link { padding-right: 40px; }
+
+/* A money line opened for changes sits under the line, full width; its trash stays icon-sized. */
+.line > .line-edit { flex: 0 0 100%; border-top: 0; padding: 0 0 8px; }
+.actions > .icon-btn { flex: 0 0 40px; }
+.panel[aria-label="Money"] .line .what { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.form.inline-2:has(> button + button) { grid-template-columns: 1fr auto auto; }
+/* The change order row of the add-cost form: name, amount to bill, paperclip. */
+.panel[aria-label="Money"] .form.add .grid-2.co-row { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 40px; align-items: end; }
+.co-row .clip { margin: 0; }
+.co-name { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.co-name:empty { display: none; }
+.line-edit .actions { flex-wrap: nowrap; }
+.line-edit .actions > button:not(.icon-btn) { flex: 1 1 0; min-width: 0; }

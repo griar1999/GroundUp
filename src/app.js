@@ -485,6 +485,11 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     });
   }));
 
+  app.patch('/api/costs/:id', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return money.updateCost(tx, ctx, idParam(c, 'cost_not_found'), { description: body.description, amountCents: body.amountCents, paidBy: body.paidBy, costDate: body.costDate });
+  }));
+
   app.delete('/api/costs/:id', tenant('financials.edit', async (c, tx, ctx) => {
     await money.deleteCost(tx, ctx, idParam(c, 'cost_not_found'));
   }));

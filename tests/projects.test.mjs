@@ -628,3 +628,32 @@ test('a cost can be changed, and a change order amount moves the contract by the
   await call('alice', 'PATCH', `/api/payments/${share.id}`, { amountCents: 150000 });
   assert.equal((await call('alice', 'GET', `/api/projects/${id}/money`)).body.contractAmountCents, 1020000);
 });
+
+test('report rows: work for everyone on the job, money only with financials.view, never across companies', async () => {
+  const { call } = await setup();
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Oak Ave TI' })).body;
+  await call('alice', 'POST', `/api/projects/${job.id}/tasks`, { title: 'Demo' });
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 1000000 });
+  const pay = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Deposit', amountCents: 250000 })).body;
+  await call('alice', 'PATCH', `/api/payments/${pay.id}`, { billedOn: '2026-01-02' });
+  await call('alice', 'POST', `/api/projects/${job.id}/receipts`, { amountCents: 100000, receivedOn: '2026-01-10', method: 'check', reference: '101', paymentId: pay.id });
+  await call('alice', 'POST', `/api/projects/${job.id}/costs`, { description: 'Permit', amountCents: 30000, paidBy: 'Us', costDate: '2026-01-03' });
+
+  const work = (await call('alice', 'GET', '/api/reports/work')).body;
+  assert.equal(work.jobs.length, 1);
+  assert.ok(work.tasks.some((t) => t.title === 'Demo' && t.projectId === job.id));
+  const money = (await call('alice', 'GET', '/api/reports/money')).body;
+  assert.deepEqual(money.contracts, [{ projectId: job.id, contractCents: 1000000 }]);
+  assert.equal(money.lines.length, 1);
+  // The receipt is listed once, with its own day; nothing is added for the part not yet paid.
+  assert.deepEqual(money.income.map((r) => [r.amountCents, r.date, r.method]), [[100000, '2026-01-10', 'check']]);
+  assert.deepEqual(money.costs.map((c) => [c.title, c.amountCents, c.source]), [['Permit', 30000, 'cost']]);
+
+  // Crew see the work rows of jobs they may see, and no money at all.
+  assert.equal((await call('dana', 'GET', '/api/reports/work')).status, 200);
+  assert.equal((await call('dana', 'GET', '/api/reports/money')).status, 403);
+  // Another company gets none of it.
+  const other = (await call('bob', 'GET', '/api/reports/money')).body;
+  assert.deepEqual([other.contracts, other.lines, other.income, other.costs], [[], [], [], []]);
+  assert.equal((await call('bob', 'GET', '/api/reports/work')).body.jobs.length, 0);
+});

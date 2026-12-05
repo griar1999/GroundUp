@@ -49,6 +49,7 @@ import * as monday from './services/monday.js';
 import * as sheets from './services/sheets.js';
 import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
+import * as reports from './services/reports.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -325,6 +326,11 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
   app.get('/api/projects', tenant('projects.view', (c, tx) => projects.listProjects(tx, { archived: c.req.query('archived') === '1' })));
 
   app.get('/api/schedule', tenant('projects.view', (c, tx) => projects.listSchedule(tx)));
+
+  // The Dashboard and Reports screens add these rows up themselves. Money is a
+  // separate call so people without financials.view never receive it.
+  app.get('/api/reports/work', tenant('projects.view', (c, tx) => reports.workData(tx)));
+  app.get('/api/reports/money', tenant('financials.view', (c, tx) => reports.moneyData(tx)));
 
   app.get('/api/projects/:id', tenant('projects.view', (c, tx) => projects.getProject(tx, idParam(c, 'project_not_found'))));
 

@@ -1069,8 +1069,8 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       { class: 'jc-stats' },
       el('span', { class: 'jc-slot' }, stat(signFace, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId'))),
       may.money && el('span', { class: 'jc-slot' }, stat(payFace, 'Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay)),
-      // No phase, no button: the empty third keeps the two icons where they are. A first phase is set on the job's own screen.
-      el('span', { class: 'jc-slot' }, phase && stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'))),
+      // No phase: people who may edit get a quiet "+" that opens the phase choices; everyone else sees nothing there.
+      el('span', { class: 'jc-slot' }, phase ? stat(phaseFace, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId')) : may.edit && ofKind(labels, 'phase').length > 0 && stat(el('span', { class: 'jc-ico add' }, icon('plus')), 'Phase', 'phase', null, saveJob('phaseId'))),
     ),
     track,
     moneyLine,

@@ -354,6 +354,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     startDate: body.startDate,
     endDate: body.endDate,
     walkthroughDate: body.walkthroughDate,
+    awardedOn: body.awardedOn,
     notes: body.notes,
     archived: body.archived,
   });

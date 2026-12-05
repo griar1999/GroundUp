@@ -29,7 +29,7 @@ const DAY = (column) => `to_char(${column}, 'YYYY-MM-DD')`;
 export async function workData(tx) {
   const jobs = (await tx.query(
     `SELECT p.id, p.name, p.job_number AS "jobNumber", p.client_name AS "clientName", p.address, p.city, p.state, p.zip,
-            p.group_id AS "groupId", p.phase_id AS "phaseId", ${DAY('p.start_date')} AS "startDate", ${DAY('p.end_date')} AS "endDate",
+            p.group_id AS "groupId", p.phase_id AS "phaseId", ${DAY('p.start_date')} AS "startDate", ${DAY('p.end_date')} AS "endDate", ${DAY('p.awarded_on')} AS "awardedOn",
             p.archived_at IS NOT NULL AS archived,
             EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine
        FROM projects p ORDER BY lower(p.name)`,

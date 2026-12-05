@@ -1540,26 +1540,27 @@ function nameEdit(job, redraw) {
  * beside a date removes it, for a job that has no date yet (phone pickers do
  * not all offer a way to empty the box).
  */
-function dateEdit(job, mayEdit, redraw) {
-  const face = el('span', { class: job.startDate ? 'jc-date' : 'jc-date none' }, job.startDate ? fullDay(job.startDate) : 'No date');
+function dateEdit(job, mayEdit, redraw, field = 'startDate', what = 'Construction date') {
+  // The same control edits the awarded day on the Job tab (field 'awardedOn').
+  const face = el('span', { class: job[field] ? 'jc-date' : 'jc-date none' }, job[field] ? fullDay(job[field]) : 'No date');
   if (!mayEdit) return face;
   const save = async (value) => {
-    if ((value || null) === (job.startDate ?? null)) return;
+    if ((value || null) === (job[field] ?? null)) return;
     try {
-      job.startDate = (await api('PATCH', `/api/projects/${job.id}`, { startDate: value || null })).startDate;
+      job[field] = (await api('PATCH', `/api/projects/${job.id}`, { [field]: value || null }))[field];
       if (!value) toast('Date removed');
     } catch (err) {
       toast(err.message);
     }
     redraw();
   };
-  const pick = el('input', { type: 'date', value: job.startDate ?? '', 'aria-label': `Construction date of ${job.name}`, onchange: () => save(pick.value) });
+  const pick = el('input', { type: 'date', value: job[field] ?? '', 'aria-label': `${what} of ${job.name}`, onchange: () => save(pick.value) });
   // Desktop browsers open the calendar only from its small icon unless asked.
   pick.addEventListener('click', () => { try { pick.showPicker?.(); } catch { /* already open, or not allowed: the field still works */ } });
   face.classList.add('pick-over');
   face.append(pick);
-  if (!job.startDate) return face;
-  return el('span', { class: 'jc-when' }, face, el('button', { type: 'button', class: 'jc-undate', 'aria-label': `Remove the date of ${job.name}`, title: 'Remove date', onclick: () => save(null) }, icon('x')));
+  if (!job[field]) return face;
+  return el('span', { class: 'jc-when' }, face, el('button', { type: 'button', class: 'jc-undate', 'aria-label': `Remove the ${field === 'startDate' ? 'date' : what.toLowerCase()} of ${job.name}`, title: 'Remove date', onclick: () => save(null) }, icon('x')));
 }
 
 const ORDER_LABELS = { paid: 'Paid', ordered: 'Ordered', in_transit: 'In-Transit', delivered: 'Delivered' };
@@ -2225,7 +2226,7 @@ function jobForm(job, labels, onSave, extra) {
         e.preventDefault();
         const data = Object.fromEntries(new FormData(form));
         // An empty date box or "none" choice means "not set", which the API takes as null.
-        for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate']) data[key] = data[key] || null;
+        for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate', 'awardedOn']) data[key] = data[key] || null;
         submitting(form, () => onSave(data));
       },
     },
@@ -2241,6 +2242,7 @@ function jobForm(job, labels, onSave, extra) {
     el('label', {}, 'City', input('city', { maxlength: 80 })),
     el('div', { class: 'grid-2' }, el('label', {}, 'State', input('state', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('zip', { maxlength: 12, inputmode: 'numeric' }))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
+    el('label', {}, 'Awarded', input('awardedOn', { type: 'date' })),
     el('label', {}, 'Notes', notes),
     el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), extra),
   );
@@ -2351,6 +2353,7 @@ function jobSummary(job, labels, canEdit, reload, glance) {
     'section',
     { class: 'card job-sum', 'aria-label': 'Job details' },
     el('div', { class: 'js-row top' }, pill('Phase', 'phase', 'phaseId', 'jc-phase'), pill('Status', 'group', 'groupId', 'jc-status'), el('span', { class: 'spacer' }), dateEdit(job, canEdit, reload)),
+    (job.awardedOn || canEdit) && el('div', { class: 'js-row' }, el('small', { class: 'jc-lab' }, 'Awarded'), dateEdit(job, canEdit, reload, 'awardedOn', 'Awarded date')),
     (place || canEdit) && el(
       'div',
       { class: 'js-row' },
@@ -4698,11 +4701,13 @@ async function dashboardScreen(me, message, loaded) {
     topCats = [...sumBy(costs, (r) => oneWord(r.category || (r.source === 'cost' ? 'Job' : 'Other')))].slice(0, 4);
     // Outstanding = everything billed and still unpaid today, whatever the period: it is what is owed now.
     owed = money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0);
-    // Revenue = contract value (change orders are already inside the contract amount) of the jobs
-    // whose construction date falls in the period. Billed = everything billed so far on those same
-    // jobs, whenever it was billed, so the share reaches 100% once they are fully billed. A payment
-    // line received without being billed counts as billed; QuickBooks invoices count open and paid.
-    const started = new Set(live.filter((j) => inPeriod(j.startDate)).map((j) => j.id));
+    // Revenue = contract value (change orders are already inside the contract amount) of every job
+    // awarded in the period, started or not. A job counts as awarded once it has a contract amount;
+    // its day is the awarded date, else the construction date, else today (so a job with neither is
+    // not lost: it shows in the current month and year). Billed = everything billed so far on those
+    // same jobs, whenever it was billed, so the share reaches 100% once they are fully billed. A
+    // payment line received without being billed counts as billed; QuickBooks invoices count open and paid.
+    const started = new Set(live.filter((j) => inPeriod(j.awardedOn ?? j.startDate ?? now)).map((j) => j.id));
     revenue = money.contracts.filter((c) => started.has(c.projectId)).reduce((s, c) => s + c.contractCents, 0);
     billed = money.lines.filter((l) => started.has(l.projectId) && (l.billedOn || l.receivedOn)).reduce((s, l) => s + l.amountCents, 0) + money.openInvoices.filter((l) => started.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0) + money.income.filter((r) => r.method === 'books' && started.has(r.projectId)).reduce((s, r) => s + r.amountCents, 0);
     received = money.income.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);

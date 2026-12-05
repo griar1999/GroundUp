@@ -568,3 +568,16 @@ test('an order step carries an order status, and delivered ticks it', async () =
   assert.equal((await call('dana', 'PATCH', `/api/tasks/${floor.id}`, { orderStatus: 'paid' })).status, 403);
   assert.equal((await call('bob', 'PATCH', `/api/tasks/${floor.id}`, { orderStatus: 'paid' })).status, 404);
 });
+
+test('a step can keep a day without a time only when that is said outright', async () => {
+  const { call } = await setup();
+  const id = (await call('alice', 'POST', '/api/projects', { name: 'Imported job' })).body.id;
+  const step = (await call('alice', 'POST', `/api/projects/${id}/tasks`, { title: 'Approved Plans' })).body;
+  // Leaving the time out is still refused: crew plan around a time of day.
+  assert.equal((await call('alice', 'PATCH', `/api/tasks/${step.id}`, { dueDate: '2026-01-29' })).body.error, 'time_required');
+  // The board sends null for an imported step that has a day only.
+  const dayOnly = (await call('alice', 'PATCH', `/api/tasks/${step.id}`, { title: 'Approved plans', dueDate: '2026-01-29', dueTime: null })).body;
+  assert.deepEqual([dayOnly.title, dayOnly.dueDate, dayOnly.dueTime], ['Approved plans', '2026-01-29', null]);
+  const timed = (await call('alice', 'PATCH', `/api/tasks/${step.id}`, { dueDate: '2026-01-30', dueTime: '07:30' })).body;
+  assert.deepEqual([timed.dueDate, timed.dueTime], ['2026-01-30', '07:30']);
+});

@@ -525,3 +525,26 @@ test('files clip to a step, payment or cost and are as visible as their line', a
   assert.equal((await call('alice', 'DELETE', `/api/costs/${cost.id}`)).status, 204);
   assert.deepEqual((await call('alice', 'GET', `/api/projects/${job.id}/attachments`)).body.map((a) => a.id), [onStep.body.id]);
 });
+
+test('the queue order of the board is saved per company and only by people who may edit jobs', async () => {
+  const { call } = await setup();
+  const make = async (user, name) => (await call(user, 'POST', '/api/projects', { name })).body.id;
+  const a = await make('alice', 'A job');
+  const b = await make('alice', 'B job');
+  const c = await make('alice', 'C job');
+  const other = await make('bob', 'Beta job');
+  const order = async (user) => (await call(user, 'GET', '/api/projects')).body.map((p) => p.id);
+
+  assert.equal((await call('alice', 'PUT', '/api/projects/order', { ids: [c, a, b] })).status, 200);
+  assert.deepEqual(await order('alice'), [c, a, b]);
+  // Crew can read the board but not rearrange it.
+  assert.equal((await call('dana', 'PUT', '/api/projects/order', { ids: [a, b, c] })).status, 403);
+  // Another company's job in the list is ignored: row-level security hides it.
+  assert.equal((await call('alice', 'PUT', '/api/projects/order', { ids: [other, b, a, c] })).status, 200);
+  assert.deepEqual(await order('alice'), [b, a, c]);
+  assert.deepEqual(await order('bob'), [other]);
+  // Bad input is refused rather than half applied.
+  assert.equal((await call('alice', 'PUT', '/api/projects/order', { ids: ['nope'] })).status, 400);
+  assert.equal((await call('alice', 'PUT', '/api/projects/order', { ids: [a, a] })).status, 400);
+  assert.deepEqual(await order('alice'), [b, a, c]);
+});

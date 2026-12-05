@@ -2,7 +2,7 @@
 // Jobs and their checklist items: the job board. Serves /api/projects and
 // /api/tasks in src/app.js, shown by the Jobs screens in public/app.js.
 // Reads/writes: projects, project_tasks, status_options (labels and starter
-// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010, 0012, 0013, 0015.
+// schedule steps, read only), audit_log. Schema: 0007, 0009, 0010, 0012, 0013, 0015, 0035.
 //
 // Business rules:
 //   * Everyone in the company can see jobs (crew need them on site). Changing
@@ -167,10 +167,24 @@ export async function listProjects(tx, { archived = false } = {}) {
           WHERE t.project_id = p.id AND NOT t.is_done AND t.due_date IS NOT NULL
           ORDER BY t.due_date, t.due_time NULLS LAST, t.sort_order LIMIT 1) n ON true
       WHERE (p.archived_at IS NOT NULL) = $1
-      ORDER BY p.start_date NULLS LAST, lower(p.name)`,
+      -- The queue people set by dragging (0035), then construction date for jobs never placed.
+      ORDER BY p.board_order NULLS LAST, p.start_date NULLS LAST, lower(p.name)`,
     [Boolean(archived)],
   );
   return rows;
+}
+
+/**
+ * Saves the board's queue: the jobs in the order given, first on top. Jobs
+ * left out keep their place value, so the caller sends the whole board.
+ * Row-level security limits the update to jobs this person may change.
+ */
+export async function setOrder(tx, ctx, ids) {
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 2000 || ids.some((id) => !UUID.test(String(id))) || new Set(ids).size !== ids.length) {
+    throw new HttpError(400, 'invalid_order', 'That order could not be saved. Refresh and try again.');
+  }
+  await tx.query('UPDATE projects p SET board_order = t.n FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id, n) WHERE p.id = t.id', [ids]);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'projects.reordered', target: `${ids.length} jobs` });
 }
 
 /**

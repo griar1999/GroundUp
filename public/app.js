@@ -548,7 +548,7 @@ async function installApp() {
 let flash = null;
 /** Board filters, kept while moving between screens so a search is not lost. */
 // open: job ids whose card is opened; later: those showing their later payments; detail: what an opened card loaded.
-const jobsView = { archived: false, query: '', filter: '', open: new Set(), later: new Set(), detail: new Map() };
+const jobsView = { archived: false, query: '', filter: '', open: new Set(), later: new Set(), detail: new Map(), dragging: null };
 
 /** Which tab of a job or client page is showing, by 'job:<id>' / 'client:<id>'. */
 const pageTab = {};
@@ -870,6 +870,7 @@ const ICONS = {
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
   copy: 'M9 9h10v11H9zM5 15V4h10',
   mail: 'M4 6h16v12H4zM4 7l8 6 8-6',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   chevDown: 'M6 9l6 6 6-6',
   chevUp: 'M6 15l6-6 6 6',
   clip: 'M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5',
@@ -1075,6 +1076,27 @@ function mailAbout(job, what) {
 }
 
 /**
+ * What an opened job shows, loaded once per visit to the board (GET
+ * /api/projects/:id, .../attachments and, for money people, .../payments).
+ * Returns it when held; otherwise starts loading, says so in `into`, and
+ * redraws when it arrives.
+ */
+function jobDetail(job, may, redraw, into) {
+  const held = jobsView.detail.get(job.id);
+  if (held) return held;
+  into.append(el('span', { class: 'meta' }, 'Loading…'));
+  Promise.all([
+    api('GET', `/api/projects/${job.id}`),
+    api('GET', `/api/projects/${job.id}/attachments`),
+    may.money ? api('GET', `/api/projects/${job.id}/payments`) : [],
+  ]).then(([full, files, payments]) => {
+    jobsView.detail.set(job.id, { tasks: full.tasks, files, payments });
+    redraw();
+  }).catch((err) => into.replaceChildren(notice(err.message, 'error')));
+  return null;
+}
+
+/**
  * The inside of an opened job card: the bid amount, the payments (billed and
  * received ones, then only the next one; later ones behind a small arrow) and
  * the steps, each with its date, file count and an e-mail icon while open.
@@ -1083,19 +1105,8 @@ function mailAbout(job, what) {
  */
 function jobBody(job, money, labels, may, redraw, estimate) {
   const body = el('div', { class: 'jc-body' });
-  const held = jobsView.detail.get(job.id);
-  if (!held) {
-    body.append(el('span', { class: 'meta' }, 'Loading…'));
-    Promise.all([
-      api('GET', `/api/projects/${job.id}`),
-      api('GET', `/api/projects/${job.id}/attachments`),
-      may.money ? api('GET', `/api/projects/${job.id}/payments`) : [],
-    ]).then(([full, files, payments]) => {
-      jobsView.detail.set(job.id, { tasks: full.tasks, files, payments });
-      redraw();
-    }).catch((err) => body.replaceChildren(notice(err.message, 'error')));
-    return body;
-  }
+  const held = jobDetail(job, may, redraw, body);
+  if (!held) return body;
   const count = (field, id) => held.files.filter((f) => f[field] === id).length;
   const clips = (n) => n > 0 && el('span', { class: 'jc-clip', title: `${n} ${n === 1 ? 'file' : 'files'}` }, icon('clip'), String(n));
   const tick = (state, label, onclick) => el('button', { type: 'button', class: `jc-tick ${state}`, 'aria-label': label, title: label, disabled: !onclick, onclick }, state === 'on' && icon('check'));
@@ -1190,6 +1201,173 @@ function jobBody(job, money, labels, may, redraw, estimate) {
   return body;
 }
 
+/**
+ * The board on a computer: one status as a grid like a spreadsheet, a row per
+ * job (jobsTable), the same facts as the phone card in columns. The arrow
+ * opens the job's bid amount, payments and steps under its row; the handle on
+ * the left drags the job up or down the queue (PUT /api/projects/order).
+ * Money columns are drawn only for people with financials.view.
+ * @param ctx { moneyByJob, estimateByJob, labels, may, redraw, move(id, beforeId) }
+ */
+function jobsTable(title, list, ctx) {
+  const { labels, may, redraw } = ctx;
+  // A status cell filled with the label's own colour; people who may change it get the picker over the cell.
+  const filled = (job, name, kind, currentId, save) => {
+    const current = labelById(labels, currentId);
+    const cell = el('td', { class: 'fill', title: `${name}: ${current?.label ?? 'not set'}` }, el('span', {}, current?.label ?? '—'));
+    if (current && PHASE_COLOR.test(current.color ?? '')) cell.style.background = `${current.color}40`;
+    const options = ofKind(labels, kind);
+    if (!save || options.length === 0) return cell;
+    const pick = el(
+      'select',
+      {
+        'aria-label': `${name} of ${job.name}`,
+        onchange: async () => {
+          try {
+            await save(pick.value || null);
+            toast(`${name}: ${labelById(labels, pick.value)?.label ?? 'not set'}`);
+          } catch (err) {
+            toast(err.message);
+          }
+          redraw();
+        },
+      },
+      el('option', { value: '' }, 'Not set'),
+      options.map((o) => el('option', { value: o.id, selected: o.id === currentId }, o.label)),
+    );
+    cell.classList.add('pick-over');
+    cell.append(pick);
+    return cell;
+  };
+  // Whole dollars in the grid's payment column, where width is short; the opened job shows cents.
+  const whole = (cents) => dollars(Math.round(cents / 100) * 100).replace(/\.00$/, '');
+  const columns = 8 + (may.money ? 1 : 0);
+  const rows = list.flatMap((job) => {
+    const money = ctx.moneyByJob.get(job.id);
+    const estimate = ctx.estimateByJob.get(job.id);
+    const contract = money?.contractAmountCents ?? null;
+    const opened = jobsView.open.has(job.id);
+    const late = job.nextDue && job.nextDue < today();
+    const saveJob = (field) => async (value) => { await api('PATCH', `/api/projects/${job.id}`, { [field]: value }); job[field] = value; };
+    const lines = money?.payments ?? [];
+    const payLabel = labelById(labels, money?.paymentStatusId);
+    const payCell = may.money && el(
+      'td',
+      { class: 'pay-cell' },
+      (contract !== null || lines.length > 0) && el('span', { class: 'jc-track', 'aria-hidden': 'true' }, lines.length > 0
+        ? lines.map((l) => { const seg = el('i', { class: l.received ? 'on' : l.billed ? 'bill' : '' }); seg.style.flexGrow = String(Math.max(l.amountCents, 1)); return seg; })
+        : el('i', {})),
+      el('small', {}, payLabel && el('b', {}, payLabel.label), payLabel && contract !== null && ' · ', contract !== null ? `${whole(money.receivedCents)} of ${whole(contract)}` : estimate ? `Bid ${whole(estimate.totalCents)}` : !payLabel && '—'),
+    );
+    const row = el(
+      'tr',
+      {
+        class: opened ? 'open' : '',
+        ondragover: (e) => { if (jobsView.dragging && jobsView.dragging !== job.id) e.preventDefault(); },
+        ondrop: (e) => { e.preventDefault(); if (jobsView.dragging) ctx.move(jobsView.dragging, job.id); },
+      },
+      el('td', { class: 'grip' }, may.edit && el('button', {
+        type: 'button', class: 'jb-grip', draggable: 'true', 'aria-label': `Move ${job.name}. Drag, or press the up or down arrow key.`, title: 'Drag to move',
+        ondragstart: (e) => { jobsView.dragging = job.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', job.name); },
+        ondragend: () => { jobsView.dragging = null; },
+        onkeydown: (e) => {
+          const at = list.indexOf(job);
+          if (e.key === 'ArrowUp' && at > 0) { e.preventDefault(); ctx.move(job.id, list[at - 1].id, job.id); }
+          if (e.key === 'ArrowDown' && at < list.length - 1) { e.preventDefault(); ctx.move(list[at + 1].id, job.id, job.id); }
+        },
+      }, icon('grip'))),
+      el('td', { class: 'job-cell' }, el('span', {},
+        iconButton(opened ? 'chevUp' : 'chevDown', opened ? `Close ${job.name}` : `Open ${job.name}`, { 'aria-expanded': String(opened), onclick: () => { if (opened) jobsView.open.delete(job.id); else jobsView.open.add(job.id); redraw(); } }),
+        el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name),
+        job.taskCount > 0 && el('span', { class: 'cnt' }, `${job.doneCount} of ${job.taskCount}`))),
+      el('td', {}, job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
+      el('td', { class: 'wrap' }, job.clientPm || el('span', { class: 'dash' }, '—')),
+      el('td', { class: 'wrap' }, [job.city, job.state].filter(Boolean).join(', ') || el('span', { class: 'dash' }, '—')),
+      filled(job, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
+      payCell,
+      filled(job, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId')),
+      el('td', { class: late ? 'next late' : 'next' }, job.nextDue ? `${late ? 'Late · ' : ''}${job.nextTitle}` : el('span', { class: 'dash' }, '—')),
+      el('td', { class: 'acts' }, el('span', {}, iconButton('mail', `E-mail about ${job.name}`, { href: mailAbout(job) }), iconButton('external', `Open ${job.name}`, { href: `#/jobs/${job.id}` }))),
+    );
+    if (!opened) return [row];
+    return [row, el('tr', { class: 'sub' }, el('td', { colspan: String(columns + 1) }, jobGrid(job, money, may, redraw, estimate)))];
+  });
+  return el(
+    'section',
+    { class: 'jb-panel', 'aria-label': title },
+    el('h2', { class: 'jb-title' }, el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`)),
+    el(
+      'table',
+      { class: 'jb' },
+      el('thead', {}, el('tr', {}, el('th', { class: 'grip' }), el('th', { class: 'left' }, 'Job'), el('th', {}, 'Const. date'), el('th', {}, 'PM'), el('th', {}, 'City'), el('th', {}, 'Signature'), may.money && el('th', {}, 'Payment'), el('th', {}, 'Phase'), el('th', {}, 'Next to do'), el('th', {}))),
+      el('tbody', {}, rows),
+    ),
+  );
+}
+
+/**
+ * An opened job in the computer board: the same content as the phone card's
+ * inside (bid amount; billed and received payments, then only the next one,
+ * later ones behind the arrow; steps), laid out as a grid.
+ */
+function jobGrid(job, money, may, redraw, estimate) {
+  const box = el('div', { class: 'jb-inner' });
+  const held = jobDetail(job, may, redraw, box);
+  if (!held) return box;
+  const count = (field, id) => held.files.filter((f) => f[field] === id).length;
+  const clips = (n) => n > 0 && el('span', { class: 'jc-clip', title: `${n} ${n === 1 ? 'file' : 'files'}` }, icon('clip'), String(n));
+  const rows = [];
+  const contract = money?.contractAmountCents ?? null;
+  if (may.money && (contract !== null || estimate)) rows.push(el('tr', {}, el('td', {}), el('td', {}, el('b', {}, 'Bid amount')), el('td', {}), el('td', {}), el('td', { class: 'num big' }, dollars(contract ?? estimate.totalCents)), el('td', {}), el('td', {})));
+  if (may.money) {
+    const billed = held.payments.filter((p) => p.billedOn || p.receivedOn);
+    const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn);
+    const showLater = jobsView.later.has(job.id);
+    const line = (p, cls) => el(
+      'tr',
+      { class: cls },
+      el('td', {}, el('span', { class: `jc-tick ${p.receivedOn ? 'on' : p.billedOn ? 'bill' : ''}` }, p.receivedOn && icon('check'))),
+      el('td', {}, el('a', { href: `#/jobs/${job.id}` }, cls === 'nextpay' ? el('b', {}, p.title) : p.title)),
+      el('td', {}, p.receivedOn ? day(p.receivedOn) : p.billedOn ? day(p.billedOn) : ''),
+      el('td', {}, p.receivedOn ? el('span', { class: 'tag ok' }, 'Received') : p.billedOn ? el('span', { class: 'tag wait' }, 'Billed') : cls === 'nextpay' && el('span', { class: 'tag no' }, 'Not billed yet')),
+      el('td', { class: 'num' }, dollars(p.amountCents)),
+      el('td', {}, clips(count('paymentId', p.id))),
+      el('td', { class: 'acts' }, cls === 'nextpay' && iconButton('mail', `E-mail about ${p.title}`, { href: mailAbout(job, p.title) })),
+    );
+    rows.push(...billed.map((p) => line(p, '')));
+    if (next) rows.push(line(next, 'nextpay'));
+    if (later.length > 0) {
+      rows.push(el('tr', {}, el('td', {}), el('td', { colspan: '6' }, el('button', { type: 'button', class: 'jc-more', 'aria-expanded': String(showLater), onclick: () => { if (showLater) jobsView.later.delete(job.id); else jobsView.later.add(job.id); redraw(); } }, icon(showLater ? 'chevUp' : 'chevDown'), showLater ? 'Hide later payments' : `${later.length} later ${later.length === 1 ? 'payment' : 'payments'}`))));
+      if (showLater) rows.push(...later.map((p) => line(p, 'later')));
+    }
+  }
+  rows.push(...held.tasks.map((t) => el(
+    'tr',
+    {},
+    el('td', {}, el('button', {
+      type: 'button', class: `jc-tick ${t.isDone ? 'on' : ''}`, disabled: !may.edit, 'aria-label': t.isDone ? `${t.title}: done` : `Mark ${t.title} done`, title: t.isDone ? 'Done' : 'Mark done',
+      onclick: async () => {
+        try {
+          await api('PATCH', `/api/tasks/${t.id}`, { isDone: !t.isDone });
+          t.isDone = !t.isDone;
+          job.doneCount += t.isDone ? 1 : -1;
+        } catch (err) {
+          toast(err.message);
+        }
+        redraw();
+      },
+    }, t.isDone && icon('check'))),
+    el('td', { class: t.isDone ? 'done' : '' }, t.title),
+    el('td', {}, t.dueDate ? (t.dueTime ? `${day(t.dueDate)} · ${clock(t.dueTime)}` : day(t.dueDate)) : ''),
+    el('td', {}),
+    el('td', {}),
+    el('td', {}, clips(count('taskId', t.id))),
+    el('td', { class: 'acts' }, !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) })),
+  )));
+  box.append(el('table', { class: 'jb' }, el('thead', {}, el('tr', {}, el('th', {}), el('th', { class: 'left' }, 'Step'), el('th', { class: 'left' }, 'Date'), el('th', { class: 'left' }, may.money ? 'Payment' : ''), el('th', { class: 'right' }, may.money ? 'Amount' : ''), el('th', { class: 'left' }, 'Files'), el('th', {}))), el('tbody', {}, rows)));
+  return box;
+}
+
 async function jobsScreen(me, message) {
   const canEdit = me.current.permissions.includes('projects.edit');
   const may = { edit: canEdit, money: me.current.permissions.includes('financials.view') && has('payments'), moneyEdit: me.current.permissions.includes('financials.edit') };
@@ -1210,6 +1388,24 @@ async function jobsScreen(me, message) {
   // Statuses that mean the job is over: marked closed in Settings, or named so.
   const finished = new Set(boardGroups.filter((g) => g.isClosed || /^(complete|completed|done|closed|cancel+ed|lost)$/i.test(g.label.trim())).map((g) => g.id));
   const board = el('div', { class: 'groups' });
+  // The grid needs room for its columns; below this width the board is cards.
+  const wide = window.matchMedia('(min-width: 1100px)');
+  /** Puts one job just before another in the queue and saves the whole board's order. `focus`: the job whose handle keeps the keyboard. */
+  const move = async (id, beforeId, focus) => {
+    const from = jobs.findIndex((j) => j.id === id);
+    if (from < 0 || id === beforeId) return;
+    // Dragged downwards, the job lands just after the one it was dropped on; upwards, just before it.
+    const after = !focus && from < jobs.findIndex((j) => j.id === beforeId);
+    const [job] = jobs.splice(from, 1);
+    jobs.splice(jobs.findIndex((j) => j.id === beforeId) + (after ? 1 : 0), 0, job);
+    draw();
+    if (focus) board.querySelector(`[aria-label^="Move ${CSS.escape(jobs.find((j) => j.id === focus).name)}."]`)?.focus();
+    try {
+      await api('PUT', '/api/projects/order', { ids: jobs.map((j) => j.id) });
+    } catch (err) {
+      toast(err.message);
+    }
+  };
   // One icon instead of a row of pills: tapping it opens the phone's own
   // picker, because the (invisible) select sits exactly on top of the icon.
   const showing = el('p', { class: 'showing', 'aria-live': 'polite' });
@@ -1273,6 +1469,15 @@ async function jobsScreen(me, message) {
       return;
     }
     const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id));
+    // On a computer the board is a grid, one status per panel; a phone keeps the cards.
+    if (wide.matches) {
+      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move };
+      const panels = !q && !old && jobsView.filter === 'active'
+        ? [...boardGroups.filter((g) => !finished.has(g.id)).map((g) => [g.label, shown.filter((j) => j.groupId === g.id)]), ['No status', shown.filter((j) => !inGroup(j))]].filter(([, list]) => list.length > 0)
+        : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', shown]];
+      board.replaceChildren(...panels.map(([label, list]) => jobsTable(label, list, tableCtx)));
+      return;
+    }
     // "Active" shows every status at once, so each gets a small heading with its count; one status alone needs none.
     if (!q && !old && jobsView.filter === 'active') {
       const sections = [...boardGroups.filter((g) => !finished.has(g.id)).map((g) => [g.label, shown.filter((j) => j.groupId === g.id)]), ['No status', shown.filter((j) => !inGroup(j))]].filter(([, list]) => list.length > 0);
@@ -1293,12 +1498,14 @@ async function jobsScreen(me, message) {
     },
   });
   draw();
+  // Turning a tablet or resizing the window switches between cards and the grid.
+  wide.onchange = draw;
   show(
     header(jobsView.archived ? 'Archived jobs' : 'Jobs', me),
     nav('jobs'),
     el(
       'main',
-      { class: 'main' },
+      { class: 'main board' },
       message,
       el(
         'div',

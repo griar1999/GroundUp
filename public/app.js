@@ -2374,29 +2374,41 @@ function jobSummary(job, labels, canEdit, reload, glance) {
   // Only the written words open the edit form: a tap on the blank part of the row does nothing
   // (e.detail is 0 for a keyboard "click", which has no position and always counts).
   const words = (content, label) => (canEdit ? el('a', { class: 'js-words', href: edit, 'aria-label': label, title: label, onclick: (e) => { if (e.detail !== 0 && !onWords(e.currentTarget, e)) e.preventDefault(); } }, content) : el('span', { class: 'js-words' }, content));
-  const place = [job.address, job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
-  const person = (name, note, phone, email, label) => (name || phone || email) && el(
-    'div',
-    { class: 'js-row' },
-    words([name || label, el('small', {}, note)], `Edit ${label.toLowerCase()}`),
+  // Address in two lines: street, then city, state and ZIP. Jobs brought in from Monday.com often
+  // carry the whole address in the street box as well as a city, so a street that already names
+  // the city is split there instead of printing the city twice.
+  const cityLine = [job.city, [job.state, job.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const cityAt = job.city ? (job.address ?? '').toLowerCase().indexOf(job.city.toLowerCase()) : -1;
+  const street = cityAt > 0 ? job.address.slice(0, cityAt).replace(/[\s,]+$/, '') : job.address;
+  const town = cityAt > 0 ? job.address.slice(cityAt) : cityLine;
+  const place = [street, town].filter(Boolean).join(', ');
+  // Every detail is a small heading over its value, with its icons on the right.
+  const fact = (heading, value, ...icons) => el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), value), ...icons);
+  // A person on the job: the name opens the client's profile when there is one (the profile is
+  // where a client's details are kept), with the phone and e-mail written under it.
+  const person = (name, phone, email, label, profile) => (name || phone || email) && fact(
+    label,
+    [
+      profile ? el('a', { class: 'js-name', href: profile }, name || label) : words(name || label, `Edit ${label.toLowerCase()}`),
+      (phone || email) && el('small', { class: 'js-sub' }, [phone, email].filter(Boolean).join(' · ')),
+    ],
     phone && iconButton('phone', `Call ${name || label}`, { href: telHref(phone) }),
     email && iconButton('mail', `E-mail ${name || label}`, { href: `mailto:${email}` }),
   );
-  const tags = [job.jobNumber && `#${job.jobNumber}`, labelById(labels, job.typeId)?.label, labelById(labels, job.signatureStatusId)?.label, job.endDate && `Ends ${day(job.endDate)}`].filter(Boolean);
+  const tags = [['Job number', job.jobNumber], ['Type', labelById(labels, job.typeId)?.label], ['Signature', labelById(labels, job.signatureStatusId)?.label], ['Ends', job.endDate && day(job.endDate)]].filter((t) => t[1]);
   const details = el(
     'section',
     { class: 'card job-sum', 'aria-label': 'Job details' },
     el('div', { class: 'js-row top' }, pill('Phase', 'phase', 'phaseId', 'jc-phase'), pill('Status', 'group', 'groupId', 'jc-status'), el('span', { class: 'spacer' }), dateEdit(job, canEdit, reload)),
     (job.awardedOn || canEdit) && el('div', { class: 'js-row' }, el('small', { class: 'jc-lab' }, 'Awarded'), dateEdit(job, canEdit, reload, 'awardedOn', 'Awarded date')),
-    (place || canEdit) && el(
-      'div',
-      { class: 'js-row' },
-      words(place || el('small', {}, 'Address'), 'Edit address'),
+    (place || canEdit) && fact(
+      'Address',
+      words(place ? [el('span', {}, street || town), street && town && el('span', {}, town)] : 'Add', 'Edit address'),
       place && iconButton('pin', 'Open the address in maps', { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener' }),
     ),
-    person(job.clientName, 'Client', job.clientPhone, job.clientEmail, 'Client') || (canEdit && el('div', { class: 'js-row' }, words(el('small', {}, 'Client'), 'Edit client'))),
-    person(job.clientPm, 'Client PM', job.clientPmPhone, job.clientPmEmail, 'Client PM'),
-    tags.length > 0 && el('div', { class: 'js-row' }, words(tags.map((t) => el('span', { class: 'chip' }, t)), 'Edit job details')),
+    person(job.clientName, job.clientPhone, job.clientEmail, 'Client', job.clientId && `#/clients/${job.clientId}`) || (canEdit && fact('Client', words('Add', 'Edit client'))),
+    person(job.clientPm, job.clientPmPhone, job.clientPmEmail, 'Client PM'),
+    tags.length > 0 && el('div', { class: 'js-row js-facts' }, tags.map(([heading, value]) => el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), words(value, 'Edit job details')))),
   );
 
   // One line per tab, so nobody opens a tab only to see where the job stands.

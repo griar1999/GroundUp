@@ -7,7 +7,8 @@
 // linkJobClient is called by src/services/projects.js when a job is saved.
 // Reads/writes: clients, client_contacts, projects.client_id, audit_log.
 // Reads: projects, project_money, project_payments, payment_receipts,
-// invoices, documents. Schema and access rules: db/migrations/0024_clients.sql.
+// invoices, documents, estimates. A client can be archived (0038): hidden from
+// the list and the job form, history kept. Schema and access rules: db/migrations/0024_clients.sql.
 //
 // Access: people who run jobs (projects.edit) see and change clients. The
 // money on a profile is only asked for when the person holds financials.view,
@@ -19,7 +20,7 @@ import { HttpError, isUniqueViolation } from '../errors.js';
 import { recordAudit } from './audit.js';
 
 const COLUMNS = `id, name, phone, email, address_line AS "addressLine", city, region, postal_code AS "postalCode",
-  billing_email AS "billingEmail", payment_terms AS "paymentTerms", notes`;
+  billing_email AS "billingEmail", payment_terms AS "paymentTerms", notes, archived_at IS NOT NULL AS archived`;
 const CONTACT_COLUMNS = 'id, name, title, phone, email';
 // Screen field -> column and its longest length (the database repeats the limits).
 const FIELDS = { phone: ['phone', 40], email: ['email', 200], addressLine: ['address_line', 200], city: ['city', 80], region: ['region', 40], postalCode: ['postal_code', 20], billingEmail: ['billing_email', 200], paymentTerms: ['payment_terms', 80], notes: ['notes', 2000] };
@@ -52,7 +53,7 @@ const taken = (err) => (isUniqueViolation(err) ? new HttpError(409, 'client_exis
 /** Every client with its job count and, for people who may see money, what it owes. */
 export async function listClients(tx, ctx) {
   const { rows } = await tx.query(
-    `SELECT c.id, c.name, c.phone, c.email,
+    `SELECT c.id, c.name, c.phone, c.email, c.archived_at IS NOT NULL AS archived,
             (SELECT count(*)::int FROM projects p WHERE p.client_id = c.id) AS jobs,
             (SELECT k.name FROM client_contacts k WHERE k.client_id = c.id ORDER BY k.created_at LIMIT 1) AS contact
             ${seesMoney(ctx) ? `, (SELECT COALESCE(sum(pp.amount_cents - pp.paid_cents), 0)::float8 FROM project_payments pp JOIN projects p ON p.id = pp.project_id
@@ -100,6 +101,11 @@ export async function getClient(tx, ctx, id) {
     `SELECT d.id, d.kind, d.title, d.status, d.amount_cents::float8 AS "amountCents", d.project_id AS "projectId", p.name AS "jobName",
             to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "sentOn", d.signed_at AS "signedAt", d.signed_name AS "signedName"
        FROM documents d JOIN projects p ON p.id = d.project_id WHERE p.client_id = $1 ORDER BY d.created_at DESC`);
+  // One estimate per job at most; its total is the sum of its lines' bid amounts.
+  const estimates = await one(
+    `SELECT e.id, e.project_id AS "projectId", p.name AS "jobName", e.kind, e.size_sf AS "sizeSf", to_char(e.due_date, 'YYYY-MM-DD') AS "dueDate",
+            (SELECT COALESCE(sum(l.bid_cents), 0)::float8 FROM estimate_lines l WHERE l.estimate_id = e.id) AS "totalCents"
+       FROM estimates e JOIN projects p ON p.id = e.project_id WHERE p.client_id = $1 ORDER BY e.updated_at DESC`);
   const byJob = new Map(contracts.map((c) => [c.projectId, c.cents]));
   return {
     ...client,
@@ -109,6 +115,7 @@ export async function getClient(tx, ctx, id) {
     invoices,
     receipts,
     documents,
+    estimates,
   };
 }
 
@@ -131,6 +138,13 @@ export async function createClient(tx, ctx, input) {
 
 export async function updateClient(tx, ctx, id, input) {
   const clean = cleanClient(ctx, input);
+  // Archiving hides the client from the list and the job form; nothing of its history changes.
+  if (input.archived !== undefined) {
+    if (typeof input.archived !== 'boolean') throw invalid('Archived must be true or false.');
+    const { rows } = await tx.query(`UPDATE clients SET archived_at = ${input.archived ? 'COALESCE(archived_at, now())' : 'NULL'} WHERE id = $1 RETURNING name`, [id]);
+    if (rows.length === 0) throw notFound();
+    await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: input.archived ? 'client.archived' : 'client.restored', target: rows[0].name });
+  }
   const keys = Object.keys(clean);
   if (keys.length > 0) {
     try {

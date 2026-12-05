@@ -39,6 +39,13 @@ test('jobs with the same client name share one client; renaming follows through'
   await call('alice', 'PATCH', `/api/clients/${a.clientId}`, { name: 'UPS Store Franchise Group', billingEmail: 'ap@ups.example', paymentTerms: 'Net 15' });
   assert.equal((await call('alice', 'GET', `/api/projects/${b.id}`)).body.clientName, 'UPS Store Franchise Group');
   assert.equal((await call('alice', 'POST', '/api/clients', { name: 'dr. patel' })).status, 409);
+  // Archiving keeps the profile and its jobs; it only flags the client. It can be undone.
+  const gone = (await call('alice', 'PATCH', `/api/clients/${a.clientId}`, { archived: true })).body;
+  assert.equal(gone.archived, true);
+  assert.ok(gone.jobs.length > 0);
+  assert.equal((await call('alice', 'GET', '/api/clients')).body.find((c) => c.id === a.clientId).archived, true);
+  assert.equal((await call('alice', 'PATCH', `/api/clients/${a.clientId}`, { archived: 'yes' })).status, 400);
+  assert.equal((await call('alice', 'PATCH', `/api/clients/${a.clientId}`, { archived: false })).body.archived, false);
   assert.equal((await call('alice', 'POST', '/api/clients', { name: '' })).status, 400);
   // A client with jobs stays; one without can go.
   assert.equal((await call('alice', 'DELETE', `/api/clients/${a.clientId}`)).status, 409);

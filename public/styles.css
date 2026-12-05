@@ -1082,3 +1082,14 @@ textarea.inplace { padding-top: 4px; padding-bottom: 4px; }
 .inplace:focus-visible, .jc-head input.name:focus-visible, input.jc-amount:focus-visible, .jc-edit input:focus-visible { outline: none; border-bottom-width: 3px; }
 /* The row being edited keeps the card's own background: no grey box around the words. */
 .jc-edit { background: transparent; }
+
+/* --- Client picker on the job form: the matching profiles, listed right under the box ----- */
+.cp { display: grid; gap: 4px; min-width: 0; }
+.cp-list { display: grid; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.cp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; min-width: 0; padding: 0 12px; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cp-row + .cp-row { border-top: 1px solid var(--border); }
+.cp-row > span { min-width: 0; overflow-wrap: anywhere; }
+.cp-row small { flex: none; color: var(--muted); font-size: 12.5px; }
+.cp-row.new { justify-content: flex-start; color: var(--focus); font-weight: 600; }
+.cp-row.new svg { flex: none; width: 16px; height: 16px; }
+.cp-row:focus-visible { outline-offset: -3px; }

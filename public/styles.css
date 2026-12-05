@@ -833,3 +833,9 @@ input.jc-amount { width: 150px; text-align: right; font-weight: 700; font-varian
 .jc-add input.jc-amt-in { flex: 0 0 96px; width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
 .jb-inner td.big button.jc-amount { font-size: inherit; }
 .jb-inner tr.add input.jc-amt-in { width: 130px; text-align: right; }
+
+/* A step being edited on the card (stepEdit): name on top, day and time and the tick beneath. */
+.jc-swipe > .jc-step .t { cursor: text; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.jc-edit { position: relative; background: var(--bg); display: grid; gap: 6px; padding: 8px 8px 8px 4px; border-bottom: 1px solid var(--border); }
+.jc-edit .when { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.jc-edit .when input { flex: 1 1 0; min-width: 0; -webkit-appearance: none; appearance: none; }

@@ -1122,7 +1122,8 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   node.dataset.id = job.id;
   // A tap on the card's face (not on one of its controls, nor inside the opened part) goes straight to the job's own screen.
   node.addEventListener('click', (e) => {
-    if (e.target.closest('a, button, select, input, .pick-over, .jc-body')) return;
+    // A click that has just swapped its own target out of the card (a step turning into edit boxes) is not a tap on the face either.
+    if (!node.contains(e.target) || e.target.closest('a, button, select, input, .pick-over, .jc-body')) return;
     go(`#/jobs/${job.id}`);
   });
   if (move) cardDrag(node, job, move);
@@ -1197,6 +1198,75 @@ function paymentAdd(job) {
     setTimeout(() => title.focus(), 0);
   }
   return { title, amount, button: iconButton('plus', `Add payment to ${job.name}`, { onclick: add }) };
+}
+
+/**
+ * Starts `start` when a step row is held with a finger for about a second
+ * without moving (a swipe or a scroll cancels it), or when its words are
+ * clicked with a mouse. Controls in the row (tick, mail, order status) keep
+ * their own taps.
+ */
+function editOnHold(row, start) {
+  const HOLD_MS = 600;
+  let lastPointer = 'mouse';
+  row.addEventListener('pointerdown', (down) => {
+    lastPointer = down.pointerType;
+    if (down.pointerType === 'mouse' || down.target.closest('button, a, select, input, .pick-over')) return;
+    const stop = () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointermove', moved);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+    const moved = (e) => { if (Math.abs(e.clientX - down.clientX) + Math.abs(e.clientY - down.clientY) > 8) stop(); };
+    const timer = setTimeout(() => { stop(); start(); }, HOLD_MS);
+    window.addEventListener('pointermove', moved);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  });
+  row.querySelector('.t')?.addEventListener('click', () => { if (lastPointer === 'mouse') start(); });
+  // A long press must not bring up the phone's own copy/look-up menu.
+  row.addEventListener('contextmenu', (e) => { if (lastPointer !== 'mouse') e.preventDefault(); });
+}
+
+/**
+ * A step as boxes: its name, its day and (optionally) its time, with a tick
+ * to finish. Enter, the tick, or leaving the boxes calls done({ title,
+ * dueDate, dueTime }) with what changed; Escape calls done(null). A day
+ * without a time is sent with dueTime null, which the server keeps as "no time".
+ */
+function stepEdit(t, done) {
+  const title = el('input', { value: t.title, maxlength: '200', 'aria-label': `Name of ${t.title}` });
+  const date = el('input', { type: 'date', value: t.dueDate ?? '', 'aria-label': `Day of ${t.title}` });
+  const time = el('input', { type: 'time', value: t.dueTime ?? '', 'aria-label': `Time of ${t.title}` });
+  let over = false;
+  const finish = (save) => {
+    if (over) return;
+    over = true;
+    if (!save) return done(null);
+    const changes = {};
+    const name = title.value.trim();
+    if (name && name !== t.title) changes.title = name;
+    if ((date.value || null) !== (t.dueDate ?? null) || (time.value || null) !== (t.dueTime ?? null)) {
+      changes.dueDate = date.value || null;
+      if (date.value) changes.dueTime = time.value || null;
+    }
+    done(Object.keys(changes).length > 0 ? changes : null);
+  };
+  const box = el(
+    'div',
+    { class: 'jc-edit' },
+    title,
+    el('div', { class: 'when' }, date, time, iconButton('check', `Save ${t.title}`, { onclick: () => finish(true) })),
+  );
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    if (e.key === 'Escape') finish(false);
+  });
+  // Leaving the boxes saves; moving between them does not.
+  box.addEventListener('focusout', (e) => { if (!box.contains(e.relatedTarget)) setTimeout(() => { if (!box.contains(document.activeElement)) finish(true); }, 150); });
+  setTimeout(() => { title.focus(); title.select(); }, 0);
+  return box;
 }
 
 /** After a step is added or deleted on the board, the job's own counts and "next" line follow without asking the server again. */
@@ -1548,6 +1618,18 @@ function jobBody(job, money, labels, may, redraw, estimate) {
       t.tracksOrder ? orderPick(job, t, may.edit, redraw) : !t.isDone && iconButton('mail', `E-mail about ${t.title}`, { href: mailAbout(job, t.title) }),
     );
     if (!may.edit) return row;
+    // Holding a finger on the step for a moment, or clicking its words with a mouse, turns it into boxes for its name and day (see stepEdit).
+    editOnHold(row, () => row.replaceWith(stepEdit(t, async (changes) => {
+      if (changes) {
+        try {
+          Object.assign(t, await api('PATCH', `/api/tasks/${t.id}`, changes));
+          recount();
+        } catch (err) {
+          toast(err.message);
+        }
+      }
+      redraw();
+    })));
     // Swiping the step to the right uncovers its delete button (see swipeToDelete).
     return swipeToDelete(row, `Delete ${t.title}`, async () => {
       try {

@@ -94,6 +94,10 @@ function cleanWhen(dueDate, dueTime) {
     return undefined;
   }
   if (date === null) return { date: null, time: null };
+  // A day normally comes with a time, because crew plan around it. An explicit
+  // null says "no time on purpose": the job board edits imported steps, which
+  // carry a day only, and must not invent an hour for them.
+  if (dueTime === null) return { date, time: null };
   if (typeof dueTime !== 'string' || !TIME.test(dueTime)) throw new HttpError(400, 'time_required', 'Add a time of day for this step.');
   return { date, time: dueTime };
 }

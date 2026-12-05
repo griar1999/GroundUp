@@ -45,6 +45,11 @@ test('a job can be created, edited, given checklist items and archived', async (
   assert.deepEqual([made.body.clientName, made.body.state, made.body.zip], ['G Riar', 'CA', '93311']);
   // Dates come back exactly as entered, with no time-zone shift.
   assert.equal(made.body.startDate, '2026-03-03');
+  // The awarded day is separate from the construction date and can be set, checked and cleared.
+  const award = (awardedOn) => call('alice', 'PATCH', `/api/projects/${made.body.id}`, { awardedOn });
+  assert.equal((await award('2026-01-15')).body.awardedOn, '2026-01-15');
+  assert.equal((await award('01/15/2026')).status, 400);
+  assert.equal((await award(null)).body.awardedOn, null);
   assert.equal(made.body.endDate, '2026-05-15');
   assert.equal(made.body.archived, false);
   const id = made.body.id;

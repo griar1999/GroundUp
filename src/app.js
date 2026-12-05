@@ -658,7 +658,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
 
   const clientInput = (body) => ({
     name: body.name, phone: body.phone, email: body.email, addressLine: body.addressLine, city: body.city, region: body.region, postalCode: body.postalCode,
-    billingEmail: body.billingEmail, paymentTerms: body.paymentTerms, taxId: body.taxId, notes: body.notes,
+    billingEmail: body.billingEmail, paymentTerms: body.paymentTerms, taxId: body.taxId, notes: body.notes, archived: body.archived,
   });
   const contactInput = (body) => ({ name: body.name, title: body.title, phone: body.phone, email: body.email });
 

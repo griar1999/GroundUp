@@ -2234,7 +2234,7 @@ function jobForm(job, labels, onSave, extra) {
     const rows = found.slice(0, 8).map((c) => el(
       'button',
       // mousedown is stopped so the box keeps the keyboard until the choice is made.
-      { type: 'button', class: 'cp-row', role: 'option', onmousedown: (e) => e.preventDefault(), onclick: () => { clientName.value = c.name; form.clientPhone.value = c.phone; form.clientEmail.value = c.email; closeMatches(); } },
+      { type: 'button', class: 'cp-row', role: 'option', onmousedown: (e) => e.preventDefault(), onclick: () => { clientName.value = c.name; form.clientPhone.value = c.phone; form.clientEmail.value = c.email; closeMatches(); loadContacts(c.id, true); } },
       el('span', {}, c.name),
       el('small', {}, c.jobs === 1 ? '1 job' : `${c.jobs} jobs`),
     ));
@@ -2249,6 +2249,35 @@ function jobForm(job, labels, onSave, extra) {
   // Leaving the box closes the list, after a moment so a tap on a row still lands.
   clientName.addEventListener('blur', () => setTimeout(closeMatches, 200));
   api('GET', '/api/clients').then((clients) => { profiles = clients; if (document.activeElement === clientName) drawMatches(); }, () => {});
+  // Client PM: the chosen client's contacts (kept on its profile, GET /api/clients/:id). Choosing
+  // a client fills the PM boxes from its first contact; with several contacts, tapping the Client PM
+  // box lists them so another can be picked. The boxes stay typeable for a PM not on the profile.
+  const clientPm = input('clientPm', { maxlength: 120, role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'pm-matches', 'aria-autocomplete': 'list' });
+  const pmMatches = el('div', { class: 'cp-list', id: 'pm-matches', role: 'listbox', 'aria-label': 'Client contacts', hidden: true });
+  let contacts = [];
+  const closePm = () => { pmMatches.hidden = true; clientPm.setAttribute('aria-expanded', 'false'); };
+  const fillPm = (k) => { clientPm.value = k?.name ?? ''; form.clientPmPhone.value = k?.phone ?? ''; form.clientPmEmail.value = k?.email ?? ''; };
+  const drawPm = () => {
+    const q = clientPm.value.trim().toLowerCase();
+    // With the box holding one of the contacts already, the whole list shows so another can be picked.
+    const exact = contacts.some((k) => k.name.toLowerCase() === q);
+    const rows = contacts.filter((k) => exact || !q || k.name.toLowerCase().includes(q)).slice(0, 8).map((k) => el(
+      'button',
+      { type: 'button', class: 'cp-row', role: 'option', onmousedown: (e) => e.preventDefault(), onclick: () => { fillPm(k); closePm(); } },
+      el('span', {}, k.name),
+      k.title && el('small', {}, k.title),
+    ));
+    pmMatches.replaceChildren(...rows);
+    pmMatches.hidden = rows.length === 0;
+    clientPm.setAttribute('aria-expanded', String(rows.length > 0));
+  };
+  clientPm.addEventListener('focus', drawPm);
+  clientPm.addEventListener('input', drawPm);
+  clientPm.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePm(); });
+  clientPm.addEventListener('blur', () => setTimeout(closePm, 200));
+  // `fill` is true when a client was just chosen: its first contact (or none) replaces the PM boxes.
+  const loadContacts = (clientId, fill) => api('GET', `/api/clients/${clientId}`).then((c) => { contacts = c.contacts ?? []; if (fill) fillPm(contacts[0]); }, () => { contacts = []; });
+  if (job.clientId) loadContacts(job.clientId, false);
   const notes = el('textarea', { name: 'notes', rows: 3, maxlength: 4000 }, job.notes ?? '');
   const form = el(
     'form',
@@ -2267,8 +2296,8 @@ function jobForm(job, labels, onSave, extra) {
     el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
     el('div', { class: 'cp' }, el('label', {}, 'Client', clientName), matches),
     el('div', { class: 'grid-2' }, el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'Client E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Client PM', input('clientPm', { maxlength: 120 })), el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' }))),
-    el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' })),
+    el('div', { class: 'cp' }, el('label', {}, 'Client PM', clientPm), pmMatches),
+    el('div', { class: 'grid-2' }, el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
     el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set')),
     el('label', {}, 'Job address', input('address', { maxlength: 200 })),
     el('label', {}, 'City', input('city', { maxlength: 80 })),

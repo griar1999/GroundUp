@@ -905,10 +905,6 @@ button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
 .card.job.jc { gap: 2px; padding: 6px 8px 2px 14px; }
 .jc-stats { margin: 0 8px 0 0; }
 .jc-track { margin-top: 2px; }
-.jc-foot { margin-top: -4px; }
-/* With no next step to show, the mail and open arrows sit beside the money line instead of on a row of their own. */
-.jc-money:has(+ .jc-foot > .jc-next:empty) { margin-right: 84px; }
-.jc-money + .jc-foot:has(> .jc-next:empty) { margin-top: -30px; }
 .jc-body { margin-bottom: -2px; padding-bottom: 2px; }
 .jc-bid { padding: 2px 8px 2px 0; }
 .jc-bid b, button.jc-amount { font-size: 16px; }
@@ -920,3 +916,24 @@ button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
 .jc-add { padding: 2px 8px 0 0; }
 .jc-end { min-height: 40px; margin-top: -4px; }
 .jc-sec { margin-top: 2px; }
+
+/* Job card, tighter still: no row is spent on a single small thing.
+   Face: money line and next step stack at the left of the last row, mail and open arrows at its right.
+   Body: the "later payments" toggle and the open-job icon ride on the section headings.
+   Buttons keep their 40px tap height; negative margins let the row around them be shorter. */
+.card.job.jc { padding-top: 2px; gap: 0; }
+.jc-stats { min-height: 30px; margin-bottom: 4px; }
+.jc-foot { min-height: 0; margin-top: 2px; align-items: center; }
+.jc-foot .icon-btn { margin-top: -3px; margin-bottom: -3px; }
+.jc-info { flex: 1 1 auto; min-width: 0; display: grid; gap: 0; align-content: center; }
+.jc-info .jc-money { margin-right: 4px; }
+.jc-info .jc-next { font-size: 12.5px; }
+.jc-bid { padding: 0 8px 0 0; }
+.jc-bid button.jc-amount, .jc-bid input.jc-amount { margin: -3px 0; }
+.jc-labrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; padding: 4px 8px 0 0; }
+.jc-labrow .jc-lab { padding: 0; }
+.jc-labrow .jc-more, .jc-labrow .icon-btn { margin: -9px 0; }
+.jc-labrow .icon-btn { margin-right: -8px; color: var(--muted); }
+.jc-nextpay { margin-top: 2px; }
+.jc-add { padding: 4px 8px 4px 0; }
+.jc-body { padding-bottom: 4px; }

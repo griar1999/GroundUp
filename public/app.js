@@ -2955,14 +2955,17 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
             // Blank "Bill client" means the client is billed what it cost.
             changeOrder: isChange ? { name: form.coName.value, ...(billed === null ? {} : { amountCents: billed }) } : null,
           });
-          // The file goes on the new Payments line, where the client's bill is made.
+          // The file goes on both lines: the cost (it is the proof of what was spent)
+          // and the new Payments line (where the client's bill is made).
           if (file) {
             try {
-              await api('POST', `/api/projects/${job.id}/attachments`, { ownerKind: 'payment', ownerId: cost.changeOrderPaymentId, fileName: file.name, fileBase64: await fileBase64(file) });
+              const fileBody = { fileName: file.name, fileBase64: await fileBase64(file) };
+              await api('POST', `/api/projects/${job.id}/attachments`, { ownerKind: 'payment', ownerId: cost.changeOrderPaymentId, ...fileBody });
+              await api('POST', `/api/projects/${job.id}/attachments`, { ownerKind: 'cost', ownerId: cost.id, ...fileBody });
             } catch (err) {
               // The cost and change order are saved; only the file is missing. The form
               // closes (saving again would add them twice) and the screen says so.
-              flash = notice(`${form.coName.value} was added to Payments, but its file was not attached: ${err.message}`, 'error');
+              flash = notice(`${form.coName.value} was added to Payments, but its file was not attached to both lines: ${err.message}`, 'error');
               return;
             }
           }

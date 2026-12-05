@@ -658,6 +658,11 @@ select.month-pick { width: auto; min-height: 40px; font-weight: 600; }
 /* The name as a tap-to-edit control: it looks like the text it is. */
 .jc-head button.name { min-height: 40px; padding: 0; border: 0; background: transparent; justify-content: flex-start; text-align: left; cursor: text; font-family: inherit; }
 .jc-head input.name { flex: 1 1 140px; min-height: 40px; padding: 0 8px; font-weight: 700; }
+/* The date with its small "remove" cross; the pair keeps to the right edge. */
+.jc-when { flex: none; margin-left: auto; display: inline-flex; align-items: center; }
+.jc-when .jc-date { margin-left: 0; }
+button.jc-undate { width: 26px; height: 40px; min-height: 0; padding: 0; margin-right: -8px; border: 0; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+button.jc-undate svg { width: 13px; height: 13px; stroke-width: 2.6; }
 .jc-date { flex: none; margin-left: auto; font-size: 14px; font-weight: 700; white-space: nowrap; }
 .jc-date.none { font-weight: 500; color: var(--muted); }
 /* Tall enough to tap; the date box inside is clipped to it. */

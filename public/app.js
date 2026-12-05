@@ -1009,6 +1009,8 @@ function jobCard(job, money, labels, canEdit, redraw, estimate) {
     },
     el('div', { class: 'row picks' }, el('span', { class: 'name' }, job.name), phasePick, statusPick),
     (job.clientName || job.city) && el('span', { class: 'meta' }, [job.clientName, job.city].filter(Boolean).join(' · ')),
+    // The board is in construction-date order (GET /api/projects), so the card shows the date it is sorted by.
+    job.startDate && el('span', { class: 'meta' }, `Construction ${day(job.startDate)}`),
     job.taskCount > 0 && stepStrip(job.doneCount, job.taskCount),
     job.nextDue && !late && el('span', { class: 'banner' }, `Next: ${job.nextTitle} · ${day(job.nextDue)}`),
     flags.map((text) => el('span', { class: 'banner late' }, text)),

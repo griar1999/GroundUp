@@ -4009,12 +4009,24 @@ async function sheetSync(redraw) {
   return [el('section', { class: 'card', 'aria-label': 'Check register' }, el('div', { class: 'row' }, el('h2', {}, 'Check register'), el('span', { class: 'meta' }, when), el('span', { class: 'spacer' }), button), problem)];
 }
 
-/** The Monday.com connection's boards, each with an icon that brings its items in as jobs (GET /api/monday, POST /api/monday/import). */
+/** The Monday.com connection's boards, each with an icon that brings its items in as jobs and then fetches their files (GET /api/monday, POST /api/monday/import, POST /api/monday/files). */
 async function mondayBoards() {
   const problem = el('div', {});
+  const chips = el('span', { class: 'row' });
   let boards = [];
+  const showFiles = (f) => chips.replaceChildren(...[f.copied > 0 && el('span', { class: 'chip ok' }, `${f.copied} files`), f.waiting > 0 && el('span', { class: 'chip' }, `${f.waiting} waiting`), f.skipped > 0 && el('span', { class: 'chip' }, `${f.skipped} not kept`)].filter(Boolean));
+  // Files come over a few per request (POST /api/monday/files) until none are waiting.
+  const fetchFiles = async () => {
+    for (let round = 0, left = 1; left > 0 && round < 400; round += 1) {
+      const f = await api('POST', '/api/monday/files');
+      showFiles(f);
+      left = f.waiting;
+    }
+  };
   try {
-    ({ boards } = await api('GET', '/api/monday'));
+    const got = await api('GET', '/api/monday');
+    boards = got.boards;
+    showFiles(got.files);
   } catch (err) {
     problem.replaceChildren(notice(err.message, 'error'));
   }
@@ -4022,9 +4034,12 @@ async function mondayBoards() {
     const button = iconButton('down', `Import ${b.name}`, {
       onclick: async () => {
         button.disabled = true;
+        problem.replaceChildren();
         try {
           const done = await api('POST', '/api/monday/import', { boardId: b.id });
-          toast(`${done.added} jobs added · ${done.duplicates} already there`);
+          toast(`${done.added} jobs added · ${done.updated} completed · ${done.files} files`);
+          if (done.missing.length > 0) problem.replaceChildren(notice(`Monday.com does not allow reading ${done.missing.join(' and ')} yet.`, 'error'));
+          await fetchFiles();
         } catch (err) {
           problem.replaceChildren(notice(err.message, 'error'));
         }
@@ -4033,7 +4048,7 @@ async function mondayBoards() {
     });
     return el('li', { class: 'line' }, el('span', { class: 'what' }, el('b', {}, b.name), el('span', {}, `${b.items} items`)), button);
   };
-  return [el('section', { class: 'card', 'aria-label': 'Boards' }, el('h2', {}, 'Boards'), problem, boards.length === 0 ? el('span', { class: 'meta' }, 'None') : el('ul', { class: 'lines' }, boards.map(line)))];
+  return [el('section', { class: 'card', 'aria-label': 'Boards' }, el('div', { class: 'row' }, el('h2', {}, 'Boards'), el('span', { class: 'spacer' }), chips), problem, boards.length === 0 ? el('span', { class: 'meta' }, 'None') : el('ul', { class: 'lines' }, boards.map(line)))];
 }
 
 /** The Dropbox connection's status: job files copied, still waiting, and the last problem (GET /api/dropbox). */

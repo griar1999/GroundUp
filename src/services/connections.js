@@ -233,6 +233,19 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         }
         return body.data;
       },
+      /**
+       * One file's bytes from the short-lived link Monday gave for it, or null
+       * when it cannot be fetched or is larger than max. The link is Monday's
+       * own answer, but only an https address is ever followed and no token
+       * is sent with it: the link itself is the permission.
+       */
+      async download(url, max) {
+        if (!/^https:\/\//i.test(String(url ?? ''))) return null;
+        const res = await fetchFn(url);
+        if (!res.ok || Number(res.headers.get('content-length') ?? 0) > max) return null;
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        return bytes.length > max ? null : bytes;
+      },
     },
   };
   const key = env.CONNECTIONS_KEY ? crypto.subtle.importKey('raw', unb64(env.CONNECTIONS_KEY), 'AES-GCM', false, ['encrypt', 'decrypt']) : null;

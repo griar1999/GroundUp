@@ -67,13 +67,17 @@ const devFetch = async (address) => {
     const ids = sql.match(/CustomerRef in \(([^)]*)\)/)?.[1];
     return new Response(JSON.stringify({ QueryResponse: { [entity]: (DEV_BOOKS[entity] ?? []).filter((r) => !ids || ids.includes(`'${r.CustomerRef.value}'`)) } }), { status: 200 });
   }
-  // Stand-in Monday.com: one board with two items.
+  // Stand-in Monday.com: one board with two items, one of them with a file.
+  if (url.includes('monday-files.example')) return new Response(new TextEncoder().encode('%PDF-1.4 dev contract'), { status: 200 });
   if (url.includes('api.monday.com')) {
+    const cell = (title, text, type = 'text', more = {}) => ({ column: { title }, text, type, ...more });
     const items = [
-      { id: '1', name: 'UPS 8166', group: { title: 'Active' }, column_values: [{ column: { title: 'City' }, text: 'Santa Clarita' }, { column: { title: 'Client' }, text: 'The UPS Store' }, { column: { title: 'Const. Date' }, text: '2026-01-12 07:00' }], subitems: [{ name: 'Bid Awarded - Contract' }, { name: 'Electrical Plans' }] },
-      { id: '2', name: 'UPS 8157', group: { title: 'Active' }, column_values: [{ column: { title: 'City' }, text: 'Bakersfield' }], subitems: [] },
+      { id: '1', name: 'UPS 8166', group: { title: 'Active' }, assets: [{ id: '501', name: 'Contract 8166.pdf' }], updates: [{ text_body: 'Permit picked up', created_at: '2026-01-05T10:00:00Z', creator: { name: 'Dev Person' } }],
+        column_values: [cell('City', 'Santa Clarita'), cell('Client', 'The UPS Store'), cell('Const. Date', '2026-01-12 07:00', 'date'), cell('Payment', '50% Received', 'status'), cell('Floor Schedule', '2026-02-02', 'date'), cell('Floor Delivered', 'Scheduled', 'status'), cell('Contract', 'Contract 8166.pdf', 'file', { files: [{ asset_id: '501', name: 'Contract 8166.pdf' }] })],
+        subitems: [{ name: 'Bid Awarded - Contract', column_values: [cell('Status', 'Done', 'status', { is_done: true })] }, { name: 'Electrical Plans', column_values: [cell('Date', '2026-01-20', 'date')] }] },
+      { id: '2', name: 'UPS 8157', group: { title: 'Active' }, column_values: [cell('City', 'Bakersfield')], subitems: [] },
     ];
-    return new Response(JSON.stringify({ data: { me: { account: { name: 'Dev Monday' } }, boards: [{ id: '77', name: 'UPS Projects', items_count: 2, type: 'board', items_page: { cursor: null, items } }] } }), { status: 200 });
+    return new Response(JSON.stringify({ data: { me: { account: { name: 'Dev Monday' } }, assets: [{ id: '501', public_url: 'https://monday-files.example/501', file_size: 21 }], boards: [{ id: '77', name: 'UPS Projects', items_count: 2, type: 'board', items_page: { cursor: null, items } }] } }), { status: 200 });
   }
   // Stand-in Google: one spreadsheet with a Checks tab.
   if (url.includes('sheets.googleapis.com') && url.includes('/values/')) return new Response(JSON.stringify({ values: [['Timestamp', 'Check #', 'Amount:', 'Category', 'Payable:', 'Description:', 'Invoice #', 'Project'], ['11/25/2026', '2291', '$7,600.00', 'Subcontractors', 'Sparks Electric', 'Rough-in', '881', 'UPS2318'], ['11/28/2026', '2292', '$950.00', 'Rent', 'Cardinal Capital', '', '', ''], ['', '', '', '', 'No amount', '', '', '']] }), { status: 200 });

@@ -59,8 +59,12 @@ const XLS = 'application/vnd.ms-excel';
 // Types safe to show in the browser; everything else is sent as a download.
 export const INLINE_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
 
-/** The file's real type from its first bytes, or null if it is not one we keep. */
-export function sniff(bytes, fileName) {
+/**
+ * The file's real type from its first bytes, or null if it is not one we keep.
+ * Word documents count only where asked for (job and client folders, 0034);
+ * attachments on steps, payments, costs and checks do not keep them.
+ */
+export function sniff(bytes, fileName, { documents = false } = {}) {
   const starts = (...sig) => sig.every((b, i) => bytes[i] === b);
   if (starts(0x25, 0x50, 0x44, 0x46)) return 'application/pdf';
   if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
@@ -70,6 +74,8 @@ export function sniff(bytes, fileName) {
   const ext = fileName.toLowerCase().split('.').pop();
   if (ext === 'xlsx' && starts(0x50, 0x4b, 0x03, 0x04)) return XLSX;
   if (ext === 'xls' && starts(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1)) return XLS;
+  if (documents && ext === 'docx' && starts(0x50, 0x4b, 0x03, 0x04)) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (documents && ext === 'doc' && starts(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1)) return 'application/msword';
   // CSV is plain text with no marker: accept it only if it reads as text
   // (no zero bytes, which every binary format above contains).
   if (ext === 'csv' && !bytes.includes(0)) return 'text/csv';

@@ -635,7 +635,7 @@ test('a cost can be changed, and a change order amount moves the contract by the
 });
 
 test('report rows: work for everyone on the job, money only with financials.view, never across companies', async () => {
-  const { call } = await setup();
+  const { db, call } = await setup();
   const job = (await call('alice', 'POST', '/api/projects', { name: 'Oak Ave TI' })).body;
   await call('alice', 'POST', `/api/projects/${job.id}/tasks`, { title: 'Demo' });
   await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 1000000 });
@@ -648,7 +648,16 @@ test('report rows: work for everyone on the job, money only with financials.view
   assert.equal(work.jobs.length, 1);
   assert.ok(work.tasks.some((t) => t.title === 'Demo' && t.projectId === job.id));
   const money = (await call('alice', 'GET', '/api/reports/money')).body;
-  assert.deepEqual(money.contracts, [{ projectId: job.id, contractCents: 1000000 }]);
+  assert.deepEqual(money.contracts, [{ projectId: job.id, contractCents: 1000000, fromBooks: false, booksDate: null }]);
+  // A job with no amount typed takes its contract value and day from its QuickBooks invoices.
+  const booked = (await call('alice', 'POST', '/api/projects', { name: 'UPS 1234' })).body;
+  for (const [id, day, total] of [['1', '2026-02-10', 400000], ['2', '2026-03-01', 150000]]) {
+    await db.query(`INSERT INTO qb_invoices (company_id, project_id, qb_id, txn_date, total_cents, balance_cents) SELECT company_id, id, $2, $3, $4, 0 FROM projects WHERE id = $1`, [booked.id, id, day, total]);
+  }
+  const withBooks = (await call('alice', 'GET', '/api/reports/money')).body.contracts.find((c) => c.projectId === booked.id);
+  assert.deepEqual(withBooks, { projectId: booked.id, contractCents: 550000, fromBooks: true, booksDate: '2026-02-10' });
+  await db.query('DELETE FROM qb_invoices WHERE project_id = $1', [booked.id]);
+  await call('alice', 'PATCH', `/api/projects/${booked.id}`, { archived: true });
   assert.equal(money.lines.length, 1);
   // The receipt is listed once, with its own day; nothing is added for the part not yet paid.
   assert.deepEqual(money.income.map((r) => [r.amountCents, r.date, r.method]), [[100000, '2026-01-10', 'check']]);

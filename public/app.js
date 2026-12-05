@@ -4621,13 +4621,19 @@ async function reportsScreen(me, key) {
 
 /**
  * The first screen for crew and outside collaborators, and everyone's
- * overview: what is due today, what is late (one line per job) and the week
- * ahead. People limited to their assigned jobs see only those; the database
+ * overview: money for a chosen period (month, year to date or last year; only
+ * with financials.view), what is due today, what is late (one line per job)
+ * and the week ahead. People limited to their assigned jobs see only those; the database
  * decides. Jobs that are over (archived, or a closed/completed status or
  * phase) are left out of Late, so finished jobs' old steps do not bury live work.
  */
-async function dashboardScreen(me, message) {
-  const data = await reportData(me);
+// The Dashboard's money period: one month ('2026-12'), the year so far or last year.
+// Kept while the app is open so coming back to the Dashboard shows the same period.
+const dashView = { mode: 'month', month: null };
+
+async function dashboardScreen(me, message, loaded) {
+  // Changing the period redraws from the rows already loaded; anything else loads afresh.
+  const data = loaded ?? (await reportData(me));
   const { work, money, jobs, isOver } = data;
   const canTick = me.current.permissions.includes('projects.edit');
   const now = today();
@@ -4655,13 +4661,34 @@ async function dashboardScreen(me, message) {
   const section = (title, count, body) => count > 0 && [el('h2', { class: 'jc-sec' }, el('span', {}, title), el('span', {}, String(count))), el('section', { class: 'card job-sum', 'aria-label': title }, body)];
   const tile = (value, label, to, tone = '') => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('b', {}, value), el('small', {}, label));
   const lateBy = sumBy(late, (t) => t.projectId, () => 1);
+  // Money tiles for the chosen period. Billed = billed in the period and still
+  // unpaid; Received = money that came in during it; Revenue = the two together,
+  // so the three tiles always add up. Amounts are cents.
+  const thisMonth = now.slice(0, 7);
+  const ym = dashView.month ?? thisMonth;
+  const year = Number(now.slice(0, 4));
+  const [from, to] = dashView.mode === 'ytd' ? [`${year}-01-01`, now] : dashView.mode === 'ly' ? [`${year - 1}-01-01`, `${year - 1}-12-31`] : [`${ym}-01`, `${ym}-31`];
+  const inPeriod = (d) => Boolean(d) && d >= from && d <= to;
   let waiting = 0;
   let received = 0;
   if (money) {
-    const [from, to] = periodRange('month');
-    waiting = money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0);
-    received = money.income.filter((r) => r.date && r.date >= from && r.date <= to).reduce((s, r) => s + r.amountCents, 0);
+    waiting = money.lines.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn) && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId) && inPeriod(l.billedOn)).reduce((s, l) => s + l.amountCents, 0);
+    received = money.income.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
   }
+  const setPeriod = (mode, month) => { dashView.mode = mode; if (month) dashView.month = month; dashboardScreen(me, null, data); };
+  const short = (k) => { const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString(undefined, y === year ? { month: 'short' } : { month: 'short', year: 'numeric' }); };
+  // The last 36 months, newest first, for the month picker.
+  const months = Array.from({ length: 36 }, (_, i) => { const t = new Date(year, Number(thisMonth.slice(5)) - 1 - i, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`; });
+  const seg = (mode, words, label) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(dashView.mode === mode), 'aria-label': label, onclick: () => setPeriod(mode) }, words);
+  // The month is a plain button until it is the chosen period; then tapping it opens the list of months.
+  const monthPick = el('select', { 'aria-label': 'Month', onchange: () => setPeriod('month', monthPick.value) }, months.map((k) => el('option', { value: k, selected: k === ym }, monthName(k))));
+  const period = money && el(
+    'div',
+    { class: 'db-period', role: 'group', 'aria-label': 'Period' },
+    dashView.mode === 'month' ? el('span', { class: 'db-seg pick-over', 'aria-pressed': 'true' }, el('span', {}, short(ym)), monthPick) : seg('month', short(ym), monthName(ym)),
+    seg('ytd', 'YTD', 'Year to date'),
+    seg('ly', 'LY', 'Last year'),
+  );
   show(
     header('Dashboard', me),
     nav('dashboard'),
@@ -4669,13 +4696,14 @@ async function dashboardScreen(me, message) {
       'main',
       { class: 'main' },
       message,
+      period,
       el(
         'div',
         { class: 'db-tiles' },
+        money && tile(dollars(waiting + received), 'Revenue', '#/reports/revenue-job'),
         tile(String(live.filter((j) => !isOver(j)).length), 'Active jobs', '#/jobs'),
-        tile(String(late.length), `Late steps · ${lateBy.size} ${lateBy.size === 1 ? 'job' : 'jobs'}`, '#/reports/late', late.length > 0 ? 'bad' : ''),
         money && tile(dollars(waiting), 'Billed, waiting', '#/reports/waiting'),
-        money && tile(dollars(received), `Received in ${new Date().toLocaleDateString(undefined, { month: 'short' })}`, '#/reports/revenue-job', 'ok'),
+        money && tile(dollars(received), 'Received', '#/reports/revenue-list', 'ok'),
       ),
       [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${weekday(now)}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t)))],
       section('Late', late.length, [...lateBy].map(([id, v]) => {

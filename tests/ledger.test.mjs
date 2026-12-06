@@ -40,7 +40,7 @@ test('merchants and categories are brought to one spelling', () => {
   assert.equal(tidyCategory('Admin Pay'), 'Admin Pay');
 });
 
-test('each payment is counted once: labor lines stand for their check, the sheet for its QuickBooks line', () => {
+test('each payment is counted once: the labor ledger stands for labor checks, the sheet for its QuickBooks line', () => {
   const J = 'job-1';
   const { rows, books } = countOnce({
     labor: [
@@ -62,16 +62,20 @@ test('each payment is counted once: labor lines stand for their check, the sheet
       { id: 'b1', date: '2026-01-15', kind: 'check', vendor: 'Sam Worker', category: 'Labor', amountCents: 348000, projectId: J },
       { id: 'b2', date: '2026-01-08', kind: 'card', vendor: 'Home Depot', category: 'Job Materials', amountCents: 327450, projectId: J },
       { id: 'b3', date: '2026-01-20', kind: 'bill', vendor: 'Sparks Electric', category: 'Subcontractors', amountCents: 500000, projectId: J },
+      // A QuickBooks labor check with no twin in the register (split across jobs there), and one from before the ledger began.
+      { id: 'b4', date: '2026-01-21', kind: 'check', vendor: 'Crew Lead', category: 'Labor:Framing/Drywall', amountCents: 123400, projectId: J },
+      { id: 'b5', date: '2025-12-20', kind: 'check', vendor: 'Crew Lead', category: 'Labor', amountCents: 70000, projectId: J },
     ],
   });
   assert.equal(books, true);
   const by = Object.fromEntries(rows.map((r) => [r.id, r]));
-  // Counted: three labor lines, three charges, the rent check, the typed cost, the QuickBooks bill. Not counted again: check 3001 and the two QuickBooks twins.
-  assert.deepEqual(rows.map((r) => r.id).sort(), ['b3', 'c1', 'c2', 'c3', 'k2', 'l1', 'l2', 'l3', 'x1']);
-  assert.equal(rows.reduce((s, r) => s + r.amountCents, 0), 328000 + 20000 + 360000 + 327450 + 11988 + 8600 + 90000 + 66000 + 500000);
-  assert.match(by.l1.detail, /8\.2 days · \$400 a day · Check 3001/);
-  assert.equal(by.l1.inBooks, true, 'the check that paid the lines is in QuickBooks');
-  assert.deepEqual(by.l3.flags, ['nojob', 'nopayment']);
+  // Counted: three labor lines, three charges, the rent check, the typed cost, the QuickBooks bill and the labor check from before the ledger.
+  // Not counted again: labor check 3001, the QuickBooks twins and the QuickBooks labor check.
+  assert.deepEqual(rows.map((r) => r.id).sort(), ['b3', 'b5', 'c1', 'c2', 'c3', 'k2', 'l1', 'l2', 'l3', 'x1']);
+  assert.equal(rows.reduce((s, r) => s + r.amountCents, 0), 328000 + 20000 + 360000 + 327450 + 11988 + 8600 + 90000 + 66000 + 500000 + 70000);
+  assert.match(by.l1.detail, /8\.2 days · \$400 a day/);
+  assert.equal(by.l1.inBooks, null, 'labor lines are not compared with QuickBooks one by one');
+  assert.deepEqual(by.l3.flags, ['nojob']);
   assert.equal(by.c1.inBooks, true);
   assert.deepEqual(by.c1.flags, ['noreceipt']);
   assert.equal(by.c1.category, 'Materials');
@@ -108,7 +112,7 @@ test('the tabs come in with the checks, replace themselves on the next read, and
   assert.deepEqual([first.added, first.cardCharges, first.laborLines], [2, 4, 3]);
   let out = (await call('alice', 'GET', '/api/reports/money-out')).body;
   assert.equal(out.books, false);
-  // Check 3001 paid Sam's two lines, so it is not counted beside them.
+  // Check 3001 is a labor check: the ledger's lines stand for it.
   assert.deepEqual(out.rows.map((r) => r.source).sort(), ['card', 'card', 'card', 'card', 'check', 'labor', 'labor', 'labor']);
   assert.equal(out.rows.find((r) => r.source === 'labor' && r.amountCents === 328000).projectId, job.id);
   assert.equal(out.rows.find((r) => r.title === 'Flo Layer').projectId, null, 'a job Metivo does not know stays without a job');

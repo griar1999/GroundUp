@@ -1271,3 +1271,37 @@ input[type="search"] { border-color: transparent; border-radius: 14px; box-shado
   .icon-btn.fab { position: fixed; z-index: 15; right: calc(16px + env(safe-area-inset-right)); bottom: calc(76px + env(safe-area-inset-bottom)); width: 56px; height: 56px; border-radius: 18px; box-shadow: 0 6px 16px rgba(249, 115, 22, .45); }
   .icon-btn.fab svg { width: 26px; height: 26px; }
 }
+
+/* --- Exactly as the approved design (phones) --------------------------------------------------
+   Jobs: a plain list of cards under the search box, no group headings, no card footer; the
+   card opens the job. Dashboard: larger step rows. Job: plain quick actions, details without
+   icons, schedule and money as two bars. What left the faces lives on the job's own screen. */
+.header { padding-top: calc(14px + env(safe-area-inset-top)); padding-bottom: 14px; }
+.page-name { font-size: 19px; }
+input[type="search"] { padding-left: 40px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b95a7' stroke-width='2'%3E%3Ccircle cx='11' cy='11' r='6'/%3E%3Cpath d='M20 20l-4-4'/%3E%3C/svg%3E") 12px center / 18px no-repeat; }
+@media (max-width: 899px) {
+  .main.board .jc-sec, .main.board .showing { display: none; }
+  .card.job.jc .jc-foot, .card.job.jc .jc-picks, .card.job.jc .jc-body, .card.job.jc .jc-grip { display: none !important; }
+  .card.job.jc { padding-bottom: 14px; }
+  .main.board .groups { gap: 12px; }
+}
+/* Dashboard step rows. */
+.card.job-sum > .js-row > .jc-tick { width: 26px; height: 26px; flex: none; }
+.card.job-sum > .js-row > a.js-words { font-weight: 700; padding: 8px 0; }
+.card.job-sum > .js-row > a.js-words small { font-weight: 400; font-size: 13px; }
+/* Job screen. */
+.job-act { background: none; box-shadow: none; min-height: 52px; }
+.job-facts .js-fact { padding: 9px 0; }
+.job-facts .js-fact > .js-words, .job-facts .js-val { font-size: 15px; }
+.job-facts .jc-undate { display: none; }
+.job-glance { display: grid; gap: 6px; width: 100%; min-height: 40px; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.job-glance b { font-size: 16px; }
+.job-glance small { color: var(--muted); font-size: 13px; }
+.job-glance .row { align-items: baseline; }
+.card > .job-glance + .job-glance { margin-top: 6px; }
+/* The glance rows fill the card: title left, figure right, the bar across. */
+.job-glance { justify-items: stretch; }
+.job-glance .row { display: flex; width: 100%; }
+.job-glance .jc-bar { width: 100%; }
+/* A heading with no count keeps the heading colour. */
+.jc-sec > span:only-child { color: var(--text); }

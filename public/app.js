@@ -4548,8 +4548,8 @@ async function readReceipt(path, photo = null) {
     if (!res.ok) throw new Error(data?.message ?? 'The receipt could not be read.');
     return data;
   } catch (err) {
-    toast(err.message);
-    return blank;
+    // Why it could not be read stays on the sheet (a toast would be gone before it is read).
+    return { ...blank, problem: err.message };
   }
 }
 
@@ -4591,7 +4591,7 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
     rows.append(row);
   };
   (draft.lines.length > 0 ? draft.lines : [undefined]).forEach((l) => addRow(l));
-  const problem = el('div', {});
+  const problem = el('div', {}, draft.problem ? notice(draft.problem, 'error') : null);
   // The picture beside the figures: the one just taken, or the one already attached.
   const picture = el('img', { class: 'rx-photo', alt: 'The receipt', onerror: () => { picture.hidden = true; } });
   if (photo) picture.src = URL.createObjectURL(photo);

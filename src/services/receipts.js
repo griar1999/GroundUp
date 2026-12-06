@@ -91,23 +91,32 @@ export function createReader(env = {}, fetchFn = undefined) {
       const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), maxRetries: 1, timeout: 60_000 });
       let binary = '';
       for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const request = {
+        model: 'claude-opus-5-5',
+        max_tokens: 8000,
+        output_config: { effort: 'low', format: { type: 'json_schema', schema: RECEIPT_SCHEMA } },
+        system: 'You read photographed store receipts and invoices for a construction company. Report only what is printed. Do not invent lines; leave out discounts, subtotals, tax and payment lines from the item list. If a value cannot be read, use an empty string or 0.',
+        messages: [{ role: 'user', content: [{ type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: 'Read this receipt.' }] }],
+      };
+      // What went wrong, in words the person can act on. The service's own message is passed on (cut short): it
+      // describes the request, never the key or the picture. Only the kind of failure goes to the log.
+      const explain = (err) => {
+        const said = String(err?.error?.error?.message ?? err?.message ?? '').replace(/\s+/g, ' ').slice(0, 160);
+        console.error(`Receipt reader failed: ${err?.status ?? 'no answer'} ${err?.error?.error?.type ?? err?.name ?? ''}`);
+        if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) return new HttpError(502, 'reader_failed', 'The receipt reader’s key was not accepted. Check it in Cloudflare.');
+        if (/credit balance|billing/i.test(said)) return new HttpError(502, 'reader_failed', 'The Anthropic account has no credit yet. Add credit under Billing on the Claude site, then try again.');
+        if (err instanceof Anthropic.RateLimitError) return new HttpError(502, 'reader_failed', 'The receipt reader is busy. Try again in a minute.');
+        return new HttpError(502, 'reader_failed', `The receipt could not be read (${err?.status ?? 'no answer'}${said ? `: ${said}` : ''}). Type it in, or try again.`);
+      };
       let response;
       try {
-        response = await client.beta.messages.create({
-          model: 'claude-opus-5-5',
-          max_tokens: 8000,
-          // If the model declines a picture, the API tries its own fallback instead of handing back a refusal.
-          betas: ['server-side-fallback-2026-07-01'],
-          fallbacks: 'default',
-          output_config: { effort: 'low', format: { type: 'json_schema', schema: RECEIPT_SCHEMA } },
-          system: 'You read photographed store receipts and invoices for a construction company. Report only what is printed. Do not invent lines; leave out discounts, subtotals, tax and payment lines from the item list. If a value cannot be read, use an empty string or 0.',
-          messages: [{ role: 'user', content: [{ type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: 'Read this receipt.' }] }],
-        });
+        // If the model declines a picture, the API tries its own fallback instead of handing back a refusal.
+        response = await client.beta.messages.create({ ...request, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
       } catch (err) {
-        // The typed errors say which kind of failure it was; none of them carries the picture or the key.
-        if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) throw new HttpError(502, 'reader_failed', 'The receipt reader’s key was not accepted. Check it in Cloudflare.');
-        if (err instanceof Anthropic.RateLimitError) throw new HttpError(502, 'reader_failed', 'The receipt reader is busy. Try again in a minute.');
-        throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.');
+        // A request the service will not take in that form (an account without the fallback feature, say) is asked
+        // once more in its plainest form before giving up. Money and key problems are not retried.
+        if (!(err instanceof Anthropic.BadRequestError) || /credit balance|billing/i.test(String(err?.error?.error?.message ?? err?.message ?? ''))) throw explain(err);
+        try { response = await client.messages.create(request); } catch (again) { throw explain(again); }
       }
       if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.');
       const text = response.content.find((block) => block.type === 'text')?.text ?? '';

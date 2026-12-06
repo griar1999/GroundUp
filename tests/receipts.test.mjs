@@ -32,6 +32,18 @@ test('the reader sends the picture to the Messages API and reads the JSON it ans
   assert.equal(asked[0].body.messages[0].content[0].source.media_type, 'image/jpeg');
   assert.equal(asked[0].body.output_config.format.type, 'json_schema');
   await assert.rejects(reader.read(JPEG, 'text/csv'), /picture or a PDF/);
+  // The service refusing the first form of the request is asked once more in the plain form; a money problem is said plainly.
+  const calls = [];
+  const picky = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(Boolean(body.fallbacks));
+    if (body.fallbacks) return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'fallbacks: Extra inputs are not permitted' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify({ id: 'msg_2', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(READ) }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  assert.equal((await createReader({ ANTHROPIC_API_KEY: 'test-key' }, picky).read(JPEG, 'image/jpeg')).supplier, 'Home Depot');
+  assert.deepEqual(calls, [true, false]);
+  const broke = async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+  await assert.rejects(createReader({ ANTHROPIC_API_KEY: 'test-key' }, broke).read(JPEG, 'image/jpeg'), /no credit yet/);
   // A PDF invoice goes as a document, not as an image.
   await reader.read(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]), 'application/pdf');
   assert.deepEqual([asked[1].body.messages[0].content[0].type, asked[1].body.messages[0].content[0].source.media_type], ['document', 'application/pdf']);

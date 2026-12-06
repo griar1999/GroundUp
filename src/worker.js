@@ -14,6 +14,9 @@
 //   FILES              R2      private bucket for file contents (src/services/storage.js)
 //   CONNECTIONS_KEY    secret  base64 of 32 random bytes; encrypts the tokens of
 //                              connected services (src/services/connections.js)
+//   BREVO_API_KEY / BREVO_SMS_SENDER  secret key and sender number of Metivo's Brevo
+//                              account, for text alerts (src/services/sms.js); without
+//                              them no text is sent
 //   DROPBOX_CLIENT_ID / DROPBOX_CLIENT_SECRET  secrets of Metivo's Dropbox app;
 //                              without them Dropbox cannot be connected
 //   MONDAY_CLIENT_ID / MONDAY_CLIENT_SECRET  secrets of Metivo's Monday.com app

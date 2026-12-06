@@ -149,3 +149,28 @@ test('the daily run sends start reminders, construction start and delivery remin
   // Without Twilio set up nothing is attempted.
   assert.equal(await runDailyTexts({ db, texter: createTexter({}), today: plus(1) }), 0);
 });
+
+test('Brevo carries the texts when it is set up: its own address, key header and number format, no STOP line', async () => {
+  const asked = [];
+  const texter = createTexter({ BREVO_API_KEY: 'key1', BREVO_SMS_SENDER: '18005550100', TWILIO_ACCOUNT_SID: 'AC1', TWILIO_AUTH_TOKEN: 'x', TWILIO_FROM: '+1' }, async (url, init) => {
+    asked.push({ url: String(url), key: init.headers['api-key'], body: JSON.parse(init.body) });
+    return asked.length === 1 ? new Response(JSON.stringify({ messageId: 1 }), { status: 201 }) : new Response(JSON.stringify({ code: 'not_enough_credits', message: 'x' }), { status: 402 });
+  });
+  assert.deepEqual([texter.configured, texter.provider, texter.optOutLine], [true, 'brevo', false]);
+  assert.deepEqual(await texter.send('+12135550100', 'Alpha Builders: hello'), { ok: true, code: '' });
+  assert.deepEqual(asked[0], { url: 'https://api.brevo.com/v3/transactionalSMS/send', key: 'key1', body: { sender: '18005550100', recipient: '12135550100', content: 'Alpha Builders: hello', type: 'transactional' } });
+  assert.deepEqual(await texter.send('+12135550100', 'again'), { ok: false, code: 'not_enough_credits' });
+
+  // Through the app: the first text carries no STOP line with Brevo.
+  const sent = [];
+  const brevo = createTexter({ BREVO_API_KEY: 'key1', BREVO_SMS_SENDER: '18005550100' }, async (url, init) => { sent.push(JSON.parse(init.body)); return new Response('{}', { status: 201 }); });
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice') }, { texter: brevo });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626', clientName: 'Sample Client' })).body;
+  await call('alice', 'PATCH', `/api/clients/${job.clientId}`, { mobile: '213-555-0100', smsOk: true });
+  await call('alice', 'PATCH', `/api/projects/${job.id}`, { startDate: '2027-01-15' });
+  assert.deepEqual(sent.map((m) => [m.recipient, m.content]), [['12135550100', 'Alpha Builders: The schedule for UPS 6626 is set. Construction starts Jan 15.']]);
+  // Neither service set up: nothing can be sent.
+  assert.equal(createTexter({}).configured, false);
+});

@@ -38,7 +38,7 @@ function newToken() {
 
 export async function listMembers(tx) {
   const { rows } = await tx.query(
-    `SELECT m.id, m.role, m.status, m.title, m.granted_permissions AS grants, m.job_scope AS "jobScope", u.id AS "userId", u.full_name AS "fullName", u.email
+    `SELECT m.id, m.role, m.status, m.title, m.granted_permissions AS grants, m.job_scope AS "jobScope", m.mobile, m.sms_ok AS "smsOk", u.id AS "userId", u.full_name AS "fullName", u.email
        FROM memberships m JOIN users u ON u.id = m.user_id
       ORDER BY u.full_name, u.email`,
   );
@@ -51,15 +51,23 @@ export async function listMembers(tx) {
  * Business rule: a company must always keep at least one active owner, or
  * nobody could manage members, billing or connections again.
  */
-export async function updateMember(tx, ctx, membershipId, { role, status, title, grants, jobScope }) {
+export async function updateMember(tx, ctx, membershipId, { role, status, title, grants, jobScope, mobile, smsOk }) {
   if (jobScope !== undefined && !JOB_SCOPES.includes(jobScope)) throw new HttpError(400, 'invalid_job_scope');
   if (role !== undefined && !ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
   if (status !== undefined && !['active', 'disabled'].includes(status)) throw new HttpError(400, 'invalid_status');
   if (title !== undefined && (typeof title !== 'string' || title.trim().length > 60)) throw new HttpError(400, 'invalid_title');
   const cleanGrants = grants === undefined ? null : normalizeGrants(grants);
   if (grants !== undefined && cleanGrants === null) throw new HttpError(400, 'invalid_grants');
-  if (role === undefined && status === undefined && title === undefined && grants === undefined && jobScope === undefined) {
+  // Text alerts (0041): the member's mobile number and whether they take texts.
+  if (mobile !== undefined && (typeof mobile !== 'string' || mobile.trim().length > 40)) throw new HttpError(400, 'invalid_mobile', 'Enter a mobile number.');
+  if (smsOk !== undefined && typeof smsOk !== 'boolean') throw new HttpError(400, 'invalid_member', 'Text alerts must be on or off.');
+  const texting = mobile !== undefined || smsOk !== undefined;
+  if (role === undefined && status === undefined && title === undefined && grants === undefined && jobScope === undefined && !texting) {
     throw new HttpError(400, 'nothing_to_change');
+  }
+  if (texting) {
+    const changed = await tx.query('UPDATE memberships SET mobile = COALESCE($2, mobile), sms_ok = COALESCE($3, sms_ok) WHERE id = $1 RETURNING id', [membershipId, mobile === undefined ? null : mobile.trim(), smsOk ?? null]);
+    if (changed.rows.length === 0) throw new HttpError(404, 'member_not_found');
   }
 
   // Lock the owner rows so two owners demoting each other at the same moment

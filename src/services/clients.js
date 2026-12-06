@@ -20,7 +20,7 @@ import { HttpError, isUniqueViolation } from '../errors.js';
 import { recordAudit } from './audit.js';
 
 const COLUMNS = `id, name, phone, email, address_line AS "addressLine", city, region, postal_code AS "postalCode",
-  billing_email AS "billingEmail", payment_terms AS "paymentTerms", notes, archived_at IS NOT NULL AS archived`;
+  billing_email AS "billingEmail", payment_terms AS "paymentTerms", notes, archived_at IS NOT NULL AS archived, mobile, sms_ok AS "smsOk"`;
 const CONTACT_COLUMNS = 'id, name, title, phone, email';
 // Screen field -> column and its longest length (the database repeats the limits).
 const FIELDS = { phone: ['phone', 40], email: ['email', 200], addressLine: ['address_line', 200], city: ['city', 80], region: ['region', 40], postalCode: ['postal_code', 20], billingEmail: ['billing_email', 200], paymentTerms: ['payment_terms', 80], notes: ['notes', 2000] };
@@ -43,6 +43,12 @@ function cleanClient(ctx, input) {
     if (!out.name) throw invalid('Enter the client’s name.');
   }
   for (const [field, [column, max]] of Object.entries(FIELDS)) if (input[field] !== undefined) out[column] = text(input[field], max, 'That field');
+  // Text alerts (0041): the client's mobile and whether they agreed to receive texts.
+  if (input.mobile !== undefined) out.mobile = text(input.mobile, 40, 'The mobile number');
+  if (input.smsOk !== undefined) {
+    if (typeof input.smsOk !== 'boolean') throw invalid('Text alerts must be on or off.');
+    out.sms_ok = input.smsOk;
+  }
   // The tax ID is kept for 1099s and lien paperwork: money people only.
   if (input.taxId !== undefined && ctx.permissions.includes('financials.edit')) out.tax_id = text(input.taxId, 40, 'The tax ID');
   return out;

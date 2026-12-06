@@ -17,6 +17,7 @@ import { migrate } from '../src/db/migrate.js';
 import { createApp } from '../src/app.js';
 import { createAuth } from '../src/auth/routes.js';
 import { createConnectors } from '../src/services/connections.js';
+import { createTexter } from '../src/services/sms.js';
 
 const PORT = Number(process.env.PORT ?? 8787);
 
@@ -149,7 +150,15 @@ const connectors = createConnectors(
   { CONNECTIONS_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'), DROPBOX_CLIENT_ID: 'dev', DROPBOX_CLIENT_SECRET: 'dev', QUICKBOOKS_CLIENT_ID: 'dev', QUICKBOOKS_CLIENT_SECRET: 'dev', GOOGLE_CLIENT_ID: 'dev', GOOGLE_CLIENT_SECRET: 'dev', MONDAY_CLIENT_ID: 'dev', MONDAY_CLIENT_SECRET: 'dev' },
   devFetch,
 );
-const app = createApp({ db, resolveSession: auth.resolveSession, auth, connectors });
+// Stand-in Twilio: texts are kept in memory and listed at /dev/texts instead of being sent.
+const DEV_TEXTS = [];
+const texter = createTexter({ TWILIO_ACCOUNT_SID: 'ACdev', TWILIO_AUTH_TOKEN: 'dev', TWILIO_FROM: '+15550001111' }, async (address, init) => {
+  const form = new URLSearchParams(init.body);
+  DEV_TEXTS.push({ to: form.get('To'), body: form.get('Body') });
+  return new Response('{}', { status: 201 });
+});
+const app = createApp({ db, resolveSession: auth.resolveSession, auth, connectors, texter });
+app.get('/dev/texts', (c) => c.json(DEV_TEXTS));
 
 app.get('/dev/sign-in', (c) => {
   const redirect = new URL(c.req.query('redirect_uri'));

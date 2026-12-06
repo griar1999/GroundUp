@@ -196,3 +196,28 @@ test('a deposit paid on a QuickBooks invoice counts as payment on the whole-job 
   const page = await (await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).json();
   assert.deepEqual([page.totalCents, page.paidCents], [10000000, 1500000], 'paid in QuickBooks, so only the rest is due');
 });
+
+test('with several people at the client, the sender picks who gets the invoice', async () => {
+  const { call, job, sent } = await setup({ mode: 'approval' });
+  // The job's client ("Pat Client") has its own record; give it a main and a billing address and two contacts.
+  const client = (await call('alice', 'GET', '/api/clients')).body.find((c) => c.name === 'Pat Client');
+  assert.equal((await call('alice', 'PATCH', `/api/clients/${client.id}`, { name: 'Pat Client', email: 'office@client.example', billingEmail: 'billing@client.example' })).status, 200);
+  await call('alice', 'POST', `/api/clients/${client.id}/contacts`, { name: 'Dana Ops', title: 'Operations', email: 'Dana@Client.example' });
+  await call('alice', 'POST', `/api/clients/${client.id}/contacts`, { name: 'No Mail', title: '', email: '' });
+  const people = (await call('alice', 'GET', `/api/projects/${job.id}/recipients`)).body;
+  assert.deepEqual(people.map((r) => [r.email, r.what]), [['billing@client.example', 'Billing'], ['office@client.example', 'Client'], ['pat@client.example', 'Client'], ['dana@client.example', 'Operations']], 'one entry per address, billing first');
+  assert.equal((await call('carl', 'GET', `/api/projects/${job.id}/recipients`)).status, 403, 'crew never see client billing contacts');
+  assert.equal((await call('bob', 'GET', `/api/projects/${job.id}/recipients`)).status, 404);
+
+  sent.length = 0;
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/invoice`, { to: ['stranger@elsewhere.example'] })).status, 400, 'only the client’s own people can be picked');
+  assert.equal(sent.length, 0);
+  const out = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`, { to: ['dana@client.example', 'office@client.example'] })).body;
+  assert.equal(out.emailed, true);
+  assert.deepEqual(sent.map((m) => m.to[0]).sort(), ['dana@client.example', 'office@client.example'], 'one e-mail to each person picked, none to billing');
+  assert.equal(out.invoice.sentTo, 'dana@client.example, office@client.example');
+  // Nobody picked: it goes where it always did, the billing address.
+  sent.length = 0;
+  await call('alice', 'POST', `/api/projects/${job.id}/invoice`);
+  assert.deepEqual(sent.map((m) => m.to[0]), ['billing@client.example']);
+});

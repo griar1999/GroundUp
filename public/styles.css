@@ -1437,3 +1437,14 @@ div.db-tile { cursor: default; }
 .amt-part b { font-size: 16px; font-variant-numeric: tabular-nums; }
 .amt-part > b { min-height: 40px; display: inline-flex; align-items: center; }
 .amt-edit { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+
+/* "Send to" sheet (whoToSend): the client's people as tick rows, each a 44px touch row. */
+.who-sheet { width: min(420px, calc(100vw - 24px)); max-height: 80vh; padding: 16px; border: 0; border-radius: 16px; color: var(--text); background: var(--surface); box-shadow: 0 10px 40px rgba(10, 18, 48, .3); }
+.who-sheet::backdrop { background: rgba(10, 18, 48, .45); }
+.who-sheet .form { display: grid; gap: 4px; }
+.who-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
+.who-row input { flex: none; width: 22px; height: 22px; accent-color: #0a1230; }
+.who-row span { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.who-row small { color: var(--muted); font-size: 13px; }
+.who-sheet .row { gap: 8px; margin-top: 10px; }
+.who-sheet .row button { flex: 1; min-height: 44px; }

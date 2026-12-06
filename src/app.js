@@ -42,6 +42,7 @@ import * as templates from './services/templates.js';
 import * as invoices from './services/invoices.js';
 import * as clients from './services/clients.js';
 import * as coordinators from './services/coordinators.js';
+import * as mail from './services/mail.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
@@ -671,6 +672,15 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
   app.get('/api/coordinators/:id', tenant('projects.edit', (c, tx) => coordinators.getCoordinator(tx, idParam(c, 'coordinator_not_found'))));
   app.patch('/api/coordinators/:id', tenant('projects.edit', async (c, tx, ctx) => coordinators.updateCoordinator(tx, ctx, idParam(c, 'coordinator_not_found'), coordinatorInput(await jsonBody(c)))));
   app.delete('/api/coordinators/:id', tenant('projects.edit', async (c, tx, ctx) => { await coordinators.deleteCoordinator(tx, ctx, idParam(c, 'coordinator_not_found')); }));
+  // E-mail with a coordinator or client, read from the signed-in person's own Gmail and never
+  // stored (src/services/mail.js). The service looks the profile up under row-level security.
+  const mailPerson = async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return ctx;
+  };
+  app.get('/api/coordinators/:id/mail', async (c) => c.json(await mail.coordinatorMail({ db, connectors }, await mailPerson(c), idParam(c, 'coordinator_not_found'))));
+  app.get('/api/clients/:id/mail', async (c) => c.json(await mail.clientMail({ db, connectors }, await mailPerson(c), idParam(c, 'client_not_found'))));
 
   app.get('/api/clients', tenant('projects.edit', (c, tx, ctx) => clients.listClients(tx, ctx)));
   app.post('/api/clients', tenant('projects.edit', async (c, tx, ctx) => clients.createClient(tx, ctx, clientInput(await jsonBody(c)))));

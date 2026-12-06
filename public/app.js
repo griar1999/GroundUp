@@ -646,7 +646,8 @@ function tabbed(key, tabs) {
         window.scrollTo(0, 0);
       },
     }, label));
-  return { row: el('div', { class: 'subtabs', role: 'tablist' }, buttons), panels };
+  // Six or more tabs do not fit a small phone side by side: the strip then sizes each tab to its word and slides.
+  return { row: el('div', { class: tabs.length > 5 ? 'subtabs many' : 'subtabs', role: 'tablist' }, buttons), panels };
 }
 
 /** Goes to a screen, optionally with a message to show there. */
@@ -6282,6 +6283,42 @@ async function clientsScreen(me) {
   draw();
 }
 
+/**
+ * The E-mail card of a coordinator's or client's profile: the newest messages between the
+ * signed-in person and that profile's addresses, read from the person's own Gmail by
+ * `path` (/api/coordinators/:id/mail or /api/clients/:id/mail, src/services/mail.js). Nothing
+ * is asked of Gmail until the card is first on screen, so opening a profile stays quick. A
+ * message opens in Gmail; Metivo holds only the subject, sender and day. Without a connected
+ * Gmail the card is one line that leads to the Gmail connection.
+ */
+function mailCard(path) {
+  const card = el('section', { class: 'card job-sum', 'aria-label': 'E-mail', 'aria-busy': 'true' });
+  const fill = async () => {
+    let got;
+    try {
+      got = await api('GET', path);
+    } catch (err) {
+      card.replaceChildren(el('p', { class: 'meta' }, err.message));
+      card.removeAttribute('aria-busy');
+      return;
+    }
+    card.replaceChildren(...(!got.connected
+      ? [el('a', { class: 'js-row rp-row', href: '#/settings/connections/gmail' }, el('span', { class: 'js-words' }, 'Connect Gmail'), icon('chevDown'))]
+      : got.messages.length === 0
+        ? [el('p', { class: 'meta' }, 'No e-mail yet.')]
+        : got.messages.map((m) => el(
+          'a',
+          { class: 'js-row rp-row', href: `https://mail.google.com/mail/#all/${encodeURIComponent(m.threadId)}`, target: '_blank', rel: 'noopener' },
+          el('span', { class: 'js-words' }, m.subject || 'No subject', el('small', {}, [m.on && day(m.on), m.sent ? 'you wrote' : m.from && `from ${m.from}`, m.jobName].filter(Boolean).join(' · '))),
+          icon('chevDown'),
+        ))));
+    card.removeAttribute('aria-busy');
+  };
+  const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); fill(); } });
+  seen.observe(card);
+  return card;
+}
+
 /** Clients | Coordinators: both lists sit under the Clients tab of the menu. */
 function peopleSwitch(active) {
   const seg = (key, words) => el('a', { class: 'db-seg', href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, words);
@@ -6384,7 +6421,7 @@ async function coordinatorScreen(me, id, isEditing) {
       icon('chevDown'),
     )),
   );
-  const { row: tabRow, panels } = tabbed(`coordinator:${id}`, [['profile', 'Profile', [details]], ['jobs', 'Jobs', [jobs]]]);
+  const { row: tabRow, panels } = tabbed(`coordinator:${id}`, [['profile', 'Profile', [details]], ['jobs', 'Jobs', [jobs]], ['mail', 'E-mail', [mailCard(`/api/coordinators/${id}/mail`)]]]);
   show(header(who.name, me, { href: '#/coordinators', label: 'All coordinators' }), nav('clients'), tabRow, el('main', { class: 'main' }, panels));
 }
 
@@ -6639,6 +6676,7 @@ async function clientScreen(me, id, isEditing) {
     seesMoney && ['payments', 'Payments', [money, client.invoices && invoiceList(), received]],
     seesMoney && ['sent', 'Sent', [sent]],
     ['files', 'Files', [clientFiles, jobFiles]],
+    ['mail', 'E-mail', [mailCard(`/api/clients/${id}/mail`)]],
   ].filter(Boolean));
   show(header(client.name, me, { href: '#/clients', label: 'All clients' }), nav('clients'), tabRow, el('main', { class: 'main' }, problem, panels));
 }

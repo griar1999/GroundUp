@@ -13,7 +13,7 @@ const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
 
 /** A stand-in Gmail holding conversations; records every change asked of it. */
 function fakeGmail() {
-  const g = { threads: new Map(), historyId: 100, history: [], asked: [], changed: [], expired: false };
+  const g = { threads: new Map(), historyId: 100, history: [], asked: [], changed: [], sent: [], expired: false };
   g.put = (id, messages) => {
     g.threads.set(id, { id, messages: messages.map((m, i) => ({ id: `${id}-${i}`, threadId: id, internalDate: String(m.at), labelIds: [...m.labels], snippet: m.snippet ?? '', payload: { headers: [{ name: 'Subject', value: m.subject }, { name: 'From', value: m.from }, { name: 'To', value: m.to ?? 'alice@example.com' }], parts: [{ mimeType: 'text/plain', body: { data: b64url(m.text ?? m.snippet ?? '') } }, ...(m.files ?? []).map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } })) });
     g.historyId += 1;
@@ -23,6 +23,7 @@ function fakeGmail() {
     const u = String(url);
     g.asked.push(u);
     const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    if (u.includes('/messages/send')) { g.sent.push(Buffer.from(JSON.parse(init.body).raw, 'base64url').toString('utf8')); return json({ id: 's1', threadId: 'ts1' }); }
     if (u.includes('/profile')) return json({ emailAddress: 'alice@example.com', historyId: String(g.historyId) });
     if (u.includes('/history?')) {
       if (g.expired) return json({}, 404);
@@ -222,4 +223,40 @@ test('a signature is the person’s own', async () => {
   // Pam's is her own; crew have none.
   assert.deepEqual((await call('pam', 'GET', '/api/mail/signature')).body, { signature: '' });
   assert.equal((await call('carl', 'GET', '/api/mail/signature')).status, 403);
+});
+
+test('Metivo’s own e-mails go from the company’s chosen mailbox, and only owner or office can lend one', async () => {
+  const { g, call, connect } = await setup();
+  const { sent } = g;
+  await connect('alice');
+  await connect('pam');
+  const invite = async (email) => (await call('alice', 'POST', '/api/invitations', { email, role: 'crew' })).body;
+
+  // Nobody has lent a mailbox and no other mailer is set up: the invitation is not e-mailed.
+  assert.equal((await invite('new1@example.com')).emailed, false);
+  assert.equal(sent.length, 0);
+
+  // A project manager cannot lend hers, and is not offered the switch.
+  await call('pam', 'PUT', '/api/connections/gmail', { sendForCompany: true });
+  assert.ok(!(await call('pam', 'GET', '/api/connections')).body[0].options.some((o) => o.key === 'sendForCompany'));
+  assert.equal((await invite('new2@example.com')).emailed, false);
+
+  // The owner lends hers: the invitation goes out from it, as text and HTML, to that one address.
+  await call('alice', 'PUT', '/api/connections/gmail', { sendForCompany: true });
+  assert.equal((await invite('new3@example.com')).emailed, true);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /^To: new3@example\.com\r\n/);
+  assert.match(sent[0], /Content-Type: multipart\/alternative; boundary="metivo-[A-Za-z0-9]+"/);
+  assert.match(sent[0], /Content-Type: text\/plain; charset=UTF-8/);
+  assert.match(sent[0], /Content-Type: text\/html; charset=UTF-8/);
+  // Another company is unaffected.
+  assert.equal((await call('bob', 'POST', '/api/invitations', { email: 'theirs@example.com', role: 'crew' })).body.emailed, false);
+
+  // Switching it off, or disconnecting, ends it.
+  await call('alice', 'PUT', '/api/connections/gmail', { sendForCompany: false });
+  assert.equal((await invite('new4@example.com')).emailed, false);
+  await call('alice', 'PUT', '/api/connections/gmail', { sendForCompany: true });
+  await call('alice', 'DELETE', '/api/connections/gmail');
+  assert.equal((await invite('new5@example.com')).emailed, false);
+  assert.equal(sent.length, 1);
 });

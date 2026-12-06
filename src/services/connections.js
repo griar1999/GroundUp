@@ -35,7 +35,7 @@ export const PROVIDERS = {
   gdrive: { label: 'Google Drive', group: 'Files', options: { checkSheet: ['sheet', 'Check register spreadsheet'], copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
   monday: { label: 'Monday.com', group: 'Jobs', options: {} },
   // The signature is the person's own: it is put at the foot of what they write in Metivo (src/services/mailbox.js signature).
-  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { signature: ['text', 'Signature'], showOnJobs: ['switch', 'Show e-mail on jobs'] } },
+  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { signature: ['text', 'Signature'], sendForCompany: ['switch', 'Send Metivo’s e-mails from this mailbox'], showOnJobs: ['switch', 'Show e-mail on jobs'] } },
   quickbooks: { label: 'QuickBooks', group: 'Accounting and bank', options: { invoices: ['switch', 'Invoices'], payments: ['switch', 'Payments received'], costs: ['switch', 'Costs and checks'] } },
   plaid: { label: 'Plaid', group: 'Accounting and bank', options: { matchPayments: ['switch', 'Match deposits to invoices'] } },
 };
@@ -440,8 +440,14 @@ export function createConnectors(env = {}, fetchFn = fetch) {
        * add headers. With threadId and inReplyTo the message joins that
        * conversation. @returns {{ id, threadId }}
        */
-      async send(tokens, { to, cc = [], subject, text, threadId = null, inReplyTo = '', references = '' }) {
+      async send(tokens, { to, cc = [], subject, text, html = '', replyTo = '', threadId = null, inReplyTo = '', references = '' }) {
         const b64utf8 = (value) => b64(new TextEncoder().encode(value));
+        const wrapped = (value) => b64utf8(value).replace(/(.{76})/g, '$1\r\n');
+        // With an HTML version the message carries both, and the reader's mail program picks one.
+        const boundary = `metivo-${b64(crypto.getRandomValues(new Uint8Array(12))).replace(/[^A-Za-z0-9]/g, '')}`;
+        const body = html
+          ? [`Content-Type: multipart/alternative; boundary="${boundary}"`, '', `--${boundary}`, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrapped(text), `--${boundary}`, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrapped(html), `--${boundary}--`]
+          : ['Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrapped(text)];
         const lines = [
           `To: ${to.join(', ')}`,
           cc.length > 0 ? `Cc: ${cc.join(', ')}` : null,
@@ -449,11 +455,9 @@ export function createConnectors(env = {}, fetchFn = fetch) {
           `Subject: =?UTF-8?B?${b64utf8(subject)}?=`,
           inReplyTo ? `In-Reply-To: ${inReplyTo}` : null,
           inReplyTo ? `References: ${[references, inReplyTo].filter(Boolean).join(' ')}` : null,
+          replyTo ? `Reply-To: ${replyTo}` : null,
           'MIME-Version: 1.0',
-          'Content-Type: text/plain; charset=UTF-8',
-          'Content-Transfer-Encoding: base64',
-          '',
-          b64utf8(text).replace(/(.{76})/g, '$1\r\n'),
+          ...body,
         ].filter((l) => l !== null);
         const raw = b64utf8(lines.join('\r\n')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
         const res = await fetchFn('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
@@ -569,7 +573,8 @@ export async function listConnections(tx, ctx, connectors) {
         accountLabel: row?.accountLabel ?? null,
         connectedOn: row?.connectedOn ?? null,
         connectedBy: row?.connectedBy ?? null,
-        options: Object.entries(p.options).map(([key, [kind, label]]) => ({ key, kind, label, value: row?.settings?.[key] ?? (kind === 'switch' ? false : '') })),
+        // A project manager is not offered the company-wide sending switch.
+        options: Object.entries(p.options).filter(([key]) => key !== 'sendForCompany' || ctx.permissions.includes('settings.manage')).map(([key, [kind, label]]) => ({ key, kind, label, value: row?.settings?.[key] ?? (kind === 'switch' ? false : '') })),
       };
     });
 }
@@ -582,7 +587,8 @@ export async function saveSettings(tx, ctx, provider, input) {
   const settings = {};
   for (const [key, [kind]] of Object.entries(p.options)) {
     const value = input?.[key];
-    if (kind === 'switch') settings[key] = value === true;
+    // Lending a mailbox to the company's automatic e-mails (src/services/companymail.js) is for owner and office only.
+    if (kind === 'switch') settings[key] = value === true && (key !== 'sendForCompany' || ctx.permissions.includes('settings.manage'));
     else if (kind === 'text') {
       // A few lines of plain text (a signature); line endings are made the same everywhere.
       const text = typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';

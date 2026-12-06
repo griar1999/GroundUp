@@ -44,6 +44,7 @@ import * as clients from './services/clients.js';
 import * as coordinators from './services/coordinators.js';
 import * as mail from './services/mail.js';
 import * as mailbox from './services/mailbox.js';
+import { companyMailer } from './services/companymail.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
@@ -78,7 +79,9 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, mailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors() }) {
+export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors() }) {
+  // Metivo's own e-mails go out from the company's chosen mailbox when it has one (src/services/companymail.js).
+  const mailer = companyMailer({ db, connectors, mailer: fallbackMailer });
   const app = new Hono();
   // Links in emails point back at the address this request came in on.
   const originOf = (c) => new URL(c.req.url).origin;
@@ -129,7 +132,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
       { ip: c.req.header('cf-connecting-ip') ?? '', userAgent: c.req.header('user-agent') ?? '' },
     );
     // Tell the sender it is signed. Best effort: the signature is already saved.
-    await mailer.send(signedEmail({ ...notify, link: `${originOf(c)}/#/jobs/${notify.projectId}/docs/${notify.documentId}` }));
+    await mailer.send(signedEmail({ ...notify, link: `${originOf(c)}/#/jobs/${notify.projectId}/docs/${notify.documentId}` }), notify.companyId);
     return noStore(c, view);
   });
 
@@ -315,7 +318,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
       inviterName: c.get('session').name ?? '',
       link: `${originOf(c)}/invite?token=${created.token}`,
       days: members.INVITATION_DAYS,
-    })),
+    }), ctx.companyId),
   ));
 
   app.delete('/api/invitations/:id', tenant('members.manage', async (c, tx, ctx) => {
@@ -524,7 +527,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
       days: documents.LINK_DAYS,
       // A client who hits Reply reaches the person who sent it, not a dead mailbox.
       replyTo: c.get('session').email,
-    }))
+    }), ctx.companyId)
     : false);
 
   app.post('/api/projects/:id/documents', tenantThen('financials.edit', async (c, tx, ctx) => {

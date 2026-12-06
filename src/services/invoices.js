@@ -199,9 +199,11 @@ export async function send(sys, ctx, invoiceId, { emailing }) {
 
 /** Sends one invoice and emails it. @returns {{ invoice, emailed: boolean, link: string }} */
 export async function sendAndEmail({ withSys, mailer, origin }, ctx, invoiceId) {
-  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing: mailer.configured }));
+  // Whether this company can e-mail at all: its own mailbox (src/services/companymail.js) or the fallback mailer.
+  const emailing = mailer.ready ? await mailer.ready(ctx.companyId) : mailer.configured;
+  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing }));
   const link = `${origin}/invoice#${sent.token}`;
-  const emailed = sent.to ? await mailer.send(invoiceEmail({ ...sent, link })) : false;
+  const emailed = sent.to ? await mailer.send(invoiceEmail({ ...sent, link }), ctx.companyId) : false;
   return { invoice: sent.invoice, emailed, link };
 }
 
@@ -265,7 +267,7 @@ export async function runReminders({ db, mailer, today = pacificToday() }) {
     const wording = r.wording ? fillMessage(r.wording, values) : null;
     let sent = false;
     for (const to of new Set([...r.owners, r.clientEmail].filter(Boolean))) {
-      sent = (await mailer.send(reminderEmail({ to, replyTo: r.owners[0], companyName: r.companyName, wording, values }))) || sent;
+      sent = (await mailer.send(reminderEmail({ to, replyTo: r.owners[0], companyName: r.companyName, wording, values }), r.companyId)) || sent;
     }
     if (!sent) continue;
     await db.transaction((sys) => sys.query('UPDATE project_payments SET reminded_for = $3::date WHERE company_id = $1 AND id = $2', [r.companyId, r.id, r.dueDate]));

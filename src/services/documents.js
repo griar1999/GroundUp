@@ -293,7 +293,7 @@ export async function publicSign(db, token, { name, strokes, agree }, from) {
     const sender = (await tx.query('SELECT u.email FROM documents x JOIN users u ON u.id = x.created_by WHERE x.id = $1', [d.id])).rows[0];
     return {
       view: publicShape({ ...d, status: 'signed', signed_at: new Date().toISOString(), signed_name: signedName }),
-      notify: { to: sender?.email ?? null, title: d.title, jobName: d.project_name, signedName, projectId: d.project_id, documentId: d.id },
+      notify: { to: sender?.email ?? null, companyId: d.company_id, title: d.title, jobName: d.project_name, signedName, projectId: d.project_id, documentId: d.id },
     };
   });
 }

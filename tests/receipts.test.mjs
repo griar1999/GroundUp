@@ -31,7 +31,10 @@ test('the reader sends the picture to the Messages API and reads the JSON it ans
   assert.equal(asked[0].body.model, 'claude-opus-5-5');
   assert.equal(asked[0].body.messages[0].content[0].source.media_type, 'image/jpeg');
   assert.equal(asked[0].body.output_config.format.type, 'json_schema');
-  await assert.rejects(reader.read(JPEG, 'application/pdf'), /picture/);
+  await assert.rejects(reader.read(JPEG, 'text/csv'), /picture or a PDF/);
+  // A PDF invoice goes as a document, not as an image.
+  await reader.read(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]), 'application/pdf');
+  assert.deepEqual([asked[1].body.messages[0].content[0].type, asked[1].body.messages[0].content[0].source.media_type], ['document', 'application/pdf']);
 });
 
 test('a checked receipt is saved with its lines; items and suppliers build from them; crew and other companies see nothing', async () => {

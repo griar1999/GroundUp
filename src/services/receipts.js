@@ -34,7 +34,8 @@ const invalid = (message) => new HttpError(400, 'invalid_receipt', message);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
-const READABLE = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+// Pictures, and PDF invoices (a supplier's e-mailed invoice is as much a receipt as a photographed one).
+const READABLE = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf'];
 
 // What the reader must answer with. Money as decimal dollars (as printed); it is turned into cents here.
 const RECEIPT_SCHEMA = {
@@ -85,8 +86,8 @@ export function createReader(env = {}, fetchFn = undefined) {
     /** @returns the draft receipt read from one picture (see draftFrom) */
     async read(bytes, mime) {
       if (!key) throw new HttpError(409, 'reader_off', 'Reading receipts is not set up yet.');
-      if (!READABLE.includes(mime)) throw invalid('Only a picture of the receipt can be read.');
-      if (bytes.length > MAX_RECEIPT_BYTES) throw invalid('The picture can be up to 5 MB.');
+      if (!READABLE.includes(mime)) throw invalid('Only a picture or a PDF of the receipt can be read.');
+      if (bytes.length > MAX_RECEIPT_BYTES) throw invalid('The file can be up to 5 MB.');
       const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), maxRetries: 1, timeout: 60_000 });
       let binary = '';
       for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -100,7 +101,7 @@ export function createReader(env = {}, fetchFn = undefined) {
           fallbacks: 'default',
           output_config: { effort: 'low', format: { type: 'json_schema', schema: RECEIPT_SCHEMA } },
           system: 'You read photographed store receipts and invoices for a construction company. Report only what is printed. Do not invent lines; leave out discounts, subtotals, tax and payment lines from the item list. If a value cannot be read, use an empty string or 0.',
-          messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: 'Read this receipt.' }] }],
+          messages: [{ role: 'user', content: [{ type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: 'Read this receipt.' }] }],
         });
       } catch (err) {
         // The typed errors say which kind of failure it was; none of them carries the picture or the key.

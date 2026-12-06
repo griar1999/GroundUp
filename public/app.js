@@ -2691,8 +2691,8 @@ function jobSummary(job, labels, canEdit, reload, glance) {
 function photoAct(job, reload) {
   const picker = el('input', {
     type: 'file',
+    // No `capture`, so the phone offers the camera and the photo library alike.
     accept: 'image/*',
-    capture: 'environment',
     multiple: true,
     hidden: true,
     'aria-label': 'Photo',
@@ -3068,7 +3068,7 @@ function clipFor(ctx, kind, id, name, canEdit) {
               lineSwipe(canEdit, f.fileName, [
                 el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`, f.fileName).catch(ctx.fail) }, f.fileName),
                 // A picture on a cost or a check can be read into its items once (ctx.receipts lists the photos already read).
-                ctx.canRead && (kind === 'cost' || kind === 'check') && /\.(jpe?g|png|webp|gif)$/i.test(f.fileName) && (ctx.receipts ?? []).every((r) => r.attachmentId !== f.id) &&
+                ctx.canRead && (kind === 'cost' || kind === 'check') && /\.(jpe?g|png|webp|gif|pdf)$/i.test(f.fileName) && (ctx.receipts ?? []).every((r) => r.attachmentId !== f.id) &&
                   iconButton('list', `Read the items on ${f.fileName}`, { onclick: async () => receiptSheet({ draft: await readReceipt(`/api/attachments/${f.id}/scan`), attachmentId: f.id, link: { projectId: ctx.job?.id ?? null, attachmentId: f.id, [kind === 'cost' ? 'costId' : 'checkId']: id }, newCost: false, onSaved: ctx.reload }) }),
               ], async () => {
                 if (!confirm(`Remove the file "${f.fileName}"?`)) return;
@@ -3681,7 +3681,8 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
   const key = `${job.id}:costs`;
   // The camera: photograph a receipt, check what was read, and it becomes a cost with its items and the photo attached.
   const receiptPicker = el('input', {
-    type: 'file', accept: 'image/*', capture: 'environment', hidden: true, 'aria-label': 'Receipt photo',
+    // No `capture`: the phone then offers its camera, its photo library and its files, so a receipt already saved (or a PDF invoice) can be chosen too.
+    type: 'file', accept: 'image/*,application/pdf', hidden: true, 'aria-label': 'Receipt photo',
     onchange: async () => {
       const chosen = receiptPicker.files[0];
       if (!chosen) return;
@@ -4592,7 +4593,7 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
   (draft.lines.length > 0 ? draft.lines : [undefined]).forEach((l) => addRow(l));
   const problem = el('div', {});
   // The picture beside the figures: the one just taken, or the one already attached.
-  const picture = el('img', { class: 'rx-photo', alt: 'The receipt' });
+  const picture = el('img', { class: 'rx-photo', alt: 'The receipt', onerror: () => { picture.hidden = true; } });
   if (photo) picture.src = URL.createObjectURL(photo);
   else if (attachmentId) fetchBlobUrl(`/api/attachments/${attachmentId}/file`).then((url) => { picture.src = url; }).catch(() => picture.remove());
   else picture.hidden = true;

@@ -126,8 +126,60 @@ export async function loadIdentity(db, session) {
   });
 }
 
+// "logoVersion" is 0 until a logo is uploaded; it rises with each upload so the picture's address changes.
 const COMPANY_COLUMNS = `id, name, phone, address_line AS "addressLine", city, region,
-  postal_code AS "postalCode", license_number AS "licenseNumber", trade`;
+  postal_code AS "postalCode", license_number AS "licenseNumber", trade,
+  CASE WHEN logo_mime IS NULL THEN 0 ELSE logo_version END AS "logoVersion"`;
+
+// --- The company's logo (0044) -------------------------------------------------
+// Shown on the invoice page the client opens. The bytes live in file storage;
+// the database only records the kind of picture.
+export const MAX_LOGO_BYTES = 1024 * 1024;
+const logoKey = (companyId) => `${companyId}/company/logo`;
+
+/** PNG or JPEG, told from the file's own first bytes (a name or a declared type can lie); anything else is null. */
+export function logoMime(bytes) {
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  return null;
+}
+
+/** Saves the logo. Owner only, like the company's name: it goes on what clients are sent. */
+export async function saveLogo(tx, files, ctx, bytes) {
+  if (ctx.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only an owner can change the logo.');
+  const mime = logoMime(bytes);
+  if (!mime) throw new HttpError(400, 'invalid_logo', 'The logo must be a PNG or JPEG picture.');
+  if (bytes.length > MAX_LOGO_BYTES) throw new HttpError(400, 'invalid_logo', 'The logo can be up to 1 MB.');
+  await files.put(logoKey(ctx.companyId), bytes, mime);
+  const { rows } = await tx.query(`UPDATE companies SET logo_mime = $1, logo_version = logo_version + 1 WHERE id = $2 RETURNING ${COMPANY_COLUMNS}`, [mime, ctx.companyId]);
+  if (rows.length === 0) throw new HttpError(403, 'forbidden', 'Only an owner can change the logo.');
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'company.logo_changed', target: mime });
+  return rows[0];
+}
+
+/** Takes the logo off. Owner only. */
+export async function removeLogo(tx, files, ctx) {
+  if (ctx.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only an owner can change the logo.');
+  const { rows } = await tx.query(`UPDATE companies SET logo_mime = NULL WHERE id = $1 RETURNING ${COMPANY_COLUMNS}`, [ctx.companyId]);
+  if (rows.length === 0) throw new HttpError(403, 'forbidden', 'Only an owner can change the logo.');
+  await files.delete(logoKey(ctx.companyId));
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'company.logo_removed', target: '' });
+  return rows[0];
+}
+
+/**
+ * The logo's bytes for a company the caller has already been allowed to see:
+ * `query` runs one statement in that caller's own access (a member's
+ * transaction, or the system's for a client holding an invoice link) and
+ * `companyId` comes from the server, never from the browser.
+ * @returns {{ bytes: Uint8Array, mime: string } | null}
+ */
+export async function readLogo(query, files, companyId) {
+  const mime = (await query('SELECT logo_mime FROM companies WHERE id = $1', [companyId])).rows[0]?.logo_mime;
+  if (!mime) return null;
+  const bytes = await files.get(logoKey(companyId));
+  return bytes ? { bytes, mime } : null;
+}
 
 /** The current company's details. Row-level security returns only that one row. */
 export async function getCompany(tx) {

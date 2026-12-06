@@ -29,7 +29,7 @@ import { Hono } from 'hono';
 import { withTenant, withSystem } from './db/tenant.js';
 import { HttpError } from './errors.js';
 import { effectivePermissions } from './permissions.js';
-import { getCompany, loadIdentity, signUpCompany, updateCompany } from './services/companies.js';
+import { getCompany, loadIdentity, signUpCompany, updateCompany, saveLogo, removeLogo, readLogo, MAX_LOGO_BYTES } from './services/companies.js';
 import * as members from './services/members.js';
 import * as settings from './services/settings.js';
 import * as projects from './services/projects.js';
@@ -146,6 +146,14 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   // The client's invoice page: the same kind of private link, read-only.
   app.get('/api/public/invoice/:token', async (c) => noStore(c, await invoices.publicView(db, c.req.param('token'))));
+  // The logo of the company that sent the invoice. The secret link is the key, as for the invoice itself;
+  // only a PNG or JPEG is ever stored (src/services/companies.js), and it is served as exactly that.
+  app.get('/api/public/invoice/:token/logo', async (c) => {
+    const companyId = await invoices.companyOfToken(db, c.req.param('token'));
+    const logo = companyId && await readLogo((sql, args) => db.transaction((sys) => sys.query(sql, args)), files, companyId);
+    if (!logo) throw new HttpError(404, 'logo_not_found');
+    return new Response(logo.bytes, { headers: { 'content-type': logo.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+  });
 
   app.use('/api/*', async (c, next) => {
     // Cross-site request forgery guard. Browsers send Origin on cross-site
@@ -1052,6 +1060,20 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // service and by row-level security).
 
   app.get('/api/company', tenant('settings.manage', (c, tx) => getCompany(tx)));
+
+  // The company's logo (0044): sent as the picture's raw bytes; an owner changes it, the settings people see it.
+  app.put('/api/company/logo', tenant('settings.manage', async (c, tx, ctx) => {
+    if (Number(c.req.header('content-length') ?? 0) > MAX_LOGO_BYTES) throw new HttpError(400, 'invalid_logo', 'The logo can be up to 1 MB.');
+    return saveLogo(tx, files, ctx, new Uint8Array(await c.req.arrayBuffer()));
+  }));
+  app.delete('/api/company/logo', tenant('settings.manage', (c, tx, ctx) => removeLogo(tx, files, ctx)));
+  app.get('/api/company/logo', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('settings.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const logo = await withTenant(db, ctx, (tx) => readLogo((sql, args) => tx.query(sql, args), files, ctx.companyId));
+    if (!logo) throw new HttpError(404, 'logo_not_found');
+    return new Response(logo.bytes, { headers: { 'content-type': logo.mime, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' } });
+  });
 
   app.patch('/api/company', tenant('settings.manage', async (c, tx, ctx) => {
     const body = await jsonBody(c);

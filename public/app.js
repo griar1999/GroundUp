@@ -957,6 +957,7 @@ const ICONS = {
   shield: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4',
   plus: 'M12 5v14M5 12h14',
   filter: 'M4 6h16M7 12h10M10 18h4',
+  upload: 'M12 16V5M8 9l4-4 4 4M5 19h14',
   camera: 'M4 8h3l1.5-2h7L17 8h3v11H4zM12 16.5a3 3 0 100-6 3 3 0 000 6z',
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
   up: 'M12 19V5M6 11l6-6 6 6',
@@ -4779,6 +4780,56 @@ function signaturePad() {
   return { canvas, strokes, clear };
 }
 
+/**
+ * The company's logo on Settings > Company: the picture (or an empty frame),
+ * an icon to choose one and, when there is one, an icon to take it off.
+ * It is shown on the invoice page clients open. PUT/DELETE /api/company/logo;
+ * owner only (the server checks). A large picture is made smaller here first,
+ * as a PNG so a see-through background stays see-through.
+ */
+function logoRow(company, isOwner, reload) {
+  const hasLogo = company.logoVersion > 0;
+  const send = async (file) => {
+    const headers = { accept: 'application/json', 'content-type': 'application/octet-stream' };
+    const companyId = localStorage.getItem(COMPANY_KEY);
+    if (companyId) headers['x-company-id'] = companyId;
+    const res = await fetch('/api/company/logo', { method: 'PUT', headers, body: file });
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.message ?? 'The logo could not be saved.');
+  };
+  // At most 600 pixels on its longer side: plenty for an invoice, and well under the 1 MB limit.
+  const fit = async (file) => {
+    try {
+      const picture = await createImageBitmap(file);
+      const scale = Math.min(1, 600 / Math.max(picture.width, picture.height));
+      if (scale === 1 && file.size <= 1024 * 1024 && /^image\/(png|jpeg)$/.test(file.type)) return file;
+      const canvas = el('canvas', { width: Math.round(picture.width * scale), height: Math.round(picture.height * scale) });
+      canvas.getContext('2d').drawImage(picture, 0, 0, canvas.width, canvas.height);
+      return (await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))) ?? file;
+    } catch {
+      return file;
+    }
+  };
+  const picker = el('input', {
+    type: 'file',
+    accept: 'image/png,image/jpeg',
+    hidden: true,
+    'aria-label': 'Logo file',
+    onchange: async () => {
+      if (!picker.files[0]) return;
+      try { await send(await fit(picker.files[0])); toast('Logo saved'); await reload(); } catch (err) { toast(err.message); }
+    },
+  });
+  return el(
+    'div',
+    { class: 'logo-row', role: 'group', 'aria-label': 'Logo' },
+    hasLogo ? el('img', { class: 'logo-pic', src: `/api/company/logo?v=${company.logoVersion}`, alt: 'Company logo' }) : el('span', { class: 'logo-pic none' }, 'Logo'),
+    el('span', { class: 'spacer' }),
+    isOwner && iconButton('upload', hasLogo ? 'Change logo' : 'Upload logo', { onclick: () => picker.click() }),
+    isOwner && hasLogo && iconButton('trash', 'Remove logo', { onclick: async () => { try { await api('DELETE', '/api/company/logo'); toast('Logo removed'); await reload(); } catch (err) { toast(err.message); } } }),
+    picker,
+  );
+}
+
 // Opened from an invoice link: /invoice#<secret>, kept after the # for the
 // same reason as a signing link. Read-only: what is billed, what has been
 // paid and what is due, as it stands now (/api/public/invoice/:token).
@@ -4801,6 +4852,8 @@ async function invoiceScreen() {
     el(
       'section',
       { class: 'card invoice' },
+      // The sending company's own logo, when it has uploaded one (Settings > Company).
+      inv.logoVersion > 0 && el('img', { class: 'inv-logo', src: `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}`, alt: inv.companyName }),
       el('div', { class: 'row' }, el('h2', {}, `Invoice ${inv.number}`), el('span', { class: 'spacer' }), el('span', { class: due > 0 ? 'chip tint' : 'chip' }, due > 0 ? 'Due' : 'Paid')),
       el('span', { class: 'meta' }, [inv.companyName, inv.companyPhone, issued].filter(Boolean).join(' · ')),
       el('b', {}, 'Bill to'),
@@ -6026,6 +6079,7 @@ async function settingsScreen(me, message, jumpTo) {
         { class: 'card' },
         el('h2', {}, 'Company details'),
         !isOwner && el('p', { class: 'meta' }, 'Only an owner can change these.'),
+        logoRow(company, isOwner, reload),
         companyForm,
       ),
       modulesCard(modules, isOwner),

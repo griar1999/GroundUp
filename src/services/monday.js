@@ -294,14 +294,16 @@ export async function importBoard(deps, ctx, boardId) {
       // Schedule: a step the job already has (by title) gets its day and "done" if it has none; the rest are added.
       const byTitle = new Map(existing.map((t) => [key(t.title), t]));
       let order = existing.length;
+      // A date already past when it comes in from the board recorded when a note was made, not a deadline:
+      // it arrives as 'noted' (0043), so it never shows as late.
       for (const step of read.steps) {
         const held = byTitle.get(key(step.title));
         if (held) {
           if ((step.done && !held.isDone) || (step.date && !held.dueDate)) {
-            await tx.query('UPDATE project_tasks SET is_done = is_done OR $2, due_time = CASE WHEN due_date IS NULL THEN $4::time ELSE due_time END, due_date = COALESCE(due_date, $3::date) WHERE id = $1', [held.id, step.done, step.date, step.time]);
+            await tx.query("UPDATE project_tasks SET is_done = is_done OR $2, due_time = CASE WHEN due_date IS NULL THEN $4::time ELSE due_time END, date_kind = CASE WHEN due_date IS NULL AND $3::date < (now() AT TIME ZONE 'America/Los_Angeles')::date THEN 'noted' ELSE date_kind END, due_date = COALESCE(due_date, $3::date) WHERE id = $1", [held.id, step.done, step.date, step.time]);
           }
         } else {
-          await tx.query('INSERT INTO project_tasks (company_id, project_id, title, is_done, due_date, due_time, sort_order) VALUES ($1, $2, $3, $4, $5, $6, $7)', [ctx.companyId, projectId, step.title, step.done, step.date, step.date ? step.time : null, order]);
+          await tx.query("INSERT INTO project_tasks (company_id, project_id, title, is_done, due_date, due_time, sort_order, date_kind) VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $5::date < (now() AT TIME ZONE 'America/Los_Angeles')::date THEN 'noted' ELSE 'due' END)", [ctx.companyId, projectId, step.title, step.done, step.date, step.date ? step.time : null, order]);
           byTitle.set(key(step.title), { isDone: true, dueDate: 'set' });
           order += 1;
         }

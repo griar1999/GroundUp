@@ -1370,3 +1370,8 @@ input[type="search"] { padding-left: 40px; background: var(--surface) url("data:
 .mo-sum > b { font-size: 26px; }
 .mo-more { width: 100%; min-height: 44px; margin: 6px 0; border: 0; background: none; color: var(--action-ink); font-weight: 700; }
 div.db-tile { cursor: default; }
+
+/* A step's date kind (Schedule tab): Due is a reminder, Noted only records a day. The button is a 40px touch area; the pill inside is the look. */
+.kind-chip { flex: none; display: inline-flex; align-items: center; min-height: 40px; padding: 0 2px; border: 0; background: none; }
+.kind-chip > span { padding: 3px 10px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); font-size: 12px; font-weight: 700; }
+.kind-chip.due > span { background: var(--wash); color: var(--action-ink); box-shadow: none; }

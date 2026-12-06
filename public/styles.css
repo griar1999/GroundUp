@@ -1488,3 +1488,23 @@ div.db-tile { cursor: default; }
 .jb-title { align-items: center; }
 .jb-title .spacer { flex: 1; }
 .jb-title .jb-cols { color: #fff; border-color: transparent; background: transparent; margin: -8px -6px -8px 0; }
+
+/* The Jobs plus button's two ways (New job / Receipt): two large tiles side by side. */
+.add-sheet { padding: 14px; }
+.two-way { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.two-way .way { display: grid; justify-items: center; gap: 8px; padding: 22px 8px; min-height: 96px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); font: inherit; text-decoration: none; cursor: pointer; }
+.two-way .way svg { width: 28px; height: 28px; color: var(--action); }
+.two-way .way:hover, .two-way .way:focus-visible { border-color: var(--action); outline: 2px solid var(--action); outline-offset: 1px; }
+/* Receipt sheet: "Reimburse me" sits like the Change order tick. */
+.rx-sheet .rx-mine { border-bottom: 0; }
+.rx-sheet select { width: 100%; min-height: 40px; }
+/* Jobs toolbar: how many crew receipts wait to be looked over. */
+.review-chip { min-height: 40px; padding: 0 14px; border: 0; border-radius: 999px; background: #fde8e8; color: #b42318; font: inherit; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.review-sheet .lines { list-style: none; margin: 8px 0 0; padding: 0; max-height: 55vh; overflow: auto; }
+.review-sheet .rv-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.review-sheet .rv-row .what { flex: 1; min-width: 0; color: inherit; text-decoration: none; display: grid; gap: 2px; }
+.review-sheet .rv-row .title { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+/* A crew receipt's tags on its cost: their own wrapping row, so the name keeps its width on a phone. */
+.line .what .cost-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
+.line .what .cost-tags span { margin-top: 0; }
+.line .what .cost-tags .db-tag.late { color: #b42318; }

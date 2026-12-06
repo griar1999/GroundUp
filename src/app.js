@@ -379,9 +379,10 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // Money, like checks: financials.view to read, financials.edit to read a photo or save a receipt.
   // A picture's kind is told from its own first bytes, never from a name or a declared type.
   const pictureKind = (b) => (b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0x47 && b[1] === 0x49 ? 'image/gif' : b[0] === 0x52 && b[8] === 0x57 ? 'image/webp' : b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 ? 'application/pdf' : '');
-  app.get('/api/supplier-receipts/reader', tenant('financials.view', () => ({ configured: reader.configured })));
+  app.get('/api/supplier-receipts/reader', tenant('projects.view', async (c, tx) => ({ configured: reader.configured, markupPercent: (await tx.query('SELECT markup_percent::float8 AS m FROM companies')).rows[0]?.m ?? 10 })));
   // Reads a new photo (the picture's raw bytes). Nothing is stored: the answer is a draft for the person to check.
-  app.post('/api/supplier-receipts/scan', tenant('financials.edit', async (c) => {
+  // Anyone on the company may send one in (crew photograph receipts on site); what they may save is decided below.
+  app.post('/api/supplier-receipts/scan', tenant('projects.view', async (c) => {
     if (Number(c.req.header('content-length') ?? 0) > receipts.MAX_RECEIPT_BYTES) throw new HttpError(400, 'invalid_receipt', 'The picture can be up to 5 MB.');
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     return reader.read(bytes, pictureKind(bytes));
@@ -391,17 +392,38 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const file = await attachments.getAttachmentFile(tx, idParam(c, 'attachment_not_found'), files);
     return reader.read(file.bytes, pictureKind(file.bytes));
   }));
-  // Saves a checked receipt. With newCost (a receipt photographed from the Costs card) the cost is added first and the photo attached to it.
-  app.post('/api/supplier-receipts', tenant('financials.edit', async (c, tx, ctx) => {
+  // Saves a checked receipt. With newCost (a receipt photographed for a job) the cost is added first and the photo attached to it.
+  // Two kinds of sender:
+  //   * someone who may change money: saved with their own access, linked to whatever cost, check or photo they name;
+  //   * anyone else who can see the job (crew): only a new cost on that job. They may not write money, so once
+  //     row-level security has confirmed they can see the job, the server writes the cost, photo and receipt for
+  //     them and marks the receipt for review. They get nothing back but "saved": no amounts, no other costs.
+  // "reimbursement": the sender paid out of pocket; the cost then says they paid, whatever was typed.
+  app.post('/api/supplier-receipts', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const body = await jsonBody(c);
-    const link = { projectId: body.projectId ?? null, costId: body.costId ?? null, checkId: body.checkId ?? null, attachmentId: body.attachmentId ?? null };
-    if (body.newCost && link.projectId) {
-      const cost = await money.addCost(tx, ctx, link.projectId, { description: body.supplier, amountCents: body.totalCents, paidBy: body.newCost.paidBy, costDate: body.date });
-      link.costId = cost.id;
-      if (body.fileBase64) link.attachmentId = (await attachments.addAttachment(tx, ctx, link.projectId, { ownerKind: 'cost', ownerId: cost.id, fileName: body.fileName, fileBase64: body.fileBase64 }, files)).id;
-    }
-    return receipts.saveReceipt(tx, ctx, { supplier: body.supplier, date: body.date, totalCents: body.totalCents, taxCents: body.taxCents, lines: body.lines }, link);
-  }));
+    const trusted = ctx.permissions.includes('financials.edit');
+    const reimbursement = body.reimbursement === true;
+    const save = async (tx, link) => {
+      if (body.newCost && link.projectId) {
+        const sender = reimbursement ? (await tx.query('SELECT full_name FROM users WHERE id = $1', [ctx.userId])).rows[0]?.full_name : null;
+        const cost = await money.addCost(tx, ctx, link.projectId, { description: body.supplier, amountCents: body.totalCents, paidBy: sender || body.newCost.paidBy, costDate: body.date });
+        link.costId = cost.id;
+        if (body.fileBase64) link.attachmentId = (await attachments.addAttachment(tx, ctx, link.projectId, { ownerKind: 'cost', ownerId: cost.id, fileName: body.fileName, fileBase64: body.fileBase64 }, files)).id;
+      }
+      return receipts.saveReceipt(tx, ctx, { supplier: body.supplier, date: body.date, totalCents: body.totalCents, taxCents: body.taxCents, lines: body.lines }, link, { review: !trusted, reimbursement });
+    };
+    if (trusted) return c.json(await withTenant(db, ctx, (tx) => save(tx, { projectId: body.projectId ?? null, costId: body.costId ?? null, checkId: body.checkId ?? null, attachmentId: body.attachmentId ?? null })));
+    if (!body.newCost || typeof body.projectId !== 'string') throw new HttpError(403, 'forbidden', 'Choose the job this receipt is for.');
+    const visible = await withTenant(db, ctx, async (tx) => (await tx.query('SELECT id FROM projects WHERE id = $1 AND archived_at IS NULL', [body.projectId])).rows[0]);
+    if (!visible) throw new HttpError(404, 'project_not_found');
+    await withSystem(db, (sys) => save(sys, { projectId: visible.id }));
+    return c.json({ saved: true, needsReview: true });
+  });
+  // Receipts sent in by crew, for an owner or the office to look over; one tap marks one reviewed.
+  app.get('/api/supplier-receipts/review', tenant('financials.view', (c, tx) => receipts.toReview(tx)));
+  app.post('/api/supplier-receipts/:id/reviewed', tenant('financials.edit', async (c, tx, ctx) => { await receipts.markReviewed(tx, ctx, idParam(c, 'receipt_not_found')); }));
   app.delete('/api/supplier-receipts/:id', tenant('financials.edit', async (c, tx, ctx) => { await receipts.deleteReceipt(tx, ctx, idParam(c, 'receipt_not_found')); }));
   app.get('/api/projects/:id/receipt-items', tenant('financials.view', (c, tx) => receipts.jobReceipts(tx, idParam(c, 'project_not_found'))));
   // The Items directory and the Suppliers list, built from the receipts (and the card ledger's merchants).

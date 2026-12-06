@@ -41,10 +41,11 @@ const READABLE = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'applica
 const RECEIPT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['supplier', 'date', 'total', 'tax', 'lines'],
+  required: ['supplier', 'date', 'job', 'total', 'tax', 'lines'],
   properties: {
     supplier: { type: 'string', description: 'The store or supplier name as a person would say it, e.g. "Home Depot".' },
     date: { type: 'string', description: 'The purchase date as YYYY-MM-DD, or an empty string if it cannot be read.' },
+    job: { type: 'string', description: 'The PO, job name or job number printed on the receipt (often beside "PO / Job Name"), or an empty string if none is printed.' },
     total: { type: 'number', description: 'The amount paid, in dollars.' },
     tax: { type: 'number', description: 'Sales tax in dollars, 0 if none is shown.' },
     lines: {
@@ -71,7 +72,8 @@ export function draftFrom(read) {
   const lines = (Array.isArray(read?.lines) ? read.lines : []).slice(0, 200)
     .map((l) => ({ description: String(l?.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), qty: Number(l?.quantity) > 0 ? Math.round(Number(l.quantity) * 1000) / 1000 : 1, unitCents: cents(l?.unit_price) }))
     .filter((l) => l.description);
-  return { supplier: String(read?.supplier ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), date, totalCents: cents(read?.total), taxCents: cents(read?.tax), lines };
+  // "job": what the receipt itself says it was bought for (a PO or job name); the screen uses it to pick the job, or asks.
+  return { supplier: String(read?.supplier ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), date, job: String(read?.job ?? '').replace(/\s+/g, ' ').trim().slice(0, 80), totalCents: cents(read?.total), taxCents: cents(read?.tax), lines };
 }
 
 /**
@@ -147,6 +149,7 @@ function cleanReceipt(input) {
 }
 
 const RECEIPT_COLUMNS = `r.id, r.project_id AS "projectId", r.cost_id AS "costId", r.check_id AS "checkId", r.attachment_id AS "attachmentId", r.supplier,
+  r.needs_review AS "needsReview", r.reimbursement,
   to_char(r.receipt_date, 'YYYY-MM-DD') AS date, r.total_cents::float8 AS "totalCents", r.tax_cents::float8 AS "taxCents"`;
 const LINE_COLUMNS = `l.id, l.receipt_id AS "receiptId", l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents", l.payment_id AS "paymentId"`;
 
@@ -154,7 +157,7 @@ const LINE_COLUMNS = `l.id, l.receipt_id AS "receiptId", l.description, l.qty::f
  * Saves a checked receipt with its lines. `link` says what it belongs to: { projectId, costId, checkId, attachmentId },
  * each optional and each checked against what this person can see (row-level security hides the rest).
  */
-export async function saveReceipt(tx, ctx, input, link = {}) {
+export async function saveReceipt(tx, ctx, input, link = {}, flags = {}) {
   const r = cleanReceipt(input);
   const owned = async (table, id) => { if (id == null) return null; if (!UUID.test(String(id)) || (await tx.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id])).rows.length === 0) throw invalid('That receipt’s job, cost or photo was not found.'); return id; };
   const projectId = await owned('projects', link.projectId);
@@ -162,9 +165,10 @@ export async function saveReceipt(tx, ctx, input, link = {}) {
   const checkId = await owned('checks', link.checkId);
   const attachmentId = await owned('attachments', link.attachmentId);
   const { rows } = await tx.query(
-    `INSERT INTO receipts (company_id, project_id, cost_id, check_id, attachment_id, supplier, receipt_date, total_cents, tax_cents, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-    [ctx.companyId, projectId, costId, checkId, attachmentId, r.supplier, r.date, r.totalCents, r.taxCents, ctx.userId],
+    `INSERT INTO receipts (company_id, project_id, cost_id, check_id, attachment_id, supplier, receipt_date, total_cents, tax_cents, created_by, needs_review, reimbursement)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+    // needs_review: saved by someone who may not change money (0049). reimbursement: the sender paid and is owed it back.
+    [ctx.companyId, projectId, costId, checkId, attachmentId, r.supplier, r.date, r.totalCents, r.taxCents, ctx.userId, flags.review === true, flags.reimbursement === true],
   );
   let order = 0;
   for (const l of r.lines) {
@@ -180,6 +184,22 @@ export async function getReceipt(tx, id) {
   if (!receipt) throw new HttpError(404, 'receipt_not_found');
   receipt.lines = (await tx.query(`SELECT ${LINE_COLUMNS} FROM receipt_lines l WHERE l.receipt_id = $1 ORDER BY l.sort_order`, [id])).rows;
   return receipt;
+}
+
+/** Receipts waiting for an owner or the office to look over, newest first, with the job and who sent each in. */
+export async function toReview(tx) {
+  return (await tx.query(
+    `SELECT ${RECEIPT_COLUMNS}, p.name AS "jobName", u.full_name AS "sentBy"
+       FROM receipts r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN users u ON u.id = r.created_by
+      WHERE r.needs_review ORDER BY r.created_at DESC`,
+  )).rows;
+}
+
+/** Marks a receipt looked over. */
+export async function markReviewed(tx, ctx, id) {
+  const { rows } = await tx.query('UPDATE receipts SET needs_review = false WHERE id = $1 RETURNING supplier', [id]);
+  if (rows.length === 0) throw new HttpError(404, 'receipt_not_found');
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'receipt.reviewed', target: rows[0].supplier });
 }
 
 /** Removes a receipt and its lines (not the cost, the check or the photo). Items already on a change order stay on it. */

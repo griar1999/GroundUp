@@ -165,7 +165,7 @@ export async function projectInReach(tx, projectId) {
  *     it was added (src/services/project-money.js), so the "Contract" line is
  *     the contract amount less the change orders and the lines add up to the
  *     contract amount. Without a contract amount, the payment lines stand in.
- * "Paid" is what has been received against those lines so far.
+ * "Paid" is what has been received against those lines so far; for the whole job, QuickBooks receipts count too.
  * @returns {{ lines: {product, description, amountCents}[], totalCents: number, paidCents: number }}
  */
 async function figures(sys, companyId, { projectId, paymentId, jobName }) {
@@ -182,10 +182,13 @@ async function figures(sys, companyId, { projectId, paymentId, jobName }) {
   const changes = lines.filter((l) => l.isChangeOrder);
   const sum = (list) => list.reduce((total, l) => total + l.amountCents, 0);
   const totalCents = contract ?? sum(lines);
+  // Paid on the job: what is recorded on its lines here, and what the client paid on QuickBooks invoices
+  // (a deposit invoiced and paid there before the job's lines existed). The Money tab adds the two the same way.
+  const inBooks = (await sys.query('SELECT COALESCE(sum(total_cents - balance_cents), 0)::float8 AS cents FROM qb_invoices WHERE company_id = $1 AND project_id = $2', [companyId, projectId])).rows[0].cents;
   return {
     lines: [{ product: 'Contract', description: jobName, amountCents: totalCents - sum(changes) }, ...changes.map((l) => ({ product: 'Change Order', description: l.title, amountCents: l.amountCents }))],
     totalCents,
-    paidCents: lines.reduce((total, l) => total + l.paidCents, 0),
+    paidCents: Math.min(totalCents, lines.reduce((total, l) => total + l.paidCents, 0) + inBooks),
   };
 }
 

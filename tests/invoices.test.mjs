@@ -184,3 +184,15 @@ test('the whole job on one invoice: contract and change orders, paid to date, ba
   const single = await (await app.request(`http://localhost/api/public/invoice/${one.link.split('#')[1]}`)).json();
   assert.deepEqual(single.lines, [{ product: 'Payment', description: lines[1].title, amountCents: lines[1].amountCents }]);
 });
+
+test('a deposit paid on a QuickBooks invoice counts as payment on the whole-job invoice', async () => {
+  const { db, call, app, job } = await setup({ mode: 'approval' });
+  // The books show a paid invoice for 15% of the 100,000 contract (the deposit), and one still open.
+  await db.query(`INSERT INTO qb_invoices (company_id, project_id, qb_id, doc_number, total_cents, balance_cents)
+                  SELECT company_id, id, 'inv-1', '1024', 1500000, 0 FROM projects WHERE id = $1`, [job.id]);
+  await db.query(`INSERT INTO qb_invoices (company_id, project_id, qb_id, doc_number, total_cents, balance_cents)
+                  SELECT company_id, id, 'inv-2', '1025', 500000, 500000 FROM projects WHERE id = $1`, [job.id]);
+  const out = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
+  const page = await (await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).json();
+  assert.deepEqual([page.totalCents, page.paidCents], [10000000, 1500000], 'paid in QuickBooks, so only the rest is due');
+});

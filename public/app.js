@@ -3373,9 +3373,10 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     const sendInvoice = canSend &&
       iconButton('send', invoice?.status === 'sent' ? `Send invoice ${invoice.number} again` : `Send the invoice for ${p.title}`, {
         onclick: () => {
-          if (!confirm(`Send the invoice for "${p.title}" to the client?`)) return;
           act(async () => {
-            const out = await api('POST', `/api/payments/${p.id}/invoice`);
+            const to = await whoToSend(job, `Send the invoice for "${p.title}" to the client?`);
+            if (!to) return;
+            const out = await api('POST', `/api/payments/${p.id}/invoice`, { to: to.picked });
             if (out.emailed) return toast(`Invoice ${out.invoice.number} sent`);
             // No email went out (no client email, or email is not set up):
             // hand the private link to the sender to share.
@@ -3502,9 +3503,10 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const jobInvoice = invoices?.find((i) => !i.paymentId);
   const sendAll = canEdit && invoices && contract > 0 && received < contract && iconButton('send', jobInvoice?.status === 'sent' ? `Send invoice ${jobInvoice.number} again` : 'Send the full invoice', {
     onclick: () => {
-      if (!confirm('Send the full invoice to the client?')) return;
       act(async () => {
-        const out = await api('POST', `/api/projects/${job.id}/invoice`);
+        const to = await whoToSend(job, 'Send the full invoice to the client?');
+        if (!to) return;
+        const out = await api('POST', `/api/projects/${job.id}/invoice`, { to: to.picked });
         if (out.emailed) return toast(`Invoice ${out.invoice.number} sent`);
         // No e-mail went out (no client e-mail, or e-mail is not set up): the private link is handed to the sender to share.
         const copied = await navigator.clipboard?.writeText(out.link).then(() => true, () => false);
@@ -3574,6 +3576,39 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
 
 // What was typed into a Costs card's quick row, by card key, carried into the full form the plus opens.
 const costDraft = new Map();
+
+/**
+ * Before an invoice goes out: who at the client gets it. A client with one address (or none) is only
+ * asked to confirm, as before. With several people (GET /api/projects/:id/recipients: billing address,
+ * the client's contacts, the addresses on the job) the sender ticks who gets it; the first, the billing
+ * address, comes ticked. Resolves to { picked } (the ticked addresses, or [] to use the usual one), or
+ * null when the sender backs out.
+ */
+async function whoToSend(job, question) {
+  const people = await api('GET', `/api/projects/${job.id}/recipients`).catch(() => []);
+  if (people.length < 2) return confirm(question) ? { picked: [] } : null;
+  return new Promise((resolve) => {
+    const boxes = people.map((r, i) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', value: r.email, checked: i === 0 }), el('span', {}, el('b', {}, r.name), el('small', {}, `${r.what} · ${r.email}`))));
+    const sheet = el(
+      'dialog',
+      { class: 'who-sheet', 'aria-label': 'Send to' },
+      el('form', { method: 'dialog', class: 'form' },
+        el('b', {}, 'Send to'),
+        boxes,
+        el('div', { class: 'row' }, el('button', { type: 'submit', value: 'send', class: 'primary' }, 'Send'), el('button', { type: 'submit', value: 'cancel' }, 'Cancel')),
+      ),
+    );
+    sheet.addEventListener('close', () => {
+      const picked = boxes.map((b) => b.querySelector('input')).filter((b) => b.checked).map((b) => b.value);
+      sheet.remove();
+      if (sheet.returnValue !== 'send') return resolve(null);
+      if (picked.length === 0) { toast('Tick at least one person'); return resolve(null); }
+      resolve({ picked });
+    });
+    document.body.append(sheet);
+    sheet.showModal();
+  });
+}
 
 /** The Costs card on a job: what was spent and who paid. Same audience as Payments. */
 function costsCard(job, costs, canEdit, reload, files, checks) {
@@ -4619,6 +4654,10 @@ function documentsCard(job, documents, canEdit, templates, money, payments = [])
     el('option', { value: '' }, 'None'),
     templates.map((t) => el('option', { value: t.id }, t.name)),
   );
+  // The client's people with an address (the same list an invoice offers), as suggestions under the e-mail box:
+  // a document is signed by one person, so one address is chosen here.
+  const people = el('datalist', { id: `people-${job.id}` });
+  if (canEdit && adding.has(key)) api('GET', `/api/projects/${job.id}/recipients`).then((list) => people.replaceChildren(...list.map((r) => el('option', { value: r.email }, `${r.name} · ${r.what}`)))).catch(() => {});
   const card = el(
     'section',
     { class: 'card', 'aria-label': 'Documents' },
@@ -4633,7 +4672,7 @@ function documentsCard(job, documents, canEdit, templates, money, payments = [])
           el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
           el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
           // Filled in from the job; with an address Metivo emails the signing link itself.
-          el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '' })),
+          el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '', list: `people-${job.id}` }), people),
           el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
           el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 6, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
         ],

@@ -94,6 +94,41 @@ export async function paymentInReach(tx, paymentId) {
   return row.id;
 }
 
+/**
+ * Everyone at the client an invoice or document for this job could be e-mailed to: the client's billing
+ * address and main address, each of the client's contacts that has an address, and the addresses written
+ * on the job itself (client and client PM). One entry per address, the billing address first because
+ * that is where an invoice goes when nobody chooses. `query` runs one statement with the caller's own
+ * access (a member's transaction, or the system's with companyId checked by the caller).
+ * @returns {Promise<{ name: string, email: string, what: string }[]>}
+ */
+export async function recipients(query, projectId) {
+  const job = (await query(
+    `SELECT pr.client_name AS "clientName", pr.client_email AS "clientEmail", pr.client_pm AS "clientPm", pr.client_pm_email AS "clientPmEmail",
+            cl.id AS "clientId", cl.name, cl.email, cl.billing_email AS "billingEmail"
+       FROM projects pr LEFT JOIN clients cl ON cl.id = pr.client_id WHERE pr.id = $1`,
+    [projectId],
+  )).rows[0];
+  if (!job) throw new HttpError(404, 'project_not_found');
+  const contacts = job.clientId ? (await query('SELECT name, title, email FROM client_contacts WHERE client_id = $1 ORDER BY created_at', [job.clientId])).rows : [];
+  const list = [
+    { name: job.name ?? job.clientName, email: job.billingEmail, what: 'Billing' },
+    { name: job.name ?? job.clientName, email: job.email, what: 'Client' },
+    { name: job.clientName, email: job.clientEmail, what: 'Client' },
+    ...contacts.map((k) => ({ name: k.name, email: k.email, what: k.title || 'Contact' })),
+    { name: job.clientPm, email: job.clientPmEmail, what: 'Client PM' },
+  ];
+  const seen = new Set();
+  return list.filter((r) => {
+    const email = String(r.email ?? '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || seen.has(email)) return false;
+    seen.add(email);
+    r.email = email;
+    r.name = r.name || email;
+    return true;
+  });
+}
+
 // --- Raising and sending (system; always scoped by companyId) -----------------------
 
 /**
@@ -209,9 +244,11 @@ export async function raiseForJob(sys, ctx, projectId) {
  * the day its invoice first goes out. Sending again replaces the link, so the
  * newest email is always the one that works.
  * @param emailing whether an email will really be attempted (mailer set up)
- * @returns what the email and the screen need; `token` is the link's secret
+ * @param chosen the addresses the sender picked, when the client has several people; each must be one of
+ *   the job's own recipients (see recipients above), so an invoice can never be sent to a typed-in stranger
+ * @returns what the email and the screen need; `token` is the link's secret; `toList` is every address to e-mail
  */
-export async function send(sys, ctx, invoiceId, { emailing }) {
+export async function send(sys, ctx, invoiceId, { emailing, chosen }) {
   const found = (await sys.query(
     `SELECT i.id, i.number, i.status, i.payment_id AS "paymentId", i.project_id AS "projectId", COALESCE(p.title, 'Full invoice') AS title,
             pr.name AS "jobName", pr.client_name AS "clientName", -- The client's billing email when it has one (0024), else the job's contact.
@@ -228,7 +265,15 @@ export async function send(sys, ctx, invoiceId, { emailing }) {
   const { totalCents, paidCents } = await figures(sys, ctx.companyId, found);
   const token = randomToken();
   const today = pacificToday();
-  const to = emailing ? found.clientEmail : '';
+  let toList = found.clientEmail ? [found.clientEmail] : [];
+  if (Array.isArray(chosen) && chosen.length > 0) {
+    const allowed = new Set((await recipients((sql, args) => sys.query(sql, args), found.projectId)).map((r) => r.email));
+    toList = [...new Set(chosen.map((address) => String(address).trim().toLowerCase()))];
+    if (toList.length > 10 || toList.some((address) => !allowed.has(address))) throw new HttpError(400, 'invalid_recipient', 'Choose who to send it to from the client’s people.');
+  }
+  if (!emailing) toList = [];
+  // Kept on the invoice as the addresses it last went to (the column holds 320 characters).
+  const to = toList.join(', ').slice(0, 320);
   const { rows } = await sys.query(
     `UPDATE invoices SET status = 'sent', issued_on = CASE WHEN status = 'pending' THEN $3::date ELSE issued_on END,
             sent_at = now(), sent_to = $4, token_hash = $5
@@ -244,6 +289,7 @@ export async function send(sys, ctx, invoiceId, { emailing }) {
     invoice: rows[0],
     token,
     to,
+    toList,
     replyTo: found.ownerEmail ?? '',
     companyName: found.companyName,
     number: found.number,
@@ -259,12 +305,14 @@ export async function send(sys, ctx, invoiceId, { emailing }) {
 }
 
 /** Sends one invoice and emails it. @returns {{ invoice, emailed: boolean, link: string }} */
-export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent }, ctx, invoiceId) {
+export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent }, ctx, invoiceId, chosen) {
   // Whether this company can e-mail at all: its own mailbox (src/services/companymail.js) or the fallback mailer.
   const emailing = mailer.ready ? await mailer.ready(ctx.companyId) : mailer.configured;
-  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing }));
+  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing, chosen }));
   const link = `${origin}/invoice#${sent.token}`;
-  const emailed = sent.to ? await mailer.send(invoiceEmail({ ...sent, link }), ctx.companyId) : false;
+  // One e-mail per person, each with the same private link.
+  let emailed = false;
+  for (const to of sent.toList) emailed = (await mailer.send(invoiceEmail({ ...sent, to, link }), ctx.companyId)) || emailed;
   // Told to whoever asked to hear of sent invoices (the text alert); it cannot undo the send.
   if (afterSent) await afterSent(ctx, sent.invoice);
   return { invoice: sent.invoice, emailed, link };

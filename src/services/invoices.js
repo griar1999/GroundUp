@@ -282,9 +282,17 @@ export async function publicView(db, token) {
               cl.address_line AS "clientAddress", cl.city AS "clientCity", cl.region AS "clientRegion", cl.postal_code AS "clientPostalCode",
               c.name AS "companyName", c.phone AS "companyPhone", c.address_line AS "companyAddress", c.city AS "companyCity", c.region AS "companyRegion", c.postal_code AS "companyPostalCode",
               c.invoice_note AS note,
-              -- The owner's address, as the place to write back to (the same one invoice e-mails reply to).
-              (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
-                WHERE m.company_id = c.id AND m.role = 'owner' AND m.status = 'active' ORDER BY m.created_at LIMIT 1) AS "companyEmail",
+              -- The company's e-mail address on the invoice: the mailbox it sends Metivo's e-mails from
+              -- (the Gmail connection an owner or office person switched on for that, src/services/companymail.js),
+              -- so the address the client sees is the one the invoice came from. Without one, the owner's own address.
+              COALESCE(
+                (SELECT NULLIF(g.account_label, '') FROM connections g
+                   JOIN memberships gm ON gm.company_id = g.company_id AND gm.user_id = g.user_id AND gm.status = 'active' AND gm.role::text IN ('owner', 'office')
+                  WHERE g.company_id = c.id AND g.provider = 'gmail' AND g.user_id IS NOT NULL AND g.token_cipher IS NOT NULL AND g.settings->>'sendForCompany' = 'true'
+                    AND g.account_label LIKE '%@%'
+                  ORDER BY g.updated_at DESC LIMIT 1),
+                (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
+                  WHERE m.company_id = c.id AND m.role = 'owner' AND m.status = 'active' ORDER BY m.created_at LIMIT 1)) AS "companyEmail",
               -- 0 = the company has no logo; otherwise the page asks for it with the same secret link (see /api/public/invoice/:token/logo).
               CASE WHEN c.logo_mime IS NULL THEN 0 ELSE c.logo_version END AS "logoVersion"
          FROM invoices i LEFT JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id

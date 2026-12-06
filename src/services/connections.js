@@ -46,6 +46,43 @@ const sha256 = async (text) => Array.from(new Uint8Array(await crypto.subtle.dig
 const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
 const unb64 = (text) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
 
+// --- Gmail answers, read (used by the gmail connector below) -----------------------------------
+const gmailRefused = (status) => (status === 401 || status === 403
+  ? new HttpError(502, 'connection_failed', 'Gmail needs to be connected again.')
+  : new HttpError(502, 'mail_failed', 'Gmail could not be reached. Try again.'));
+const gmailHeader = (message, name) => (message.payload?.headers ?? []).find((h) => String(h.name).toLowerCase() === name)?.value ?? '';
+/** When Gmail received the message, as an ISO time (UTC), or null. */
+const gmailWhen = (message) => { const ms = Number(message.internalDate); return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null; };
+const gmailDecode = (data) => new TextDecoder().decode(unb64(String(data ?? '').replace(/-/g, '+').replace(/_/g, '/')));
+/** Every part of a message, flattened (a message is a tree of parts). */
+const gmailParts = (part) => (part ? [part, ...(part.parts ?? []).flatMap(gmailParts)] : []);
+/**
+ * The words of a message: its plain-text part, else its HTML part with the
+ * tags taken out. Never HTML: the screen shows this as plain text. Capped so
+ * one huge message cannot fill the answer.
+ */
+function gmailText(payload) {
+  const parts = gmailParts(payload).filter((p) => !p.filename && p.body?.data);
+  const plain = parts.find((p) => p.mimeType === 'text/plain');
+  const html = parts.find((p) => p.mimeType === 'text/html');
+  let text = '';
+  try {
+    if (plain) text = gmailDecode(plain.body.data);
+    else if (html) {
+      text = gmailDecode(html.body.data)
+        .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '')
+        .replace(/<br\s*\/?>|<\/(p|div|tr|li|h[1-6])>/gi, '\n')
+        .replace(/<[^>]*>/g, '')
+        .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+    }
+  } catch {
+    text = '';
+  }
+  return text.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 20000);
+}
+/** The names of a message's attached files. */
+const gmailFiles = (payload) => gmailParts(payload).filter((p) => p.filename).map((p) => String(p.filename).slice(0, 200)).slice(0, 20);
+
 /**
  * The server's side of the sign-in with each service, built once from the
  * environment. `env` holds CONNECTIONS_KEY (base64, 32 bytes) and, per
@@ -186,12 +223,13 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       },
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
     },
-    // Gmail, read-only (gmail.readonly), with the same Google sign-in app as Drive. Personal:
-    // each person connects their own mailbox (see PROVIDERS). Used by src/services/mail.js to
-    // list the messages to or from a coordinator's or client's addresses; no message body is read.
+    // Gmail, with the same Google sign-in app as Drive. Personal: each person connects their own
+    // mailbox (see PROVIDERS). Two permissions: gmail.readonly to list and read conversations and
+    // gmail.send to send; nothing in the mailbox can be changed or deleted with them. Used by
+    // src/services/mail.js for the E-mail tabs of jobs, coordinators and clients.
     gmail: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && {
       authorize: (state, redirect) =>
-        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
       async exchange(code, redirect) {
         const res = await fetchFn('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -218,28 +256,86 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         return { accessToken: (await res.json()).access_token, refreshToken: tokens.refreshToken };
       },
       /**
-       * Read-only: the newest messages to, from or copying any of these
-       * addresses (already checked to be plain addresses by the caller), as
-       * [{ id, threadId, subject, from, sent, on }]. Headers only
-       * (format=metadata): the body of a message is never fetched. `sent` is
-       * true for a message this mailbox sent; `on` is the day as YYYY-MM-DD (UTC).
+       * Read-only: the newest conversations matching a Gmail search (built by
+       * src/services/mail.js from checked values only), as
+       * [{ id, subject, from, sent, on, count }]: the subject of the first
+       * message, who the last one is from, whether this mailbox sent it, its
+       * day (YYYY-MM-DD, UTC) and how many messages there are. Headers only.
        */
-      async messages(tokens, addresses, max) {
+      async threads(tokens, q, max) {
         const headers = { authorization: `Bearer ${tokens.accessToken}` };
-        // Braces mean "any of" in Gmail's search.
-        const q = `{${addresses.flatMap((a) => [`from:${a}`, `to:${a}`, `cc:${a}`]).join(' ')}}`;
-        const list = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/messages?${new URLSearchParams({ q, maxResults: String(max) })}`, { headers });
-        if (!list.ok) throw new HttpError(502, list.status === 401 || list.status === 403 ? 'connection_failed' : 'mail_failed', list.status === 401 || list.status === 403 ? 'Gmail needs to be connected again.' : 'Gmail could not be read. Try again.');
-        const ids = ((await list.json()).messages ?? []).slice(0, max);
+        const list = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/threads?${new URLSearchParams({ q, maxResults: String(max) })}`, { headers });
+        if (!list.ok) throw gmailRefused(list.status);
+        const ids = ((await list.json()).threads ?? []).slice(0, max);
         const out = await Promise.all(ids.map(async ({ id }) => {
-          const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From`, { headers });
+          const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From`, { headers });
           if (!res.ok) return null;
-          const m = await res.json();
-          const header = (name) => (m.payload?.headers ?? []).find((h) => String(h.name).toLowerCase() === name)?.value ?? '';
-          const when = Number(m.internalDate);
-          return { id: String(m.id), threadId: String(m.threadId ?? m.id), subject: header('subject'), from: header('from'), sent: (m.labelIds ?? []).includes('SENT'), on: Number.isFinite(when) && when > 0 ? new Date(when).toISOString().slice(0, 10) : null };
+          const t = await res.json();
+          const all = t.messages ?? [];
+          if (all.length === 0) return null;
+          const last = all[all.length - 1];
+          return { id: String(t.id), subject: gmailHeader(all[0], 'subject'), from: gmailHeader(last, 'from'), sent: (last.labelIds ?? []).includes('SENT'), on: gmailWhen(last)?.slice(0, 10) ?? null, count: all.length };
         }));
         return out.filter(Boolean);
+      },
+      /**
+       * Read-only: one conversation in full, oldest message first, as
+       * [{ id, from, to, cc, at, sent, text, attachments, messageId, references, subject }].
+       * `text` is the plain-text part (or the HTML part with its tags removed);
+       * `attachments` are file names only, the files themselves are not fetched.
+       * null when Gmail has no such conversation in this mailbox.
+       */
+      async thread(tokens, id) {
+        const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(id)}?format=full`, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (res.status === 404 || res.status === 400) return null;
+        if (!res.ok) throw gmailRefused(res.status);
+        return ((await res.json()).messages ?? []).map((m) => ({
+          id: String(m.id),
+          subject: gmailHeader(m, 'subject'),
+          from: gmailHeader(m, 'from'),
+          to: gmailHeader(m, 'to'),
+          cc: gmailHeader(m, 'cc'),
+          at: gmailWhen(m),
+          sent: (m.labelIds ?? []).includes('SENT'),
+          text: gmailText(m.payload),
+          attachments: gmailFiles(m.payload),
+          messageId: gmailHeader(m, 'message-id'),
+          references: gmailHeader(m, 'references'),
+        }));
+      },
+      /**
+       * Sends one plain-text message from this mailbox (it also lands in its
+       * Sent folder). `to` and `cc` are lists of addresses already checked by
+       * the caller; subject and text were cleaned of line breaks that could
+       * add headers. With threadId and inReplyTo the message joins that
+       * conversation. @returns {{ id, threadId }}
+       */
+      async send(tokens, { to, cc = [], subject, text, threadId = null, inReplyTo = '', references = '' }) {
+        const b64utf8 = (value) => b64(new TextEncoder().encode(value));
+        const lines = [
+          `To: ${to.join(', ')}`,
+          cc.length > 0 ? `Cc: ${cc.join(', ')}` : null,
+          // Encoded so any language survives and nothing typed can become another header.
+          `Subject: =?UTF-8?B?${b64utf8(subject)}?=`,
+          inReplyTo ? `In-Reply-To: ${inReplyTo}` : null,
+          inReplyTo ? `References: ${[references, inReplyTo].filter(Boolean).join(' ')}` : null,
+          'MIME-Version: 1.0',
+          'Content-Type: text/plain; charset=UTF-8',
+          'Content-Transfer-Encoding: base64',
+          '',
+          b64utf8(text).replace(/(.{76})/g, '$1\r\n'),
+        ].filter((l) => l !== null);
+        const raw = b64utf8(lines.join('\r\n')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const res = await fetchFn('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify(threadId ? { raw, threadId } : { raw }),
+        });
+        // A mailbox connected before sending was added lacks that permission: Google answers 403.
+        if (res.status === 403) throw new HttpError(409, 'mail_reconnect', 'Connect Gmail again to allow sending.');
+        if (!res.ok) throw gmailRefused(res.status);
+        const sent = await res.json();
+        return { id: String(sent.id), threadId: String(sent.threadId ?? sent.id) };
       },
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
     },

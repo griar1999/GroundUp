@@ -902,6 +902,8 @@ const ICONS = {
   clip: 'M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5',
   signout: 'M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10',
   right: 'M5 12h14M13 6l6 6-6 6',
+  left: 'M19 12H5M11 6l-6 6 6 6',
+  reply: 'M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1',
   pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
   left: 'M15 6l-6 6 6 6',
@@ -3582,6 +3584,8 @@ async function jobScreen(me, id, message) {
       money && profitCard(money, costs, checks ?? [], books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0),
     ]],
     ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, reload)]],
+    // E-mail whose subject names this job, from the person's own Gmail; a new message starts with the job's name.
+    canEdit && ['mail', 'E-mail', [mailCard(`/api/projects/${id}/mail`, `${job.name} - `)]],
   ].filter(Boolean));
 
   show(
@@ -6284,16 +6288,76 @@ async function clientsScreen(me) {
 }
 
 /**
- * The E-mail card of a coordinator's or client's profile: the newest messages between the
- * signed-in person and that profile's addresses, read from the person's own Gmail by
- * `path` (/api/coordinators/:id/mail or /api/clients/:id/mail, src/services/mail.js). Nothing
- * is asked of Gmail until the card is first on screen, so opening a profile stays quick. A
- * message opens in Gmail; Metivo holds only the subject, sender and day. Without a connected
- * Gmail the card is one line that leads to the Gmail connection.
+ * The E-mail card of a job, a coordinator or a client: conversations read from and sent with
+ * the signed-in person's own Gmail through `path` (/api/projects/:id/mail,
+ * /api/coordinators/:id/mail or /api/clients/:id/mail; src/services/mail.js). Three views in
+ * the one card: the list of conversations, one conversation, and the form to write or answer.
+ * `subject` starts a new message's subject (a job's name, so the message is filed with the job).
+ * Nothing is asked of Gmail until the card is first on screen, so opening the page stays
+ * quick, and nothing read is kept by Metivo. Message text is shown as plain text. Without a
+ * connected Gmail the card is one line that leads to the Gmail connection.
  */
-function mailCard(path) {
+function mailCard(path, subject = '') {
   const card = el('section', { class: 'card job-sum', 'aria-label': 'E-mail', 'aria-busy': 'true' });
-  const fill = async () => {
+  const when = (iso) => (iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+  const head = (...children) => el('div', { class: 'js-row mail-head' }, ...children);
+  const fail = (err) => { card.replaceChildren(head(iconButton('left', 'Back to conversations', { onclick: list })), el('p', { class: 'meta' }, err.message)); };
+
+  // Writing: a new message, or an answer inside `thread` (then Gmail keeps it in that conversation).
+  const write = (to, startSubject, thread = null) => {
+    const back = () => (thread ? open(thread.id) : list());
+    const input = (name, label, attrs) => el('label', {}, label, el('input', { name, autocomplete: 'off', ...attrs }));
+    const form = el(
+      'form',
+      {
+        class: 'form',
+        'aria-label': thread ? 'Reply' : 'New e-mail',
+        onsubmit: (e) => {
+          e.preventDefault();
+          submitting(form, async () => {
+            const data = Object.fromEntries(new FormData(form));
+            const sent = await api('POST', path, { ...data, threadId: thread?.id });
+            toast('Sent');
+            await open(sent.threadId);
+          });
+        },
+      },
+      input('to', 'To', { value: to.join(', '), required: true, maxlength: 600, inputmode: 'email', autocapitalize: 'none' }),
+      input('cc', 'Cc', { maxlength: 600, inputmode: 'email', autocapitalize: 'none' }),
+      input('subject', 'Subject', { value: startSubject, required: true, maxlength: 250 }),
+      el('label', {}, 'Message', el('textarea', { name: 'text', rows: 7, required: true, maxlength: 20000 })),
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: back }, 'Cancel')),
+    );
+    card.replaceChildren(form);
+    (to.length === 0 ? form.to : startSubject ? form.text : form.subject).focus();
+  };
+
+  // One conversation, oldest message first; what this mailbox sent is tinted.
+  const open = async (threadId) => {
+    card.setAttribute('aria-busy', 'true');
+    let thread;
+    try {
+      thread = await api('GET', `${path}/${encodeURIComponent(threadId)}`);
+    } catch (err) {
+      card.removeAttribute('aria-busy');
+      return fail(err);
+    }
+    const answer = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`;
+    card.replaceChildren(
+      head(iconButton('left', 'Back to conversations', { onclick: list }), el('b', { class: 'mail-subject' }, thread.subject || 'No subject'), iconButton('reply', 'Reply', { onclick: () => write(thread.replyTo, answer, thread) })),
+      ...thread.messages.map((m) => el(
+        'article',
+        { class: m.sent ? 'mail-msg me' : 'mail-msg' },
+        el('small', {}, [m.sent ? 'You' : m.from, when(m.at)].filter(Boolean).join(' · ')),
+        el('p', {}, m.text),
+        m.attachments.length > 0 && el('small', { class: 'mail-files' }, icon('clip'), m.attachments.join(', ')),
+      )),
+    );
+    card.removeAttribute('aria-busy');
+  };
+
+  async function list() {
+    card.setAttribute('aria-busy', 'true');
     let got;
     try {
       got = await api('GET', path);
@@ -6304,17 +6368,19 @@ function mailCard(path) {
     }
     card.replaceChildren(...(!got.connected
       ? [el('a', { class: 'js-row rp-row', href: '#/settings/connections/gmail' }, el('span', { class: 'js-words' }, 'Connect Gmail'), icon('chevDown'))]
-      : got.messages.length === 0
-        ? [el('p', { class: 'meta' }, 'No e-mail yet.')]
-        : got.messages.map((m) => el(
-          'a',
-          { class: 'js-row rp-row', href: `https://mail.google.com/mail/#all/${encodeURIComponent(m.threadId)}`, target: '_blank', rel: 'noopener' },
-          el('span', { class: 'js-words' }, m.subject || 'No subject', el('small', {}, [m.on && day(m.on), m.sent ? 'you wrote' : m.from && `from ${m.from}`, m.jobName].filter(Boolean).join(' · '))),
+      : [
+        head(el('small', { class: 'jc-lab' }, 'E-mail'), el('span', { class: 'spacer' }), iconButton('plus', 'New e-mail', { onclick: () => write(got.to, subject) })),
+        got.threads.length === 0 && el('p', { class: 'meta' }, 'No e-mail yet.'),
+        ...got.threads.map((t) => el(
+          'button',
+          { type: 'button', class: 'js-row js-jump', 'aria-label': `Open ${t.subject || 'conversation'}`, onclick: () => open(t.id) },
+          el('span', { class: 'js-words' }, t.subject || 'No subject', el('small', {}, [t.on && day(t.on), t.sent ? 'you wrote' : t.from, t.count > 1 && `${t.count} messages`, t.jobName].filter(Boolean).join(' · '))),
           icon('chevDown'),
-        ))));
+        )),
+      ]));
     card.removeAttribute('aria-busy');
-  };
-  const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); fill(); } });
+  }
+  const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); list(); } });
   seen.observe(card);
   return card;
 }

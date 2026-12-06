@@ -71,3 +71,33 @@ test('a checked receipt is saved with its lines; items and suppliers build from 
   assert.equal((await call('alice', 'DELETE', `/api/supplier-receipts/${saved.id}`)).status, 204);
   assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/costs`)).body.length, 1, 'removing a receipt leaves its cost');
 });
+
+test('receipt items go on a change order at cost plus the markup; the client sees item prices, never the markup', async () => {
+  const db = await freshDb();
+  const { app, call } = testApp(db, { alice: person('alice') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Little Caesars - 0004', clientName: 'Sample Franchisee' })).body;
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 1450000, paymentStatusId: null });
+  await call('alice', 'POST', '/api/supplier-receipts', { supplier: 'Home Depot', date: '2026-12-05', totalCents: 31238, taxCents: 0, projectId: job.id, lines: [{ description: 'Thinset mortar 50 lb', qty: 6, unitCents: 2498 }, { description: 'Grout, charcoal 25 lb', qty: 5, unitCents: 3250 }, { description: 'Tile spacers', qty: 4, unitCents: 647 }] });
+  let rx = (await call('alice', 'GET', `/api/projects/${job.id}/receipt-items`)).body;
+  assert.equal(rx.markupPercent, 10, 'the usual markup starts at 10%');
+  // The owner changes the usual markup; a change order can still use its own.
+  assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'auto', reminderDays: 3, markupPercent: 12.5 })).body.markupPercent, 12.5);
+  assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'auto', reminderDays: 3, markupPercent: 900 })).status, 400);
+  const two = rx.lines.slice(0, 2).map((l) => l.id);
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Materials', changeOrder: true, receiptLineIds: two, markupPercent: -1 })).status, 400);
+  const co = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Materials', changeOrder: true, receiptLineIds: two, markupPercent: 10, amountCents: 1 })).body;
+  // 24.98 + 10% = 27.48 x 6 = 164.88; 32.50 + 10% = 35.75 x 5 = 178.75; together 343.63.
+  assert.equal(co.amountCents, 34363);
+  assert.deepEqual(co.items, [{ description: 'Thinset mortar 50 lb', qty: 6, costCents: 2498, rateCents: 2748 }, { description: 'Grout, charcoal 25 lb', qty: 5, costCents: 3250, rateCents: 3575 }]);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/money`)).body.contractAmountCents, 1450000 + 34363, 'the contract rises by the change order');
+  rx = (await call('alice', 'GET', `/api/projects/${job.id}/receipt-items`)).body;
+  assert.deepEqual(rx.lines.map((l) => Boolean(l.paymentId)), [true, true, false]);
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Again', changeOrder: true, receiptLineIds: two, markupPercent: 10 })).status, 400, 'an item goes on one change order only');
+
+  // The invoice the client opens lists each item with quantity and rate; nothing on it says what the markup or the cost was.
+  const out = (await call('alice', 'POST', `/api/payments/${co.id}/invoice`)).body;
+  const page = await (await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).json();
+  assert.deepEqual(page.lines, [{ product: 'Change Order', description: 'Thinset mortar 50 lb', qty: 6, rateCents: 2748, amountCents: 16488 }, { product: 'Change Order', description: 'Grout, charcoal 25 lb', qty: 5, rateCents: 3575, amountCents: 17875 }]);
+  assert.ok(!/markup|costCents/i.test(JSON.stringify(page)), 'no markup and no cost on the public page');
+});

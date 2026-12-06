@@ -39,6 +39,8 @@ const COLUMNS = `project_id AS "projectId", contract_amount_cents::float8 AS "co
 const PAYMENT_COLUMNS = `id, title, amount_cents::float8 AS "amountCents", to_char(billed_on, 'YYYY-MM-DD') AS "billedOn",
   to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder", is_change_order AS "isChangeOrder", paid_cents::float8 AS "paidCents",
   invoice_step AS "invoiceStep",
+  -- A change order priced from receipt items (0048): the items as the client is charged for them, and the markup used.
+  items, markup_percent::float8 AS "markupPercent",
   -- The change-order document that covers this line (0046), unless that document was cancelled.
   (SELECT d.id FROM documents d WHERE d.id = project_payments.document_id AND d.status <> 'void') AS "documentId"`;
 const COST_COLUMNS = `id, description, amount_cents::float8 AS "amountCents", paid_by AS "paidBy", to_char(cost_date, 'YYYY-MM-DD') AS "costDate"`;
@@ -230,20 +232,44 @@ export async function listPayments(tx, projectId) {
  * contract, so the contract amount goes up by the same figure (0020); without
  * it the line is a share of the contract and the contract stays as it is.
  */
-export async function addPayment(tx, ctx, projectId, { title, amountCents, changeOrder = false }) {
+export async function addPayment(tx, ctx, projectId, { title, amountCents, changeOrder = false, receiptLineIds, markupPercent }) {
   const name = await jobName(tx, projectId);
   if (typeof changeOrder !== 'boolean') throw new HttpError(400, 'invalid_payment');
+  // A change order priced from receipt items (0048). Each item is charged at its cost plus the markup, worked out
+  // per unit and rounded to the cent, and the change order is the sum of its items, so the lines the client sees
+  // always add up to the total. The markup is kept on the line for the company; the client is never shown it.
+  // An item can be on one change order only.
+  let items = null;
+  let markup = null;
+  let picked = [];
+  if (changeOrder && Array.isArray(receiptLineIds) && receiptLineIds.length > 0) {
+    const ids = [...new Set(receiptLineIds)];
+    if (ids.length > 100 || ids.some((id) => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))) throw new HttpError(400, 'invalid_payment', 'Choose the items again.');
+    markup = Number(markupPercent ?? 0);
+    if (!(markup >= 0 && markup <= 500)) throw new HttpError(400, 'invalid_payment', 'Enter the markup as a percentage from 0 to 500.');
+    picked = (await tx.query(
+      `SELECT l.id, l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents"
+         FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id
+        WHERE r.project_id = $1 AND l.id = ANY($2::uuid[]) AND l.payment_id IS NULL ORDER BY r.receipt_date, r.created_at, l.sort_order`,
+      [projectId, ids],
+    )).rows;
+    if (picked.length !== ids.length) throw new HttpError(400, 'invalid_payment', 'One of these items is already on a change order. Open the list again.');
+    items = picked.map((l) => ({ description: l.description, qty: l.qty, costCents: l.unitCents, rateCents: Math.round((l.unitCents * (100 + markup)) / 100) }));
+    // (cents x (100 + markup) / 100, not cents x 1.15: the first is exact for a half cent, so $32.50 + 15% is $37.38, not $37.37.)
+    amountCents = items.reduce((sum, i) => sum + Math.round(i.qty * i.rateCents), 0);
+  }
   const cents = cleanCents(amountCents, PAYMENT_AMOUNT);
   if (changeOrder) {
     const raised = await tx.query('UPDATE project_money SET contract_amount_cents = contract_amount_cents + $1 WHERE project_id = $2 AND contract_amount_cents IS NOT NULL RETURNING project_id', [cents, projectId]);
     if (raised.rows.length === 0) throw new HttpError(400, 'contract_required', 'Enter the contract amount first.');
   }
   const { rows } = await tx.query(
-    `INSERT INTO project_payments (company_id, project_id, title, amount_cents, is_change_order, sort_order)
-     VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_payments WHERE project_id = $2))
+    `INSERT INTO project_payments (company_id, project_id, title, amount_cents, is_change_order, sort_order, items, markup_percent)
+     VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_payments WHERE project_id = $2), $6::jsonb, $7)
      RETURNING ${PAYMENT_COLUMNS}`,
-    [ctx.companyId, projectId, cleanText(title, 120, 'invalid_payment', PAYMENT_TITLE), cents, changeOrder],
+    [ctx.companyId, projectId, cleanText(title, 120, 'invalid_payment', PAYMENT_TITLE), cents, changeOrder, items ? JSON.stringify(items) : null, markup],
   );
+  if (picked.length > 0) await tx.query('UPDATE receipt_lines SET payment_id = $1 WHERE id = ANY($2::uuid[])', [rows[0].id, picked.map((l) => l.id)]);
   await audit(tx, ctx, 'project.payment_added', name);
   return rows[0];
 }

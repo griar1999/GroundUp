@@ -1469,3 +1469,8 @@ div.db-tile { cursor: default; }
 .rx-line input { min-width: 0; width: 100%; min-height: 40px; padding: 0 8px; }
 .rx-sum { align-items: center; gap: 6px; }
 .rx-sheet .spacer { flex: 1; }
+
+/* Change order from receipt items (itemsPicker): tick rows with the cost at the right, then cost, markup and total. */
+.who-row .pick-amt { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
+.rx-sum input[name="markup"] { width: 84px; min-height: 40px; text-align: right; }
+.pick-total { font-size: 17px; font-weight: 700; border-top: 1px solid var(--border); padding-top: 8px; }

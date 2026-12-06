@@ -3288,7 +3288,7 @@ const PAID_BY = { check: 'Check', ach: 'ACH', card: 'Card', cash: 'Cash', other:
 const receiving = new Map();
 
 // invoices: the job's invoices, or null when the Invoicing module is off.
-function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices, booksReceived = 0) {
+function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices, booksReceived = 0, jobRx = { lines: [], markupPercent: 10 }) {
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
@@ -3574,7 +3574,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     problem,
     shares.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, shares.map(row)),
     adder('New payment', 'Add a payment', false),
-    (changes.length > 0 || canEdit) && el('small', { class: 'jc-lab' }, 'Change orders'),
+    (changes.length > 0 || canEdit) && el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
+      // Receipt items not yet billed: pick them, set the markup, and they become a change order with each item on its own line.
+      canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) })),
     changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row)),
     adder('New change order', 'Add a change order', true),
     // The payment form opens from a billed line's circle (see onTap above).
@@ -3617,6 +3619,61 @@ async function whoToSend(job, question) {
     document.body.append(sheet);
     sheet.showModal();
   });
+}
+
+/**
+ * Picks receipt items for a change order (a sheet over the Money tab). Lists the job's receipt lines that are on
+ * no change order yet; the ticked ones are priced at cost plus the markup (the company's usual figure, changeable
+ * here) and saved as one change-order line with each item kept (POST /api/projects/:id/payments). The client
+ * later sees the items at their marked-up prices on the change order and the invoice, never the markup itself.
+ */
+function itemsPicker(job, jobRx, reload) {
+  const open = jobRx.lines.filter((l) => !l.paymentId);
+  const boxes = open.map((l) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', value: l.id, checked: true }), el('span', {}, el('b', {}, l.description), el('small', {}, `${l.supplier} · ${day(l.date)} · ${l.qty} × ${dollars(l.unitCents)}`)), el('b', { class: 'pick-amt' }, dollars(Math.round(l.qty * l.unitCents)))));
+  const title = el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', value: 'Materials' });
+  const markup = el('input', { name: 'markup', inputmode: 'decimal', autocomplete: 'off', value: String(jobRx.markupPercent ?? 10) });
+  const cost = el('b', {});
+  const total = el('b', {});
+  const problem = el('div', {});
+  const picked = () => open.filter((l, i) => boxes[i].querySelector('input').checked);
+  const percent = () => { const m = Number(markup.value); return markup.value.trim() !== '' && m >= 0 && m <= 500 ? m : null; };
+  const sums = () => {
+    const m = percent() ?? 0;
+    cost.textContent = dollars(picked().reduce((n, l) => n + Math.round(l.qty * l.unitCents), 0));
+    // The same sum the server makes: each item's price with the markup, rounded to the cent, times its quantity.
+    total.textContent = dollars(picked().reduce((n, l) => n + Math.round(l.qty * Math.round((l.unitCents * (100 + m)) / 100)), 0));
+  };
+  const form = el(
+    'form',
+    { method: 'dialog', class: 'form', oninput: sums },
+    el('b', {}, 'Change order from receipt items'),
+    problem,
+    el('label', {}, 'Name', title),
+    boxes,
+    el('div', { class: 'row rx-sum' }, el('span', {}, 'Cost'), el('span', { class: 'spacer' }), cost),
+    el('label', { class: 'row rx-sum' }, el('span', {}, 'Markup (%)'), el('span', { class: 'spacer' }), markup),
+    el('div', { class: 'row rx-sum pick-total' }, el('span', {}, 'Change order'), el('span', { class: 'spacer' }), total),
+    el('div', { class: 'row' }, el('button', { type: 'submit', value: 'save', class: 'primary' }, 'Save'), el('button', { type: 'submit', value: 'cancel', formnovalidate: true }, 'Cancel')),
+  );
+  const sheet = el('dialog', { class: 'who-sheet rx-sheet', 'aria-label': 'Change order from receipt items' }, form);
+  form.addEventListener('submit', async (e) => {
+    if (e.submitter?.value !== 'save') return;
+    e.preventDefault();
+    try {
+      if (picked().length === 0) throw new Error('Tick at least one item.');
+      if (percent() === null) throw new Error('Enter the markup as a percentage, for example 10.');
+      await api('POST', `/api/projects/${job.id}/payments`, { title: title.value, changeOrder: true, receiptLineIds: picked().map((l) => l.id), markupPercent: percent() });
+      sheet.close('saved');
+      toast('Change order added');
+      await reload();
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+  sums();
 }
 
 /** The Costs card on a job: what was spent and who paid. Same audience as Payments. */
@@ -3856,7 +3913,7 @@ async function jobScreen(me, id, message) {
     (money || documents) && ['money', 'Money', [
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
       ...(estimate && !(money?.contractAmountCents > 0) ? estimateCards(job, estimate, canEditMoney, reload) : []),
-      ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0) : []),
+      ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? [], jobRx),
       ...(books ? quickbooksCards(books) : []),
@@ -4771,7 +4828,7 @@ function documentsCard(job, documents, canEdit, templates, money, payments = [])
   const coTitle = `${(`${job.jobNumber ?? ''} ${job.name}`.match(/\d{3,}/) ?? [job.name])[0]} CO${documents.filter((d) => d.kind === 'change_order' && d.status !== 'void').length + 1}`;
   // The lines already raised the contract when they were added, so the contract amount is the new total
   // and the amount before this change order is that less the lines.
-  const fromLines = (text) => fillAmounts(fillFields(text, { Description: open.map((p) => `- ${p.title}: ${dollars(p.amountCents)}`).join('\n') }), openCents, (money?.contractAmountCents ?? openCents) - openCents);
+  const fromLines = (text) => fillAmounts(fillFields(text, { Description: open.flatMap((p) => (Array.isArray(p.items) && p.items.length > 0 ? p.items.map((i) => `- ${i.qty} × ${i.description}: ${dollars(Math.round(i.qty * i.rateCents))}`) : [`- ${p.title}: ${dollars(p.amountCents)}`])).join('\n') }), openCents, (money?.contractAmountCents ?? openCents) - openCents);
   const asChangeOrder = (form) => {
     if (open.length === 0) return;
     form.amount.value = (openCents / 100).toFixed(2);
@@ -5162,7 +5219,7 @@ async function invoiceScreen() {
         'table',
         { class: 'inv-lines' },
         el('thead', {}, el('tr', {}, el('th', {}, 'Product or service'), el('th', {}, 'Description'), el('th', { class: 'num' }, 'Qty'), el('th', { class: 'num' }, 'Rate'), el('th', { class: 'num' }, 'Amount'))),
-        el('tbody', {}, inv.lines.map((l) => el('tr', {}, el('td', { 'data-label': 'Product or service' }, el('b', {}, l.product)), el('td', { 'data-label': 'Description' }, l.description), el('td', { class: 'num', 'data-label': 'Qty' }, '1'), el('td', { class: 'num', 'data-label': 'Rate' }, dollars(l.amountCents)), el('td', { class: 'num', 'data-label': 'Amount' }, dollars(l.amountCents))))),
+        el('tbody', {}, inv.lines.map((l) => el('tr', {}, el('td', { 'data-label': 'Product or service' }, el('b', {}, l.product)), el('td', { 'data-label': 'Description' }, l.description), el('td', { class: 'num', 'data-label': 'Qty' }, String(l.qty ?? 1)), el('td', { class: 'num', 'data-label': 'Rate' }, dollars(l.rateCents ?? l.amountCents)), el('td', { class: 'num', 'data-label': 'Amount' }, dollars(l.amountCents))))),
       ),
       el(
         'div',
@@ -6321,6 +6378,8 @@ function invoicingCard(settings, isOwner, reload) {
         REMINDER_CHOICES.map(([value, words]) => el('option', { value: String(value), selected: value === settings.reminderDays }, words)),
       ),
     ),
+    // The usual markup on materials billed through a change order; the picker on a job starts from it and can use another.
+    el('label', { class: 'setting-row' }, el('div', {}, el('b', {}, 'Markup on change-order items (%)')), el('input', { class: 'short', inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Markup on change-order items (%)', value: String(settings.markupPercent ?? 10), disabled: !isOwner, onchange: (e) => (/^\d{1,3}(\.\d{1,2})?$/.test(e.target.value.trim()) ? save({ markupPercent: Number(e.target.value.trim()) }) : problem.replaceChildren(notice('Enter a percentage, for example 10.', 'error'))) })),
     // Printed at the foot of every invoice a client opens: how to pay (wire and ACH details, where to send a check).
     el('label', { class: 'setting-stack' }, el('b', {}, 'Payment instructions on invoices'), el('textarea', { 'aria-label': 'Payment instructions on invoices', rows: '5', maxlength: '1000', disabled: !isOwner, onchange: (e) => save({ note: e.target.value }) }, settings.note ?? '')),
     el(

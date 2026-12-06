@@ -34,7 +34,8 @@ export const PROVIDERS = {
   box: { label: 'Box', group: 'Files', options: { copyJobFiles: ['switch', 'Copy job files to Box'] } },
   gdrive: { label: 'Google Drive', group: 'Files', options: { checkSheet: ['sheet', 'Check register spreadsheet'], copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
   monday: { label: 'Monday.com', group: 'Jobs', options: {} },
-  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { showOnJobs: ['switch', 'Show e-mail on jobs'] } },
+  // The signature is the person's own: it is put at the foot of what they write in Metivo (src/services/mailbox.js signature).
+  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { signature: ['text', 'Signature'], showOnJobs: ['switch', 'Show e-mail on jobs'] } },
   quickbooks: { label: 'QuickBooks', group: 'Accounting and bank', options: { invoices: ['switch', 'Invoices'], payments: ['switch', 'Payments received'], costs: ['switch', 'Costs and checks'] } },
   plaid: { label: 'Plaid', group: 'Accounting and bank', options: { matchPayments: ['switch', 'Match deposits to invoices'] } },
 };
@@ -582,7 +583,12 @@ export async function saveSettings(tx, ctx, provider, input) {
   for (const [key, [kind]] of Object.entries(p.options)) {
     const value = input?.[key];
     if (kind === 'switch') settings[key] = value === true;
-    else if (kind === 'sheet') {
+    else if (kind === 'text') {
+      // A few lines of plain text (a signature); line endings are made the same everywhere.
+      const text = typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';
+      if (text.length > 1000) throw new HttpError(400, 'invalid_connection', 'That can be up to 1,000 characters.');
+      settings[key] = text;
+    } else if (kind === 'sheet') {
       // The link from the browser's address bar; only a Google Sheets address is kept.
       const link = typeof value === 'string' ? value.trim() : '';
       if (link.length > 300 || (link && !/^https:\/\/docs\.google\.com\/spreadsheets\/d\/[A-Za-z0-9_-]{20,100}(?:[/?#]|$)/.test(link))) throw new HttpError(400, 'invalid_connection', 'Paste the link to the Google Sheet (it starts with https://docs.google.com/spreadsheets/d/).');

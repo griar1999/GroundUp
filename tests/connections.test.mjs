@@ -54,8 +54,8 @@ test('the list is cut to the role; choices are saved per company', async () => {
   assert.ok((await call('bob', 'GET', '/api/connections')).body.every((c) => c.options.every((o) => o.value === false || o.value === '')));
   // Gmail is each person's own.
   await call('pam', 'PUT', '/api/connections/gmail', { showOnJobs: true });
-  assert.equal((await call('alice', 'GET', '/api/connections')).body.find((c) => c.provider === 'gmail').options[0].value, false);
-  assert.equal((await call('pam', 'GET', '/api/connections')).body[0].options[0].value, true);
+  assert.equal((await call('alice', 'GET', '/api/connections')).body.find((c) => c.provider === 'gmail').options.find((o) => o.key === 'showOnJobs').value, false);
+  assert.equal((await call('pam', 'GET', '/api/connections')).body[0].options.find((o) => o.key === 'showOnJobs').value, true);
   assert.equal((await call('alice', 'PUT', '/api/connections/nothing', {})).status, 404);
 });
 

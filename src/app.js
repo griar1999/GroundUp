@@ -599,6 +599,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       recipientEmail: body.recipientEmail,
       fileName: body.fileName,
       fileBase64: body.fileBase64,
+      coverLineIds: body.coverLineIds,
     }));
   }, emailSigningLink));
 

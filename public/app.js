@@ -561,6 +561,25 @@ let flash = null;
 /** Board filters, kept while moving between screens so a search is not lost. */
 // open: job ids whose card is opened; later: those showing their later payments; detail: what an opened card loaded.
 const jobsView = { archived: false, query: '', filter: '', open: new Set(), later: new Set(), detail: new Map(), dragging: null, typing: null };
+// The computer board's optional columns. Which ones a person has switched off is remembered on their own device
+// (localStorage), since it is a matter of taste and screen width, not company data. Job and the icons always show.
+const JOB_COLUMNS = [['date', 'Const. date'], ['pm', 'PM'], ['city', 'City'], ['signature', 'Signature'], ['payment', 'Payment'], ['phase', 'Phase'], ['next', 'Next to do']];
+const COLUMNS_KEY = 'metivo.jobs.columns.off';
+const hiddenColumns = new Set((() => { try { return JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? '[]'); } catch { return []; } })());
+const showsColumn = (key) => !hiddenColumns.has(key);
+
+/** The sheet that switches the board's columns on and off (opened from the icon at the right of a group's heading). */
+function columnsSheet(redrawBoard) {
+  const boxes = JOB_COLUMNS.map(([key, words]) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', value: key, checked: showsColumn(key), onchange: (e) => {
+    if (e.target.checked) hiddenColumns.delete(key); else hiddenColumns.add(key);
+    try { localStorage.setItem(COLUMNS_KEY, JSON.stringify([...hiddenColumns])); } catch { /* private browsing: the choice lasts for this visit */ }
+    redrawBoard();
+  } }), el('span', {}, el('b', {}, words))));
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Columns' }, el('form', { method: 'dialog', class: 'form' }, el('b', {}, 'Columns'), boxes, el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Done'))));
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
 
 /** Which tab of a job or client page is showing, by 'job:<id>' / 'client:<id>'. */
 const pageTab = {};
@@ -1959,7 +1978,9 @@ function jobsTable(title, list, ctx) {
   };
   // Whole dollars in the grid's payment column, where width is short; the opened job shows cents.
   const whole = (cents) => dollars(Math.round(cents / 100) * 100).replace(/\.00$/, '');
-  const columns = 8 + (may.money ? 1 : 0);
+  // Cells across a row: the grip, the job and the icons, plus each optional column that is switched on (Payment only for people who see money).
+  const col = (key) => showsColumn(key) && (key !== 'payment' || may.money);
+  const columns = 2 + JOB_COLUMNS.filter(([key]) => col(key)).length;
   const rows = list.flatMap((job) => {
     const money = ctx.moneyByJob.get(job.id);
     const estimate = ctx.estimateByJob.get(job.id);
@@ -1998,13 +2019,14 @@ function jobsTable(title, list, ctx) {
         iconButton(opened ? 'chevUp' : 'chevDown', opened ? `Close ${job.name}` : `Open ${job.name}`, { 'aria-expanded': String(opened), onclick: () => { if (opened) jobsView.open.delete(job.id); else jobsView.open.add(job.id); redraw(); } }),
         el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name),
         job.taskCount > 0 && el('span', { class: 'cnt' }, `${job.doneCount} of ${job.taskCount}`))),
-      el('td', {}, job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
-      el('td', { class: 'wrap' }, job.clientPm || el('span', { class: 'dash' }, '—')),
-      el('td', { class: 'wrap' }, [job.city, job.state].filter(Boolean).join(', ') || el('span', { class: 'dash' }, '—')),
-      filled(job, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
-      payCell,
-      filled(job, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId')),
-      el('td', { class: late ? 'next late' : 'next' }, job.nextDue ? `${late ? 'Late · ' : ''}${job.nextTitle}` : el('span', { class: 'dash' }, '—')),
+      col('date') && el('td', {}, job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
+      col('pm') && el('td', { class: 'wrap' }, job.clientPm || el('span', { class: 'dash' }, '—')),
+      // The city alone: the state is on the job's own screen and only widened this column.
+      col('city') && el('td', { class: 'wrap' }, job.city || el('span', { class: 'dash' }, '—')),
+      col('signature') && filled(job, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
+      col('payment') && payCell,
+      col('phase') && filled(job, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId')),
+      col('next') && el('td', { class: late ? 'next late' : 'next' }, job.nextDue ? `${late ? 'Late · ' : ''}${job.nextTitle}` : el('span', { class: 'dash' }, '—')),
       el('td', { class: 'acts' }, el('span', {}, iconButton('mail', `E-mail about ${job.name}`, { href: mailAbout(job) }), iconButton('external', `Open ${job.name}`, { href: `#/jobs/${job.id}` }))),
     );
     if (!opened) return [row];
@@ -2013,11 +2035,11 @@ function jobsTable(title, list, ctx) {
   return el(
     'section',
     { class: 'jb-panel', 'aria-label': title },
-    el('h2', { class: 'jb-title' }, el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`)),
+    el('h2', { class: 'jb-title' }, el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`), el('span', { class: 'spacer' }), iconButton('filter', 'Choose columns', { class: 'jb-cols', onclick: () => columnsSheet(redraw) })),
     el(
       'table',
       { class: 'jb' },
-      el('thead', {}, el('tr', {}, el('th', { class: 'grip' }), el('th', { class: 'left' }, 'Job'), el('th', {}, 'Const. date'), el('th', {}, 'PM'), el('th', {}, 'City'), el('th', {}, 'Signature'), may.money && el('th', {}, 'Payment'), el('th', {}, 'Phase'), el('th', {}, 'Next to do'), el('th', {}))),
+      el('thead', {}, el('tr', {}, el('th', { class: 'grip' }), el('th', { class: 'left' }, 'Job'), JOB_COLUMNS.filter(([key]) => col(key)).map(([, words]) => el('th', {}, words)), el('th', {}))),
       el('tbody', {}, rows),
     ),
   );

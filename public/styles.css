@@ -1483,3 +1483,8 @@ div.db-tile { cursor: default; }
 /* The delete icon in an opened line's form sits at the far right, in the danger colour. */
 .line-edit .actions .spacer { flex: 1; }
 .line-edit .actions .icon-btn.danger { color: var(--danger, #b3261e); }
+
+/* The board's column chooser: an icon at the right end of each group's heading (white on the dark end of the band). */
+.jb-title { align-items: center; }
+.jb-title .spacer { flex: 1; }
+.jb-title .jb-cols { color: #fff; border-color: transparent; background: transparent; margin: -8px -6px -8px 0; }

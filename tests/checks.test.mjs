@@ -96,3 +96,30 @@ test('a receipt can be clipped to a check, with or without a job', async () => {
   await call('alice', 'DELETE', `/api/checks/${loose.id}`);
   assert.equal((await call('alice', 'GET', `/api/attachments/${b.id}/file`)).status, 404);
 });
+
+test('a check that is in the register and in QuickBooks is counted once', async () => {
+  const { db, call, job } = await setup();
+  // Two equal checks in the register on the same job, one a week after the other, and one other check.
+  await call('alice', 'POST', '/api/checks', check({ projectId: job.id, checkNumber: '3001', amountCents: 500000, checkDate: '2026-12-01' }));
+  await call('alice', 'POST', '/api/checks', check({ projectId: job.id, checkNumber: '3002', amountCents: 500000, checkDate: '2026-12-08' }));
+  await call('alice', 'POST', '/api/checks', check({ projectId: job.id, checkNumber: '3003', amountCents: 70000, checkDate: '2026-12-02' }));
+  const costs = async () => (await call('alice', 'GET', '/api/reports/money')).body.costs.filter((c) => c.projectId === job.id);
+  const total = async () => (await costs()).reduce((sum, c) => sum + c.amountCents, 0);
+  assert.equal(await total(), 1070000);
+
+  // QuickBooks holds the first check too (same job, same amount, a day later), and a card charge of the same amount.
+  const book = (id, kind, day, cents) => db.query(
+    `INSERT INTO qb_costs (company_id, project_id, qb_id, kind, vendor, category, txn_date, amount_cents) SELECT company_id, id, $2, $3, 'ABC Flooring', 'Materials', $4, $5 FROM projects WHERE id = $1`,
+    [job.id, id, kind, day, cents]);
+  await book('check:1:1', 'check', '2026-12-02', 500000);
+  await book('card:2:1', 'card', '2026-12-01', 70000);
+  // The first register check and its QuickBooks twin are one payment; the card charge is not a check, so the 700 check still counts.
+  assert.deepEqual((await costs()).map((c) => [c.source, c.amountCents]).sort(), [['books', 500000], ['books', 70000], ['check', 500000], ['check', 70000]]);
+  assert.equal(await total(), 1140000);
+  // The job's own list says which register check QuickBooks also holds: the earlier of the two equal ones.
+  const listed = (await call('alice', 'GET', `/api/projects/${job.id}/checks`)).body;
+  assert.deepEqual(listed.map((c) => [c.checkNumber, c.inBooks]).sort(), [['3001', true], ['3002', false], ['3003', false]]);
+  // A QuickBooks check weeks away from the register's is a different payment.
+  await book('check:3:1', 'check', '2027-02-01', 500000);
+  assert.equal(await total(), 1640000);
+});

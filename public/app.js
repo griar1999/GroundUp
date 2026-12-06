@@ -3176,7 +3176,8 @@ function quickbooksCards(books) {
 /** booksSpent: cost lines QuickBooks holds for the job, counted with the costs entered here. */
 function profitCard(money, costs, checks, booksSpent = 0) {
   const contract = money.contractAmountCents;
-  const spent = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0) + booksSpent;
+  // A register check that QuickBooks also holds (inBooks) is the same payment: it is counted once, in the QuickBooks figure.
+  const spent = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.filter((c) => !c.inBooks).reduce((sum, c) => sum + c.amountCents, 0) + booksSpent;
 
 
   if (contract === null) return null;
@@ -3533,7 +3534,7 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
       el(
         'a',
         { class: 'line', href: '#/checks' },
-        el('div', { class: 'what' }, el('b', {}, checkTitle(c)), el('span', {}, ['Check', c.category, day(c.checkDate)].filter(Boolean).join(' · '))),
+        el('div', { class: 'what' }, el('b', {}, checkTitle(c)), el('span', {}, ['Check', c.category, day(c.checkDate), c.inBooks && 'also in QuickBooks'].filter(Boolean).join(' · '))),
         el('span', { class: 'when' }, dollars(c.amountCents)),
       ),
     );
@@ -4913,6 +4914,8 @@ async function dashboardScreen(me, message, loaded) {
         ? el('button', { type: 'button', class: 'jc-tick', 'aria-label': `Mark ${t.title} done`, title: 'Mark done', onclick: async () => { try { await api('PATCH', `/api/tasks/${t.id}`, { isDone: true }); toast(`Done: ${t.title}`); } catch (err) { toast(err.message); } dashboardScreen(me); } })
         : el('span', { class: 'jc-tick' }),
       el('a', { class: 'js-words', href: `#/jobs/${t.projectId}` }, t.title, el('small', {}, [j.name, when ?? (t.dueTime ? clock(t.dueTime) : place(j))].filter(Boolean).join(' · '))),
+      // What makes a step stand out, in words: it is overdue, or it is a delivery (the same test the schedule uses).
+      t.dueDate && t.dueDate < today() ? el('span', { class: 'db-tag late' }, 'Late') : /(floor|fixture|deliver)/i.test(t.title) && el('span', { class: 'db-tag' }, 'Delivery'),
     );
   };
   const section = (title, count, body) => count > 0 && [el('h2', { class: 'jc-sec' }, el('span', {}, title), el('span', {}, String(count))), el('section', { class: 'card job-sum', 'aria-label': title }, body)];

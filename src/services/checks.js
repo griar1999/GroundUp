@@ -25,7 +25,28 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COLUMNS = `c.id, to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.check_number AS "checkNumber", c.payee,
   c.amount_cents::float8 AS "amountCents", c.category, c.description, c.invoice,
   c.project_id AS "projectId", p.name AS "projectName", p.job_number AS "jobNumber"`;
+// For a job's own list: whether QuickBooks holds the same check, so the screen counts it once.
+const IN_BOOKS = () => `c.id IN (${CHECKS_ALSO_IN_BOOKS}) AS "inBooks"`;
 const FROM = 'FROM checks c LEFT JOIN projects p ON p.id = c.project_id';
+
+/**
+ * The ids of register checks that QuickBooks holds as well, as a sub-query.
+ * One payment, two records: the check typed into (or read into) the register,
+ * and the same check booked in QuickBooks against the same job. Counting both
+ * would double the cost, so every total that adds the register to QuickBooks
+ * leaves these register checks out (the QuickBooks line is the one counted).
+ * "The same" means: same job, same amount, QuickBooks calls it a check, and
+ * the dates are within 5 days. They are paired one to one in date order, so
+ * two equal checks in the register against one in QuickBooks leave one counted.
+ * Row-level security applies as usual: it only ever sees this company's rows.
+ */
+export const CHECKS_ALSO_IN_BOOKS = `
+  SELECT k.id
+    FROM (SELECT id, project_id, amount_cents, check_date, row_number() OVER (PARTITION BY project_id, amount_cents ORDER BY check_date, id) AS rn
+            FROM checks WHERE project_id IS NOT NULL) k
+    JOIN (SELECT project_id, amount_cents, txn_date, row_number() OVER (PARTITION BY project_id, amount_cents ORDER BY txn_date, qb_id) AS rn
+            FROM qb_costs WHERE kind = 'check') b
+      ON b.project_id = k.project_id AND b.amount_cents = k.amount_cents AND b.rn = k.rn AND abs(b.txn_date - k.check_date) <= 5`;
 
 const invalid = (message) => new HttpError(400, 'invalid_check', message);
 const notFound = () => new HttpError(404, 'check_not_found', 'This check no longer exists.');
@@ -75,7 +96,7 @@ async function clean(tx, input) {
 export async function listChecks(tx, { projectId } = {}) {
   if (projectId) {
     if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0) throw new HttpError(404, 'project_not_found');
-    return (await tx.query(`SELECT ${COLUMNS} ${FROM} WHERE c.project_id = $1 ORDER BY c.check_date DESC, c.created_at DESC`, [projectId])).rows;
+    return (await tx.query(`SELECT ${COLUMNS}, ${IN_BOOKS()} ${FROM} WHERE c.project_id = $1 ORDER BY c.check_date DESC, c.created_at DESC`, [projectId])).rows;
   }
   // A generous cap keeps one response a sensible size; search and the job
   // filter on the screen work within it.

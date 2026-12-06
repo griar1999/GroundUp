@@ -659,6 +659,8 @@ function moreSections() {
     // The check register is money: only people who may see money get it.
     // Where the money goes: every payment counted once (moneyOutScreen). Money, so only for people who may see it.
     can('financials.view') && ['money-out', 'Money out', 'chart'],
+    // What was bought, from whom and for how much, built from receipts (itemsScreen). Money, like the register.
+    can('financials.view') && ['items', 'Items', 'list'],
     can('financials.view') && has('checks') && ['checks', 'Checks', 'file'],
     // Statements against the books: money, like the register.
     can('financials.view') && ['reconcile', 'Reconcile', 'list'],
@@ -775,6 +777,7 @@ async function route() {
     if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'money-out') return await moneyOutScreen(me, id, action);
+    if (section === 'items') return await itemsScreen(me);
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'reconcile' && id) return await statementScreen(me, id);
     if (section === 'reconcile') return await reconcileScreen(me);
@@ -3062,7 +3065,12 @@ function clipFor(ctx, kind, id, name, canEdit) {
               'li',
               {},
               // Sliding the file's name to the right uncovers its delete button.
-              lineSwipe(canEdit, f.fileName, [el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`, f.fileName).catch(ctx.fail) }, f.fileName)], async () => {
+              lineSwipe(canEdit, f.fileName, [
+                el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`, f.fileName).catch(ctx.fail) }, f.fileName),
+                // A picture on a cost or a check can be read into its items once (ctx.receipts lists the photos already read).
+                ctx.canRead && (kind === 'cost' || kind === 'check') && /\.(jpe?g|png|webp|gif)$/i.test(f.fileName) && (ctx.receipts ?? []).every((r) => r.attachmentId !== f.id) &&
+                  iconButton('list', `Read the items on ${f.fileName}`, { onclick: async () => receiptSheet({ draft: await readReceipt(`/api/attachments/${f.id}/scan`), attachmentId: f.id, link: { projectId: ctx.job?.id ?? null, attachmentId: f.id, [kind === 'cost' ? 'costId' : 'checkId']: id }, newCost: false, onSaved: ctx.reload }) }),
+              ], async () => {
                 if (!confirm(`Remove the file "${f.fileName}"?`)) return;
                 await api('DELETE', `/api/attachments/${f.id}`).catch(ctx.fail);
                 await ctx.reload();
@@ -3612,12 +3620,24 @@ async function whoToSend(job, question) {
 }
 
 /** The Costs card on a job: what was spent and who paid. Same audience as Payments. */
-function costsCard(job, costs, canEdit, reload, files, checks) {
+function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipts: [], lines: [] }) {
   const key = `${job.id}:costs`;
+  // The camera: photograph a receipt, check what was read, and it becomes a cost with its items and the photo attached.
+  const receiptPicker = el('input', {
+    type: 'file', accept: 'image/*', capture: 'environment', hidden: true, 'aria-label': 'Receipt photo',
+    onchange: async () => {
+      const chosen = receiptPicker.files[0];
+      if (!chosen) return;
+      const photo = await shrinkPhoto(chosen);
+      receiptPicker.value = '';
+      receiptSheet({ draft: await readReceipt('/api/supplier-receipts/scan', photo), photo, link: { projectId: job.id }, newCost: true, onSaved: reload });
+    },
+  });
+  const fromReceipt = canEdit && iconButton('camera', 'Add a cost from a receipt', { onclick: () => receiptPicker.click() });
   // Costs typed in here plus the job's checks from the register.
   const total = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0);
   const problem = el('div', {});
-  const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
+  const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')), receipts: jobRx.receipts, canRead: canEdit };
   const row = (c) => {
     // Clicked, a cost opens with all its fields as boxes.
     const rowKey = `cost:${c.id}`;
@@ -3675,7 +3695,7 @@ function costsCard(job, costs, canEdit, reload, files, checks) {
   return el(
     'section',
     { class: 'card', 'aria-label': 'Costs' },
-    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total))]),
+    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total)), fromReceipt, receiptPicker]),
     problem,
     count > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row), checks.map(checkRow)),
     // The name and amount are typed in one row; the plus then opens the rest
@@ -3804,6 +3824,8 @@ async function jobScreen(me, id, message) {
     canSeeMoney ? api('GET', `/api/projects/${id}/quickbooks`).catch(() => null) : null,
   ]);
   const boardMoney = money ? (await api('GET', '/api/project-money').catch(() => [])).find((m) => m.projectId === id) : null;
+  // The job's receipts and their items (which photo has been read, which items are not on a change order yet).
+  const jobRx = money ? await api("GET", `/api/projects/${id}/receipt-items`).catch(() => ({ receipts: [], lines: [] })) : { receipts: [], lines: [] };
   // Redrawing after a change keeps the reader where they were.
   const reload = async () => {
     const y = window.scrollY;
@@ -3836,7 +3858,7 @@ async function jobScreen(me, id, message) {
       ...(estimate && !(money?.contractAmountCents > 0) ? estimateCards(job, estimate, canEditMoney, reload) : []),
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
-      money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
+      money && costsCard(job, costs, canEditMoney, reload, files, checks ?? [], jobRx),
       ...(books ? quickbooksCards(books) : []),
       money && profitCard(money, costs, checks ?? [], books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0),
       ...(estimate && money?.contractAmountCents > 0 ? estimateCards(job, estimate, canEditMoney, reload) : []),
@@ -4441,6 +4463,150 @@ async function moneyOutScreen(me, split, key) {
       groups.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': 'Spending' }, groups.map(line)) : el('section', { class: 'card', 'aria-label': 'Spending' }, el('p', { class: 'empty' }, 'Nothing spent in this period')),
     ),
   );
+}
+
+// --- Receipts and items ---------------------------------------------------------
+// A receipt's photo is read by the server (src/services/receipts.js) into a
+// draft; receiptSheet shows the draft for a person to correct and save
+// (POST /api/supplier-receipts). The Items screen lists what the saved receipts add up
+// to: every item with its latest price and supplier, and every supplier.
+// Money: only people who may see money reach any of this.
+
+/**
+ * Asks the server to read a receipt: `path` is /api/supplier-receipts/scan with the photo's bytes, or
+ * /api/attachments/:id/scan for a photo already attached. When reading is not set up, or the picture cannot
+ * be read, the answer is an empty draft and a short message, so the person can type the receipt in.
+ */
+async function readReceipt(path, photo = null) {
+  const blank = { supplier: '', date: today(), totalCents: 0, taxCents: 0, lines: [] };
+  toast('Reading the receipt…');
+  try {
+    if (!photo) return await api('POST', path);
+    const headers = { accept: 'application/json', 'content-type': 'application/octet-stream' };
+    const companyId = localStorage.getItem(COMPANY_KEY);
+    if (companyId) headers['x-company-id'] = companyId;
+    const res = await fetch(path, { method: 'POST', headers, body: photo });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.message ?? 'The receipt could not be read.');
+    return data;
+  } catch (err) {
+    toast(err.message);
+    return blank;
+  }
+}
+
+/**
+ * The check screen for one receipt, as a sheet over the page: supplier, date and total, then each item with
+ * quantity and price, all editable. A tag says whether the items plus tax add up to the receipt's total, so a
+ * misread stands out. Save stores it (and, with newCost, adds the cost and attaches the photo).
+ */
+function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost, onSaved }) {
+  const dollarsIn = (centsValue) => (centsValue ? (centsValue / 100).toFixed(2) : '');
+  const field = (label, attrs) => el('label', {}, label, el('input', { autocomplete: 'off', ...attrs }));
+  const supplier = field('Supplier', { name: 'supplier', required: true, maxlength: 120, value: draft.supplier });
+  const date = field('Date', { name: 'date', type: 'date', required: true, value: draft.date || today() });
+  const total = field('Receipt total ($)', { name: 'total', required: true, inputmode: 'decimal', value: dollarsIn(draft.totalCents) });
+  const tax = field('Tax ($)', { name: 'tax', inputmode: 'decimal', value: dollarsIn(draft.taxCents) });
+  const paidBy = newCost && field('Paid by', { name: 'paidBy', maxlength: 60 });
+  const rows = el('div', { class: 'rx-lines', role: 'group', 'aria-label': 'Items' });
+  const tag = el('span', { class: 'db-tag' });
+  const sum = el('b', {});
+  const read = () => [...rows.querySelectorAll('.rx-line')].map((r) => ({ description: r.querySelector('[name=description]').value.trim(), qty: Number(r.querySelector('[name=qty]').value), unitCents: parseDollars(r.querySelector('[name=price]').value) ?? null }));
+  const check = () => {
+    const items = read().reduce((n, l) => n + Math.round((l.qty || 0) * (l.unitCents || 0)), 0) + (parseDollars(tax.querySelector('input').value) || 0);
+    const want = parseDollars(total.querySelector('input').value) || 0;
+    sum.textContent = dollars(items);
+    // A cent or two of rounding on tax is not a misread.
+    const ok = Math.abs(items - want) <= 2;
+    tag.className = ok ? 'db-tag ok' : 'db-tag late';
+    tag.textContent = ok ? 'Matches' : `${dollars(Math.abs(items - want))} ${items > want ? 'over' : 'short'}`;
+  };
+  const addRow = (l = { description: '', qty: 1, unitCents: 0 }) => {
+    const row = el(
+      'div',
+      { class: 'rx-line' },
+      el('input', { name: 'description', 'aria-label': 'Item', placeholder: 'Item', maxlength: 200, autocomplete: 'off', value: l.description }),
+      el('input', { name: 'qty', 'aria-label': 'Quantity', inputmode: 'decimal', autocomplete: 'off', value: String(l.qty) }),
+      el('input', { name: 'price', 'aria-label': 'Price of one', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: dollarsIn(l.unitCents) }),
+      iconButton('x', 'Remove this item', { onclick: () => { row.remove(); check(); } }),
+    );
+    rows.append(row);
+  };
+  (draft.lines.length > 0 ? draft.lines : [undefined]).forEach((l) => addRow(l));
+  const problem = el('div', {});
+  // The picture beside the figures: the one just taken, or the one already attached.
+  const picture = el('img', { class: 'rx-photo', alt: 'The receipt' });
+  if (photo) picture.src = URL.createObjectURL(photo);
+  else if (attachmentId) fetchBlobUrl(`/api/attachments/${attachmentId}/file`).then((url) => { picture.src = url; }).catch(() => picture.remove());
+  else picture.hidden = true;
+  const form = el(
+    'form',
+    { method: 'dialog', class: 'form', oninput: check },
+    el('b', {}, 'Receipt'),
+    picture,
+    problem,
+    supplier,
+    el('div', { class: 'grid-2' }, date, total),
+    el('div', { class: 'rx-head' }, el('small', { class: 'jc-lab' }, 'Item'), el('small', { class: 'jc-lab' }, 'Qty'), el('small', { class: 'jc-lab' }, 'Price')),
+    rows,
+    el('div', { class: 'row' }, iconButton('plus', 'Add an item', { onclick: () => { addRow(); check(); } }), el('span', { class: 'spacer' })),
+    el('div', { class: 'grid-2' }, tax, paidBy || el('span', {})),
+    el('div', { class: 'row rx-sum' }, el('span', {}, 'Items + tax '), sum, el('span', { class: 'spacer' }), tag),
+    el('div', { class: 'row' }, el('button', { type: 'submit', value: 'save', class: 'primary' }, 'Save'), el('button', { type: 'submit', value: 'cancel', formnovalidate: true }, 'Cancel')),
+  );
+  const sheet = el('dialog', { class: 'who-sheet rx-sheet', 'aria-label': 'Receipt' }, form);
+  form.addEventListener('submit', async (e) => {
+    if (e.submitter?.value !== 'save') return;
+    e.preventDefault();
+    try {
+      const lines = read().filter((l) => l.description);
+      if (lines.some((l) => l.unitCents == null)) throw new Error('Enter a price for every item.');
+      const body = { supplier: supplier.querySelector('input').value, date: date.querySelector('input').value, totalCents: parseDollars(total.querySelector('input').value) ?? 0, taxCents: parseDollars(tax.querySelector('input').value) ?? 0, lines, ...link };
+      if (newCost) Object.assign(body, { newCost: { paidBy: paidBy.querySelector('input').value }, fileName: photo?.name, fileBase64: photo ? await fileBase64(photo) : undefined });
+      await api('POST', '/api/supplier-receipts', body);
+      sheet.close('saved');
+      toast(`Receipt saved: ${lines.length === 1 ? '1 item' : `${lines.length} items`}`);
+      await onSaved?.();
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+  check();
+}
+
+/** A file behind sign-in, as an address an <img> can show. */
+async function fetchBlobUrl(path) {
+  const headers = {};
+  const companyId = localStorage.getItem(COMPANY_KEY);
+  if (companyId) headers['x-company-id'] = companyId;
+  const res = await fetch(path, { headers });
+  if (!res.ok) throw new Error('not found');
+  return URL.createObjectURL(await res.blob());
+}
+
+// Which list the Items screen shows, and its search.
+const itemsView = { tab: 'items', query: '' };
+
+/** Items and Suppliers, as the receipts make them (GET /api/items). */
+async function itemsScreen(me) {
+  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  const data = await api('GET', '/api/items');
+  const list = el('div', { class: 'groups' });
+  const whole = (centsValue) => `$${Math.round(centsValue / 100).toLocaleString()}`;
+  const draw = () => {
+    const q = itemsView.query.trim().toLowerCase();
+    const rows = itemsView.tab === 'items'
+      ? data.items.filter((i) => !q || `${i.name} ${i.lastSupplier}`.toLowerCase().includes(q)).map((i) => el('div', { class: 'mo-row' }, el('span', { class: 'mo-words' }, el('b', {}, i.name), el('small', {}, [i.lastSupplier, `last bought ${day(i.lastDate)}`, i.times === 1 ? '1 time' : `${i.times} times`].join(' · '))), el('span', { class: 'mo-side' }, el('b', {}, dollars(i.lastCents)))))
+      : data.suppliers.filter((x) => !q || x.name.toLowerCase().includes(q)).map((x) => el('div', { class: 'mo-row' }, el('span', { class: 'mo-words' }, el('b', {}, x.name), el('small', {}, [x.receipts > 0 && (x.receipts === 1 ? '1 receipt' : `${x.receipts} receipts`), x.items > 0 && (x.items === 1 ? '1 item' : `${x.items} items`), x.cardCharges > 0 && (x.cardCharges === 1 ? '1 card charge' : `${x.cardCharges} card charges`), x.lastDate && `last ${day(x.lastDate)}`].filter(Boolean).join(' · '))), el('span', { class: 'mo-side' }, el('b', {}, whole(x.spentCents)))));
+    list.replaceChildren(rows.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': itemsView.tab === 'items' ? 'Items' : 'Suppliers' }, rows) : el('p', { class: 'meta' }, itemsView.tab === 'items' ? 'No items yet.' : 'No suppliers yet.'));
+  };
+  const seg = (tab, words) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(itemsView.tab === tab), onclick: () => { itemsView.tab = tab; itemsScreen(me); } }, words);
+  const search = el('input', { type: 'search', 'aria-label': itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', placeholder: itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', value: itemsView.query, oninput: (e) => { itemsView.query = e.target.value; draw(); } });
+  show(header('Items', me), nav('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), search, list));
+  draw();
 }
 
 const FOLDER_FILE_BYTES = 25 * 1024 * 1024;

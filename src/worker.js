@@ -43,6 +43,7 @@ import { createConnectors } from './services/connections.js';
 import { copyAll } from './services/dropbox.js';
 import { importAll } from './services/sheets.js';
 import { runScheduleDrafts } from './services/schedulemail.js';
+import { createReader } from './services/receipts.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
 import { companyMailer } from './services/companymail.js';
@@ -57,7 +58,7 @@ export default {
     try {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const auth = createAuth({ db, workos });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), texter: createTexter(env) });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env) });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());

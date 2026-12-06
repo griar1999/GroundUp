@@ -1,0 +1,11 @@
+{
+  "appId": "io.metivo.app",
+  "appName": "Metivo",
+  "webDir": "www",
+  "backgroundColor": "#0a1230",
+  "server": {
+    "url": "https://app.metivo.io",
+    "allowNavigation": ["app.metivo.io", "*.authkit.app"],
+    "errorPath": "offline.html"
+  }
+}

@@ -7,3 +7,6 @@ dist/
 *.sql.gz
 uploads/
 .wrangler/
+
+# The native shell: its installed packages are not kept in Git.
+native/node_modules/

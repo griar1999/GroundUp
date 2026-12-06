@@ -3309,7 +3309,12 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     }
   };
 
-  const amount = el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: contract === null ? '' : (contract / 100).toFixed(2) });
+  // The job's amount is the contract plus its change orders: each change-order line raised the stored
+  // amount when it was added (src/services/project-money.js). So the contract itself, as signed, is the
+  // stored amount less the change-order lines. That is the figure shown as "Contract" and the one edited.
+  const changeCents = payments.filter((p) => p.isChangeOrder).reduce((sum, p) => sum + p.amountCents, 0);
+  const baseCents = contract === null ? null : Math.max(contract - changeCents, 0);
+  const amount = el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: baseCents === null ? '' : (baseCents / 100).toFixed(2) });
   const contractForm =
     isEditing &&
     el(
@@ -3321,8 +3326,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
           submitting(contractForm, async () => {
             const cents = parseDollars(amount.value);
             if (cents === undefined) throw new Error('Enter the contract amount as a number, for example 125000 or 125000.50.');
+            // What is typed is the contract itself; the change orders already on the job are added back, so they stay in the total.
             // The older payment-status label is kept as it was; this card no longer sets it.
-            await api('PUT', `/api/projects/${job.id}/money`, { contractAmountCents: cents, paymentStatusId: money.paymentStatusId });
+            await api('PUT', `/api/projects/${job.id}/money`, { contractAmountCents: cents === null ? null : cents + changeCents, paymentStatusId: money.paymentStatusId });
             editing.delete(key);
             await reload();
           });
@@ -3509,11 +3515,20 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const head = cardHead('Amount', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract)), sendAll]);
   // Clicking the total opens the contract amount.
   if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { words: '.amount.total' });
+  // What the total is made of: the contract (tap it, or its pencil, to change it) and the change orders.
+  const openContract = () => { editing.add(key); redraw(); };
+  const parts = contract !== null && !isEditing && el(
+    'div',
+    { class: 'amt-parts', 'aria-label': 'Contract and change orders' },
+    el('div', { class: 'amt-part' }, el('small', { class: 'jc-lab' }, 'Contract'), canEdit ? el('button', { type: 'button', class: 'amt-edit', 'aria-label': 'Edit contract amount', onclick: openContract }, el('b', {}, dollars(baseCents)), icon('pencil')) : el('b', {}, dollars(baseCents))),
+    changeCents > 0 && el('div', { class: 'amt-part' }, el('small', { class: 'jc-lab' }, 'Change orders'), el('b', {}, dollars(changeCents))),
+  );
   // The contract and how much of it has come in: a small card of its own above the lines.
   const amountCard = el(
     'section',
     { class: 'card', 'aria-label': 'Amount' },
     head,
+    parts,
     contractForm,
     contract !== null && el('span', { class: 'pay' }, bar(received, contract), el('span', {}, `${dollars(received)} received of ${dollars(contract)}`)),
   );

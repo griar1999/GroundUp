@@ -41,6 +41,7 @@ import { copyAll } from './services/dropbox.js';
 import { importAll } from './services/sheets.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
+import { companyMailer } from './services/companymail.js';
 import { syncAll } from './services/quickbooks.js';
 import { r2Storage } from './services/storage.js';
 
@@ -62,7 +63,8 @@ export default {
     if (!env.DATABASE_URL) return;
     const db = poolDb(new Pool({ connectionString: env.DATABASE_URL }));
     try {
-      const reminded = await runReminders({ db, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) });
+      // From each company's own mailbox when it has chosen one, else by the fallback mailer.
+      const reminded = await runReminders({ db, mailer: companyMailer({ db, connectors: createConnectors(env), mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) }) });
       // A count only: never names, amounts or addresses in the logs.
       console.log(`Milestone reminders sent: ${reminded}`);
       // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.

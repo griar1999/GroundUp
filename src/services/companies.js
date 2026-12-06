@@ -111,6 +111,9 @@ export async function loadIdentity(db, session) {
     if (!user) return { user: null, memberships: [] };
     const { rows } = await tx.query(
       `SELECT m.company_id AS "companyId", c.name AS "companyName", m.role, m.title, m.granted_permissions AS grants,
+              -- The company's address on one line ("5060 Sample Ave, Suite 320, Bakersfield, CA 93309"), for the
+              -- {{Company address}} field of document templates. It is printed on what the company sends out anyway.
+              concat_ws(', ', NULLIF(c.address_line, ''), NULLIF(c.city, ''), NULLIF(concat_ws(' ', NULLIF(c.region, ''), NULLIF(c.postal_code, '')), '')) AS "companyAddress",
               -- Only crew can be limited to their own jobs; anyone who runs
               -- jobs has to see them all, whatever an old setting says.
               -- An outside collaborator is always limited to the jobs they are put on.

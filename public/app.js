@@ -4240,7 +4240,7 @@ async function moneyOutScreen(me, split, key) {
     return el('span', { class: r.inBooks ? 'db-tag ok' : 'db-tag' }, r.inBooks ? 'In QuickBooks' : 'Not in QuickBooks');
   };
   const payment = (r) => {
-    const words = [el('b', {}, r.title), el('small', {}, [day(r.date), r.projectId ? jobName(r.projectId) : '', r.detail].filter(Boolean).join(' · '))];
+    const words = [el('b', {}, r.title), el('small', {}, [day(r.date), r.projectId ? jobName(r.projectId) : r.jobText, r.detail].filter(Boolean).join(' · '))];
     return el(
       'div',
       { class: 'mo-row' },
@@ -4266,6 +4266,8 @@ async function moneyOutScreen(me, split, key) {
     const kinds = [['all', 'All', open.filter((r) => OUT_OPEN.some((f) => r.flags.includes(f)))], ...Object.entries(OUT_FLAGS).map(([f, words]) => [f, words, open.filter((r) => r.flags.includes(f))])].filter(([k, , list]) => k === 'all' || list.length > 0);
     if (!kinds.some(([k]) => k === outView.look)) outView.look = 'all';
     const list = newest(kinds.find(([k]) => k === outView.look)[2]);
+    // Jobs the spreadsheet names that Metivo does not have: adding the job (or fixing its number) ties these payments to it on the next read.
+    const unknown = [...sumBy(list.filter((r) => r.jobText), (r) => r.jobText)];
     return show(
       header('To look at', me, { href: '#/money-out', label: 'Money out' }, periodWords),
       nav('money-out'),
@@ -4273,6 +4275,8 @@ async function moneyOutScreen(me, split, key) {
         'main',
         { class: 'main' },
         el('div', { class: 'mo-chips', role: 'group', 'aria-label': 'Show' }, kinds.map(([k, words, l]) => chip(`${words} ${l.length}`, outView.look === k, () => { outView.look = k; redraw(); }))),
+        unknown.length > 0 && [heading('Jobs not in Metivo', unknown.length), el('section', { class: 'card mo-list', 'aria-label': 'Jobs not in Metivo' }, unknown.map(([name, g]) => el('div', { class: 'mo-row' }, el('span', { class: 'mo-words' }, el('b', {}, name), el('small', {}, counted(g.rows))), el('span', { class: 'mo-side' }, el('b', {}, whole(g.total))))))],
+        unknown.length > 0 && heading('Payments', list.length),
         list.length > 0 ? paged(list, 'To look at') : el('section', { class: 'card', 'aria-label': 'To look at' }, el('p', { class: 'empty' }, 'Nothing to look at')),
       ),
     );

@@ -3069,7 +3069,7 @@ function clipFor(ctx, kind, id, name, canEdit) {
                 el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/attachments/${f.id}/file`, f.fileName).catch(ctx.fail) }, f.fileName),
                 // A picture on a cost or a check can be read into its items once (ctx.receipts lists the photos already read).
                 ctx.canRead && (kind === 'cost' || kind === 'check') && /\.(jpe?g|png|webp|gif|pdf)$/i.test(f.fileName) && (ctx.receipts ?? []).every((r) => r.attachmentId !== f.id) &&
-                  iconButton('list', `Read the items on ${f.fileName}`, { onclick: async () => receiptSheet({ draft: await readReceipt(`/api/attachments/${f.id}/scan`), attachmentId: f.id, link: { projectId: ctx.job?.id ?? null, attachmentId: f.id, [kind === 'cost' ? 'costId' : 'checkId']: id }, newCost: false, onSaved: ctx.reload }) }),
+                  iconButton('list', `Read the items on ${f.fileName}`, { onclick: async () => receiptSheet({ draft: await readReceipt(`/api/attachments/${f.id}/scan`), attachmentId: f.id, link: { projectId: ctx.job?.id ?? null, attachmentId: f.id, [kind === 'cost' ? 'costId' : 'checkId']: id }, newCost: false, onSaved: ctx.reload, markupPercent: ctx.markupPercent ?? 10 }) }),
               ], async () => {
                 if (!confirm(`Remove the file "${f.fileName}"?`)) return;
                 await api('DELETE', `/api/attachments/${f.id}`).catch(ctx.fail);
@@ -3688,14 +3688,14 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
       if (!chosen) return;
       const photo = await shrinkPhoto(chosen);
       receiptPicker.value = '';
-      receiptSheet({ draft: await readReceipt('/api/supplier-receipts/scan', photo), photo, link: { projectId: job.id }, newCost: true, onSaved: reload });
+      receiptSheet({ draft: await readReceipt('/api/supplier-receipts/scan', photo), photo, link: { projectId: job.id }, newCost: true, onSaved: reload, markupPercent: jobRx.markupPercent ?? 10 });
     },
   });
   const fromReceipt = canEdit && iconButton('camera', 'Add a cost from a receipt', { onclick: () => receiptPicker.click() });
   // Costs typed in here plus the job's checks from the register.
   const total = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0);
   const problem = el('div', {});
-  const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')), receipts: jobRx.receipts, canRead: canEdit };
+  const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')), receipts: jobRx.receipts, canRead: canEdit, markupPercent: jobRx.markupPercent ?? 10 };
   const row = (c) => {
     // Clicked, a cost opens with all its fields as boxes.
     const rowKey = `cost:${c.id}`;
@@ -4558,7 +4558,7 @@ async function readReceipt(path, photo = null) {
  * quantity and price, all editable. A tag says whether the items plus tax add up to the receipt's total, so a
  * misread stands out. Save stores it (and, with newCost, adds the cost and attaches the photo).
  */
-function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost, onSaved }) {
+function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost, onSaved, markupPercent = 10 }) {
   const dollarsIn = (centsValue) => (centsValue ? (centsValue / 100).toFixed(2) : '');
   const field = (label, attrs) => el('label', {}, label, el('input', { autocomplete: 'off', ...attrs }));
   const supplier = field('Supplier', { name: 'supplier', required: true, maxlength: 120, value: draft.supplier });
@@ -4566,6 +4566,17 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
   const total = field('Receipt total ($)', { name: 'total', required: true, inputmode: 'decimal', value: dollarsIn(draft.totalCents) });
   const tax = field('Tax ($)', { name: 'tax', inputmode: 'decimal', value: dollarsIn(draft.taxCents) });
   const paidBy = newCost && field('Paid by', { name: 'paidBy', maxlength: 60 });
+  // "Change order": on a job, the receipt's items can go straight onto a change order when it is saved, at cost
+  // plus the markup (the company's usual figure, changeable here). The client sees the marked-up prices only.
+  const isChange = el('input', { type: 'checkbox', name: 'isChange', 'aria-label': 'Change order' });
+  const markup = el('input', { name: 'markup', inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Markup (%)', value: String(markupPercent) });
+  const billed = el('b', {});
+  const changeRow = link.projectId && el(
+    'div',
+    { class: 'rx-change' },
+    el('label', { class: 'who-row' }, isChange, el('span', {}, el('b', {}, 'Change order'))),
+    el('div', { class: 'row rx-sum rx-markup', hidden: true }, el('span', {}, 'Markup (%)'), markup, el('span', { class: 'spacer' }), billed),
+  );
   const rows = el('div', { class: 'rx-lines', role: 'group', 'aria-label': 'Items' });
   const tag = el('span', { class: 'db-tag' });
   const sum = el('b', {});
@@ -4578,6 +4589,12 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
     const ok = Math.abs(items - want) <= 2;
     tag.className = ok ? 'db-tag ok' : 'db-tag late';
     tag.textContent = ok ? 'Matches' : `${dollars(Math.abs(items - want))} ${items > want ? 'over' : 'short'}`;
+    // What the client would be charged for these items: each price with the markup, rounded to the cent, times its quantity.
+    if (changeRow) {
+      changeRow.querySelector('.rx-markup').hidden = !isChange.checked;
+      const m = Number(markup.value) >= 0 ? Number(markup.value) : 0;
+      billed.textContent = dollars(read().reduce((n, l) => n + Math.round((l.qty || 0) * Math.round(((l.unitCents || 0) * (100 + m)) / 100)), 0));
+    }
   };
   const addRow = (l = { description: '', qty: 1, unitCents: 0 }) => {
     const row = el(
@@ -4610,6 +4627,7 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
     el('div', { class: 'row' }, iconButton('plus', 'Add an item', { onclick: () => { addRow(); check(); } }), el('span', { class: 'spacer' })),
     el('div', { class: 'grid-2' }, tax, paidBy || el('span', {})),
     el('div', { class: 'row rx-sum' }, el('span', {}, 'Items + tax '), sum, el('span', { class: 'spacer' }), tag),
+    changeRow,
     el('div', { class: 'row' }, el('button', { type: 'submit', value: 'save', class: 'primary' }, 'Save'), el('button', { type: 'submit', value: 'cancel', formnovalidate: true }, 'Cancel')),
   );
   const sheet = el('dialog', { class: 'who-sheet rx-sheet', 'aria-label': 'Receipt' }, form);
@@ -4621,9 +4639,22 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
       if (lines.some((l) => l.unitCents == null)) throw new Error('Enter a price for every item.');
       const body = { supplier: supplier.querySelector('input').value, date: date.querySelector('input').value, totalCents: parseDollars(total.querySelector('input').value) ?? 0, taxCents: parseDollars(tax.querySelector('input').value) ?? 0, lines, ...link };
       if (newCost) Object.assign(body, { newCost: { paidBy: paidBy.querySelector('input').value }, fileName: photo?.name, fileBase64: photo ? await fileBase64(photo) : undefined });
-      await api('POST', '/api/supplier-receipts', body);
+      const wantsChange = Boolean(changeRow) && isChange.checked;
+      const m = Number(markup.value);
+      if (wantsChange && !(markup.value.trim() !== '' && m >= 0 && m <= 500)) throw new Error('Enter the markup as a percentage, for example 10.');
+      const saved = await api('POST', '/api/supplier-receipts', body);
       sheet.close('saved');
-      toast(`Receipt saved: ${lines.length === 1 ? '1 item' : `${lines.length} items`}`);
+      let said = `Receipt saved: ${lines.length === 1 ? '1 item' : `${lines.length} items`}`;
+      if (wantsChange) {
+        // The receipt is saved either way; if the change order cannot be made (no contract amount yet, say) its items wait on the Money tab.
+        try {
+          await api('POST', `/api/projects/${link.projectId}/payments`, { title: `Materials - ${body.supplier}`.slice(0, 120), changeOrder: true, receiptLineIds: saved.lines.map((l) => l.id), markupPercent: m });
+          said = 'Receipt saved and change order added';
+        } catch (err) {
+          said = `Receipt saved. Change order not added: ${err.message}`;
+        }
+      }
+      toast(said);
       await onSaved?.();
     } catch (err) {
       problem.replaceChildren(notice(err.message, 'error'));

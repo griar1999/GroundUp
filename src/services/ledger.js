@@ -28,7 +28,9 @@
 //   * What is left of QuickBooks (bills, lines never written in the sheet) is
 //     real spending too and is counted, marked as QuickBooks only.
 //   * Flags, for the "To look at" list. They never change what is counted:
-//       nojob       no job, and not an overhead bucket of the card ledger
+//       nojob       no job, and not an overhead bucket of the card ledger. When the
+//                   sheet names a job Metivo does not have ("UPS9999"), the row
+//                   carries that name as jobText so the screen can list them.
 //       nocategory  nothing says what it was for
 //       noreceipt   a card charge the sheet marks as having no receipt
 //   * Amounts are whole US cents. A card credit is negative. Days are
@@ -91,12 +93,15 @@ export function countOnce({ labor, cards, checks, costs, books }) {
       days: l.days ?? 0,
       // A labor line is not compared with QuickBooks one by one (see the rules at the top), so it carries no QuickBooks tag.
       noBooksTag: true,
+      // The job as the sheet writes it; shown when Metivo has no job by that number.
+      jobText: l.projectId ? '' : l.location,
       flags: [!l.projectId && 'nojob', !l.category && 'nocategory'],
     })),
     ...cards.map((c) => row('card', c, {
       title: c.description,
       who: merchantOf(c.description),
       detail: 'Card',
+      jobText: c.projectId || !/\d/.test(c.projectText ?? '') ? '' : c.projectText,
       inBooks: c.inBooks,
       // A bucket written in the Project # cell ("Subscription", "Tools") is overhead on purpose; it also names the category when none is written.
       category: tidyCategory(c.category || (c.projectText && !/\d/.test(c.projectText) ? c.projectText : '')),
@@ -121,7 +126,7 @@ export async function moneyOut(tx) {
   const rows = async (sql) => (await tx.query(sql)).rows;
   const [labor, cards, checks, costs, books] = await Promise.all([
     rows(`SELECT l.id, ${DAY('l.work_date')} AS date, ${DAY('l.pay_date')} AS "payDate", l.person, l.rate_cents::float8 AS "rateCents", l.days::float8 AS days,
-                 l.paid_cents::float8 AS "amountCents", l.project_id AS "projectId", l.category
+                 l.paid_cents::float8 AS "amountCents", l.project_id AS "projectId", l.category, l.location
             FROM labor_lines l ORDER BY l.work_date, l.created_at`),
     rows(`SELECT c.id, ${DAY('c.charge_date')} AS date, c.description, c.category, c.project_text AS "projectText", c.has_receipt AS "hasReceipt",
                  c.amount_cents::float8 AS "amountCents", c.project_id AS "projectId"

@@ -115,7 +115,8 @@ test('the tabs come in with the checks, replace themselves on the next read, and
   // Check 3001 is a labor check: the ledger's lines stand for it.
   assert.deepEqual(out.rows.map((r) => r.source).sort(), ['card', 'card', 'card', 'card', 'check', 'labor', 'labor', 'labor']);
   assert.equal(out.rows.find((r) => r.source === 'labor' && r.amountCents === 328000).projectId, job.id);
-  assert.equal(out.rows.find((r) => r.title === 'Flo Layer').projectId, null, 'a job Metivo does not know stays without a job');
+  const flo = out.rows.find((r) => r.title === 'Flo Layer');
+  assert.deepEqual([flo.projectId, flo.jobText, flo.flags], [null, 'UPS9999', ['nojob']], 'a job Metivo does not know stays without a job and keeps the name the sheet gives it');
 
   // The sheet is the truth: a corrected tab replaces what was read before; the checks are not doubled.
   book.cards = CARDS.slice(0, 2);

@@ -88,7 +88,10 @@ export function createReader(env = {}, fetchFn = undefined) {
       if (!key) throw new HttpError(409, 'reader_off', 'Reading receipts is not set up yet.');
       if (!READABLE.includes(mime)) throw invalid('Only a picture or a PDF of the receipt can be read.');
       if (bytes.length > MAX_RECEIPT_BYTES) throw invalid('The file can be up to 5 MB.');
-      const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), maxRetries: 1, timeout: 60_000 });
+      // A key that is not tied to one workspace must say which workspace to bill: its id (not a secret) is the
+      // Worker variable ANTHROPIC_WORKSPACE_ID, sent as the anthropic-workspace-id header.
+      const workspace = /^[A-Za-z0-9_-]{6,80}$/.test(String(env.ANTHROPIC_WORKSPACE_ID ?? '').trim()) ? String(env.ANTHROPIC_WORKSPACE_ID).trim() : '';
+      const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), ...(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {}), maxRetries: 1, timeout: 60_000 });
       let binary = '';
       for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
       const request = {
@@ -104,6 +107,7 @@ export function createReader(env = {}, fetchFn = undefined) {
         const said = String(err?.error?.error?.message ?? err?.message ?? '').replace(/\s+/g, ' ').slice(0, 160);
         console.error(`Receipt reader failed: ${err?.status ?? 'no answer'} ${err?.error?.error?.type ?? err?.name ?? ''}`);
         if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) return new HttpError(502, 'reader_failed', 'The receipt reader’s key was not accepted. Check it in Cloudflare.');
+        if (/workspace/i.test(said) && /header|scoped/i.test(said)) return new HttpError(502, 'reader_failed', 'The receipt reader’s key needs its workspace named. Add ANTHROPIC_WORKSPACE_ID in Cloudflare (the workspace ID from the Claude site), or make a key inside a workspace.');
         if (/credit balance|billing/i.test(said)) return new HttpError(502, 'reader_failed', 'The Anthropic account has no credit yet. Add credit under Billing on the Claude site, then try again.');
         if (err instanceof Anthropic.RateLimitError) return new HttpError(502, 'reader_failed', 'The receipt reader is busy. Try again in a minute.');
         return new HttpError(502, 'reader_failed', `The receipt could not be read (${err?.status ?? 'no answer'}${said ? `: ${said}` : ''}). Type it in, or try again.`);
@@ -115,7 +119,7 @@ export function createReader(env = {}, fetchFn = undefined) {
       } catch (err) {
         // A request the service will not take in that form (an account without the fallback feature, say) is asked
         // once more in its plainest form before giving up. Money and key problems are not retried.
-        if (!(err instanceof Anthropic.BadRequestError) || /credit balance|billing/i.test(String(err?.error?.error?.message ?? err?.message ?? ''))) throw explain(err);
+        if (!(err instanceof Anthropic.BadRequestError) || /credit balance|billing|workspace/i.test(String(err?.error?.error?.message ?? err?.message ?? ''))) throw explain(err);
         try { response = await client.messages.create(request); } catch (again) { throw explain(again); }
       }
       if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.');

@@ -37,7 +37,7 @@ async function setup({ mode = 'auto' } = {}) {
 test('lines made from milestones remember their step; settings are the owner\'s', async () => {
   const { call, lines, step } = await setup();
   assert.deepEqual(lines.map((l) => l.invoiceStep), ['', step.label]);
-  assert.deepEqual((await call('alice', 'GET', '/api/settings/invoicing')).body, { mode: 'auto', reminderDays: 3, nextNumber: 1001 });
+  assert.deepEqual((await call('alice', 'GET', '/api/settings/invoicing')).body, { mode: 'auto', reminderDays: 3, nextNumber: 1001, note: '' });
   assert.equal((await call('pam', 'GET', '/api/settings/invoicing')).status, 403);
   assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'sometimes', reminderDays: 3 })).status, 400);
   assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'auto', reminderDays: 4 })).status, 400);
@@ -152,4 +152,35 @@ test('the reminder goes to owner and client once, before the step, and bills not
   assert.equal(await runReminders({ db, mailer, today: '2027-01-18' }), 1);
   await call('alice', 'PATCH', `/api/tasks/${task.id}`, { dueDate: '2027-02-01', dueTime: '08:00', isDone: true });
   assert.equal(await runReminders({ db, mailer, today: '2027-01-30' }), 0);
+});
+
+test('the whole job on one invoice: contract and change orders, paid to date, balance due', async () => {
+  const { call, app, job, lines, sent } = await setup({ mode: 'approval' });
+  // A change order raises the contract by its amount: 100,000 + 530 = 100,530.
+  await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'HD Material', amountCents: 53000, changeOrder: true });
+  assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'approval', reminderDays: 3, note: 'Wire to Sample Bank\nAccount 000' })).body.note, 'Wire to Sample Bank\nAccount 000');
+  assert.equal((await call('pam', 'POST', `/api/projects/${job.id}/invoice`)).status, 403, 'a PM without the money permission cannot send it');
+  assert.equal((await call('bob', 'POST', `/api/projects/${job.id}/invoice`)).status, 404, "another company cannot reach the job");
+
+  const out = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
+  assert.equal(out.emailed, true);
+  assert.match(sent.at(-1).subject, /\$100,530\.00/, 'the e-mail names the whole balance');
+  const page = await (await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).json();
+  assert.deepEqual(page.lines, [{ product: 'Contract', description: 'UPS 6626', amountCents: 10000000 }, { product: 'Change Order', description: 'HD Material', amountCents: 53000 }]);
+  assert.deepEqual([page.totalCents, page.paidCents, page.note, page.companyName], [10053000, 0, 'Wire to Sample Bank\nAccount 000', 'Alpha Builders']);
+  assert.ok(!('companyId' in page) && !('projectId' in page), 'no internal ids on the public page');
+  // Every line of the job is billed the day the full invoice goes out.
+  assert.ok((await call('alice', 'GET', `/api/projects/${job.id}/payments`)).body.every((p) => p.billedOn));
+
+  // Sending again keeps the number and replaces the link; a job has one whole-job invoice.
+  const again = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
+  assert.equal(again.invoice.number, out.invoice.number);
+  assert.equal((await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).status, 404);
+  // Money received shows as paid; a line's own invoice still lists only that line.
+  await call('alice', 'POST', `/api/projects/${job.id}/receipts`, { amountCents: 1000000, receivedOn: '2026-12-06', method: 'check', paymentId: lines[0].id });
+  const now = await (await app.request(`http://localhost/api/public/invoice/${again.link.split('#')[1]}`)).json();
+  assert.deepEqual([now.totalCents, now.paidCents], [10053000, 1000000]);
+  const one = (await call('alice', 'POST', `/api/payments/${lines[1].id}/invoice`)).body;
+  const single = await (await app.request(`http://localhost/api/public/invoice/${one.link.split('#')[1]}`)).json();
+  assert.deepEqual(single.lines, [{ product: 'Payment', description: lines[1].title, amountCents: lines[1].amountCents }]);
 });

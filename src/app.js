@@ -1022,7 +1022,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   app.put('/api/settings/invoicing', tenant('settings.manage', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return invoices.updateSettings(tx, ctx, { mode: body.mode, reminderDays: body.reminderDays, nextNumber: body.nextNumber });
+    return invoices.updateSettings(tx, ctx, { mode: body.mode, reminderDays: body.reminderDays, nextNumber: body.nextNumber, note: body.note });
   }));
 
   app.get('/api/projects/:id/invoices', tenant('financials.view', (c, tx) => invoices.listInvoices(tx, idParam(c, 'project_not_found'))));
@@ -1035,6 +1035,17 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     // Row-level security decides whether this person can reach the line at all.
     const paymentId = await withTenant(db, ctx, (tx) => invoices.paymentInReach(tx, idParam(c, 'payment_not_found')));
     const invoice = await withSystem(db, (sys) => invoices.raiseForPayment(sys, ctx, paymentId));
+    return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id));
+  });
+
+  // Sends the invoice for the whole job (contract and change orders together), raising it first if the job has none.
+  app.post('/api/projects/:id/invoice', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    if (!ctx.modules.includes('invoicing')) throw new HttpError(403, 'module_off', 'Invoicing is not switched on.');
+    // Row-level security decides whether this person can reach the job at all.
+    const projectId = await withTenant(db, ctx, (tx) => invoices.projectInReach(tx, idParam(c, 'project_not_found')));
+    const invoice = await withSystem(db, (sys) => invoices.raiseForJob(sys, ctx, projectId));
     return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id));
   });
 

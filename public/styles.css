@@ -1382,3 +1382,37 @@ div.db-tile { cursor: default; }
 .logo-pic { display: block; max-width: 60%; max-height: 72px; object-fit: contain; border-radius: 8px; }
 .logo-pic.none { display: inline-flex; align-items: center; justify-content: center; width: 96px; height: 56px; border: 1px dashed var(--border); color: var(--muted); font-size: 13px; }
 .inv-logo { display: block; max-width: 220px; max-height: 90px; object-fit: contain; margin-bottom: 6px; }
+
+/* --- The invoice a client opens (invoiceScreen): laid out like a paper invoice --------------- */
+.main.narrow:has(.inv-doc) { max-width: 860px; }
+.card.inv-doc { display: block; padding: 0; overflow: hidden; }
+.inv-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 22px 22px 18px; }
+.inv-from { display: grid; gap: 2px; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.inv-from h2 { margin: 0 0 2px; font-size: 20px; letter-spacing: .06em; text-transform: uppercase; }
+.inv-doc .inv-logo { flex: none; max-width: 38%; max-height: 110px; margin: 0; }
+.inv-band { display: grid; gap: 10px; padding: 16px 22px; background: #eef1f6; }
+.inv-job { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.inv-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.inv-lines { width: calc(100% - 44px); margin: 14px 22px 0; border-collapse: collapse; font-size: 14px; }
+.inv-lines th { padding: 8px 6px; text-align: left; font-weight: 500; border-bottom: 1px solid var(--border); }
+.inv-lines td { padding: 12px 6px; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.inv-lines .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.inv-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 14px 22px 24px; }
+.inv-note { display: grid; gap: 2px; align-content: start; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+.inv-sums { display: grid; align-content: start; }
+.inv-sum { display: flex; justify-content: space-between; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.inv-sum.big { font-weight: 700; }
+.inv-sum.big span:last-child { font-size: 19px; }
+.inv-paid { padding-top: 12px; text-align: right; font-size: 18px; color: #12805c; }
+/* On a phone the line table becomes stacked rows and the two-column parts stack. */
+@media (max-width: 600px) {
+  .inv-cols, .inv-foot { grid-template-columns: 1fr; }
+  .inv-lines thead { display: none; }
+  .inv-lines tr { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .inv-lines td { padding: 0; border: 0; }
+  .inv-lines td[data-label="Qty"], .inv-lines td[data-label="Rate"] { display: none; }
+  .inv-lines td[data-label="Description"] { grid-column: 1; grid-row: 2; color: var(--muted); }
+  .inv-lines td[data-label="Amount"] { grid-column: 2; grid-row: 1; font-weight: 600; }
+}
+.setting-stack { display: grid; gap: 6px; padding: 10px 0; }
+.setting-stack textarea { width: 100%; font: inherit; }

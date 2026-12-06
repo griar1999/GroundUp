@@ -7060,6 +7060,23 @@ function inviteSection(reload, invitations, created, jobs) {
               el('span', { class: 'chip' }, ROLE_LABELS[inv.role] ?? inv.role),
               inv.role === 'crew' && el('span', { class: 'chip' }, SCOPE_LABELS[inv.jobScope]),
               inv.jobName && el('span', { class: 'chip' }, inv.jobName),
+              el('span', { class: 'spacer' }),
+              // Re-send makes a new link (the old one stops working) and e-mails it; when the
+              // e-mail cannot be sent the new link is shown instead, as for a new invitation.
+              iconButton('send', `Re-send the invitation to ${inv.email}`, { onclick: async () => {
+                try {
+                  const again = await api('POST', `/api/invitations/${inv.id}/resend`);
+                  await reload({ link: `${location.origin}/invite?token=${again.token}`, email: again.email, emailed: again.emailed });
+                } catch (err) {
+                  toast(err.message);
+                }
+              } }),
+              iconButton('trash', `Cancel the invitation to ${inv.email}`, { onclick: async () => {
+                if (!confirm(`Cancel the invitation to ${inv.email}?`)) return;
+                await api('DELETE', `/api/invitations/${inv.id}`).catch(() => {});
+                toast('Invitation cancelled');
+                await reload();
+              } }),
             ),
             el('span', { class: 'meta' }, `Pending · expires ${new Date(inv.expiresAt).toLocaleDateString()}`),
           ], async () => {

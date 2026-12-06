@@ -63,3 +63,26 @@ test('crew and other companies cannot see or change coordinators', async () => {
   assert.notEqual(other.coordinatorId, job.coordinatorId);
   assert.equal(other.coordinatorPhone, '');
 });
+
+// Kept here because this file already sets up a company with an owner, a PM and crew.
+test('a pending invitation can be sent again or cancelled, and inviting an address again replaces the earlier one', async () => {
+  const { call } = await setup();
+  const first = (await call('alice', 'POST', '/api/invitations', { email: 'new@example.com', role: 'crew' })).body;
+  const second = (await call('alice', 'POST', '/api/invitations', { email: 'New@Example.com', role: 'office' })).body;
+  const pending = (await call('alice', 'GET', '/api/invitations')).body.filter((i) => i.email === 'new@example.com');
+  assert.deepEqual(pending.map((i) => [i.id, i.role]), [[second.id, 'office']]);
+
+  // Sending again gives a new link; the earlier ones no longer work.
+  const again = (await call('alice', 'POST', `/api/invitations/${second.id}/resend`)).body;
+  assert.equal(again.email, 'new@example.com');
+  assert.ok(again.token && again.token !== second.token && again.token !== first.token);
+  assert.equal((await call('pam', 'POST', `/api/invitations/${second.id}/resend`)).status, 403);
+  assert.equal((await call('bob', 'POST', `/api/invitations/${second.id}/resend`)).status, 404);
+
+  // Still one pending invitation for the address, with the same role.
+  assert.deepEqual((await call('alice', 'GET', '/api/invitations')).body.filter((i) => i.email === 'new@example.com').map((i) => [i.id, i.role]), [[again.id, 'office']]);
+  // Cancelling removes it; it cannot be sent again afterwards.
+  assert.equal((await call('alice', 'DELETE', `/api/invitations/${again.id}`)).status, 204);
+  assert.equal((await call('alice', 'POST', `/api/invitations/${again.id}/resend`)).status, 404);
+  assert.equal((await call('alice', 'GET', '/api/invitations')).body.filter((i) => i.email === 'new@example.com').length, 0);
+});

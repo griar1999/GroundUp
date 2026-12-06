@@ -2863,7 +2863,7 @@ const LINE_HOLD = { words: '.face' };
  * sliding it (lineSwipe), not here. `key` is the line's entry in `editing`;
  * save(form) sends the change.
  */
-function lineEdit(key, name, fields, save, extras = []) {
+function lineEdit(key, name, fields, save, extras = [], remove = null) {
   const close = () => { editing.delete(key); return redraw(); };
   const form = el(
     'form',
@@ -2883,6 +2883,9 @@ function lineEdit(key, name, fields, save, extras = []) {
       { class: 'actions' },
       el('button', { type: 'submit', class: 'primary' }, 'Save'),
       el('button', { type: 'button', onclick: close }, 'Cancel'),
+      // The same removal the slide gesture offers, in plain sight for anyone who does not know the gesture.
+      remove && el('span', { class: 'spacer' }),
+      remove && iconButton('trash', `Delete ${name}`, { class: 'danger', onclick: remove }),
     ),
   );
   return form;
@@ -3627,10 +3630,10 @@ async function whoToSend(job, question) {
  * here) and saved as one change-order line with each item kept (POST /api/projects/:id/payments). The client
  * later sees the items at their marked-up prices on the change order and the invoice, never the markup itself.
  */
-function itemsPicker(job, jobRx, reload) {
+function itemsPicker(job, jobRx, reload, name = 'Materials') {
   const open = jobRx.lines.filter((l) => !l.paymentId);
   const boxes = open.map((l) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', value: l.id, checked: true }), el('span', {}, el('b', {}, l.description), el('small', {}, `${l.supplier} · ${day(l.date)} · ${l.qty} × ${dollars(l.unitCents)}`)), el('b', { class: 'pick-amt' }, dollars(Math.round(l.qty * l.unitCents)))));
-  const title = el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', value: 'Materials' });
+  const title = el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', value: name.slice(0, 120) });
   const markup = el('input', { name: 'markup', inputmode: 'decimal', autocomplete: 'off', value: String(jobRx.markupPercent ?? 10) });
   const cost = el('b', {});
   const total = el('b', {});
@@ -3710,21 +3713,29 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
     const rowKey = `cost:${c.id}`;
     const isEditing = canEdit && editing.has(rowKey);
     const filed = clipFor(clips, 'cost', c.id, c.description, canEdit);
+    // A cost that came from a receipt knows its items: how many there are, whether they are on a change order,
+    // and, while any is not, an icon that puts them on one (the same picker as beside "Change orders").
+    const mine = jobRx.lines.filter((l) => jobRx.receipts.some((r) => r.costId === c.id && r.id === l.receiptId));
+    const waiting = mine.filter((l) => !l.paymentId);
+    const itemWords = mine.length > 0 && `${mine.length === 1 ? '1 item' : `${mine.length} items`}${waiting.length === 0 ? ' · on a change order' : ''}`;
+    const toChange = canEdit && waiting.length > 0 && iconButton('list', `Change order from ${c.description}`, { onclick: () => itemsPicker(job, { ...jobRx, lines: waiting }, reload, `Materials - ${c.description}`) });
+    const removeCost = async () => {
+      if (!confirm(`Remove the cost "${c.description}"?`)) return;
+      try {
+        await api('DELETE', `/api/costs/${c.id}`);
+        editing.delete(rowKey);
+        await reload();
+      } catch (err) {
+        problem.replaceChildren(notice(err.message, 'error'));
+      }
+    };
     const node = el(
       'li',
       { class: 'line' },
       lineSwipe(canEdit, c.description, [
-        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, c.description), filed.clip), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate)].filter(Boolean).join(' · '))),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, c.description), filed.clip, toChange), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate), itemWords].filter(Boolean).join(' · '))),
         el('span', { class: 'when' }, dollars(c.amountCents)),
-      ], async () => {
-        if (!confirm(`Remove the cost "${c.description}"?`)) return;
-        try {
-          await api('DELETE', `/api/costs/${c.id}`);
-          await reload();
-        } catch (err) {
-          problem.replaceChildren(notice(err.message, 'error'));
-        }
-      }),
+      ], removeCost),
       filed.list,
       isEditing &&
         lineEdit(
@@ -3741,6 +3752,8 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
             ),
           ],
           (form) => api('PATCH', `/api/costs/${c.id}`, { description: form.description.value, amountCents: needDollars(form.amount.value, 'the cost'), paidBy: form.paidBy.value, costDate: form.costDate.value || null }),
+          [],
+          removeCost,
         ),
     );
     if (canEdit && !isEditing) editOnHold(node, () => { editing.add(rowKey); redraw(); }, LINE_HOLD);

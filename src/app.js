@@ -45,6 +45,7 @@ import * as coordinators from './services/coordinators.js';
 import * as mail from './services/mail.js';
 import * as mailbox from './services/mailbox.js';
 import { companyMailer } from './services/companymail.js';
+import * as sms from './services/sms.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
@@ -62,6 +63,9 @@ import { memoryStorage } from './services/storage.js';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A malformed id can never match a row, so answer 404 without asking the database. */
+/** "Jan 7": a calendar day as a text message shows it. */
+const textDay = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
 function idParam(c, notFoundCode) {
   const id = c.req.param('id');
   if (!UUID.test(id)) throw new HttpError(404, notFoundCode);
@@ -79,7 +83,10 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors() }) {
+export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter() }) {
+  // Text alerts (src/services/sms.js). text() never throws and never holds up what caused it for long:
+  // the thing that happened is already saved when it is called.
+  const text = (companyId, kind, about) => sms.notify({ db, texter }, companyId, kind, about);
   // Metivo's own e-mails go out from the company's chosen mailbox when it has one (src/services/companymail.js).
   const mailer = companyMailer({ db, connectors, mailer: fallbackMailer });
   const app = new Hono();
@@ -197,6 +204,8 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const ctx = await tenantContext(c);
     if (![permission].flat().some((p) => ctx.permissions.includes(p))) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const result = await withTenant(db, ctx, (tx) => handler(c, tx, ctx));
+    // What a handler left to do once its changes are saved (a text alert): it cannot undo them.
+    await c.get('after')?.();
     return result === undefined ? c.body(null, 204) : c.json(result);
   };
 
@@ -282,6 +291,10 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // --- Members and invitations ---------------------------------------------
 
   app.get('/api/members', tenant('members.view', (c, tx) => members.listMembers(tx)));
+  // Text alerts: which ones the company has on (owner and office), and the texts sent about a job.
+  app.get('/api/settings/texts', tenant('settings.manage', (c, tx) => sms.getAlerts(tx, texter)));
+  app.put('/api/settings/texts', tenant('settings.manage', async (c, tx) => sms.saveAlerts(tx, await jsonBody(c), texter)));
+  app.get('/api/projects/:id/texts', tenant('projects.edit', (c, tx) => sms.jobTexts(tx, idParam(c, 'project_not_found'))));
 
   app.patch('/api/members/:id', tenant('members.manage', async (c, tx, ctx) => {
     const body = await jsonBody(c);
@@ -291,6 +304,8 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       title: body.title,
       grants: body.grants,
       jobScope: body.jobScope,
+      mobile: body.mobile,
+      smsOk: body.smsOk,
     });
   }));
 
@@ -387,12 +402,21 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.post('/api/projects', tenant('projects.edit', async (c, tx, ctx) =>
     projects.createProject(tx, ctx, projectFields(await jsonBody(c)))));
 
-  app.patch('/api/projects/:id', tenant('projects.edit', async (c, tx, ctx) =>
-    projects.updateProject(tx, ctx, idParam(c, 'project_not_found'), projectFields(await jsonBody(c)))));
+  app.patch('/api/projects/:id', tenant('projects.edit', async (c, tx, ctx) => {
+    const id = idParam(c, 'project_not_found');
+    const fields = projectFields(await jsonBody(c));
+    const before = fields.startDate !== undefined ? (await tx.query(`SELECT to_char(start_date, 'YYYY-MM-DD') AS day FROM projects WHERE id = $1`, [id])).rows[0]?.day ?? null : null;
+    const saved = await projects.updateProject(tx, ctx, id, fields);
+    // A construction date that was set or moved: the client is told (once per date).
+    if (fields.startDate !== undefined && saved.startDate && saved.startDate !== before) c.set('after', () => text(ctx.companyId, 'schedule_set', { projectId: id, occasion: saved.startDate }));
+    return saved;
+  }));
 
   app.post('/api/projects/:id/tasks', tenant('projects.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return projects.addTask(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, dueDate: body.dueDate, dueTime: body.dueTime });
+    const task = await projects.addTask(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, dueDate: body.dueDate, dueTime: body.dueTime });
+    if (task?.dueDate && sms.isDelivery(task.title)) c.set('after', () => text(ctx.companyId, 'delivery_scheduled', { projectId: c.req.param('id'), values: { step: task.title, date: textDay(task.dueDate) }, occasion: `${task.id}:${task.dueDate}` }));
+    return task;
   }));
 
   // Checking a step off can raise an invoice (Invoicing module). The person
@@ -408,7 +432,12 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       // A delivered order ticks its step too, so it counts as a tick here.
       const before = (body.isDone === true || body.orderStatus === 'delivered') && ctx.modules.includes('invoicing') ? await invoices.stepOfTask(tx, id) : null;
       const task = await projects.updateTask(tx, id, { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime, orderStatus: body.orderStatus });
-      return { task, step: before && !before.wasDone ? before : null };
+      // A delivery given a date (or a new date): the client is told, once per date.
+      const delivery = body.dueDate && task.dueDate && !task.isDone && sms.isDelivery(task.title) ? (await tx.query('SELECT project_id AS "projectId" FROM project_tasks WHERE id = $1', [id])).rows[0] : null;
+      return { task, step: before && !before.wasDone ? before : null, delivery };
+    }).then(async (saved) => {
+      if (saved.delivery) await text(ctx.companyId, 'delivery_scheduled', { projectId: saved.delivery.projectId, values: { step: saved.task.title, date: textDay(saved.task.dueDate) }, occasion: `${id}:${saved.task.dueDate}` });
+      return saved;
     });
     if (step) {
       try {
@@ -432,6 +461,8 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.put('/api/projects/:id/crew/:userId', tenant('projects.edit', async (c, tx, ctx) => {
     if (!UUID.test(c.req.param('userId'))) throw new HttpError(404, 'member_not_found');
     await projects.assign(tx, ctx, idParam(c, 'project_not_found'), c.req.param('userId'));
+    // After the save: the person put on the job is told by text (when they take texts).
+    c.set('after', () => text(ctx.companyId, 'crew_assigned', { projectId: c.req.param('id'), userIds: [c.req.param('userId')] }));
   }));
 
   app.delete('/api/projects/:id/crew/:userId', tenant('projects.edit', async (c, tx, ctx) => {
@@ -468,13 +499,16 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   app.post('/api/projects/:id/receipts', tenant('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return money.recordReceipt(tx, ctx, idParam(c, 'project_not_found'), {
+    const receipt = await money.recordReceipt(tx, ctx, idParam(c, 'project_not_found'), {
       amountCents: body.amountCents,
       receivedOn: body.receivedOn,
       method: body.method,
       reference: body.reference,
       paymentId: body.paymentId,
     });
+    // The client is thanked by text, once per payment recorded.
+    c.set('after', () => text(ctx.companyId, 'payment_received', { projectId: c.req.param('id'), occasion: String(receipt?.id ?? receipt?.receipt?.id ?? Date.now()) }));
+    return receipt;
   }));
 
   app.delete('/api/receipts/:id', tenant('financials.edit', async (c, tx, ctx) => {
@@ -678,7 +712,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   const clientInput = (body) => ({
     name: body.name, phone: body.phone, email: body.email, addressLine: body.addressLine, city: body.city, region: body.region, postalCode: body.postalCode,
-    billingEmail: body.billingEmail, paymentTerms: body.paymentTerms, taxId: body.taxId, notes: body.notes, archived: body.archived,
+    billingEmail: body.billingEmail, paymentTerms: body.paymentTerms, taxId: body.taxId, notes: body.notes, archived: body.archived, mobile: body.mobile, smsOk: body.smsOk,
   });
   const contactInput = (body) => ({ name: body.name, title: body.title, phone: body.phone, email: body.email });
 
@@ -962,7 +996,16 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // database access (see src/services/invoices.js), so each route first
   // checks the request the usual way and only then does the system work.
 
-  const invoiceTools = (c) => ({ withSys: (fn) => withSystem(db, fn), mailer, origin: originOf(c) });
+  const invoiceTools = (c) => ({
+    withSys: (fn) => withSystem(db, fn),
+    mailer,
+    origin: originOf(c),
+    // Once an invoice has gone out the client also gets a text (src/services/sms.js).
+    sent: async (ctx, invoice) => {
+      const projectId = (await withSystem(db, (sys) => sys.query('SELECT project_id AS id FROM invoices WHERE id = $1 AND company_id = $2', [invoice.id, ctx.companyId]))).rows[0]?.id;
+      return text(ctx.companyId, 'invoice_sent', { projectId, values: { number: invoice.number }, occasion: String(invoice.id) });
+    },
+  });
 
   app.get('/api/settings/invoicing', tenant('settings.manage', (c, tx) => invoices.getSettings(tx)));
 

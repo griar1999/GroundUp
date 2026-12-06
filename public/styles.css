@@ -1176,3 +1176,9 @@ a.db-seg { text-decoration: none; }
 span.mail-file { cursor: default; }
 .mail-unclip { margin: 0 -10px 0 -4px; }
 .mail-files:empty { display: none; }
+
+/* --- Text alerts: switches in Settings, a member's mobile on Team --------------------------- */
+.text-switch { justify-content: space-between; cursor: pointer; }
+.text-switch input { order: 2; }
+.member-texts { gap: 10px; flex-wrap: wrap; }
+.member-texts input[type="tel"] { flex: 1 1 150px; min-width: 0; max-width: 220px; }

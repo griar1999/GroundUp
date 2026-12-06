@@ -42,6 +42,7 @@ import { importAll } from './services/sheets.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
 import { companyMailer } from './services/companymail.js';
+import { createTexter, runDailyTexts } from './services/sms.js';
 import { syncAll } from './services/quickbooks.js';
 import { r2Storage } from './services/storage.js';
 
@@ -52,7 +53,7 @@ export default {
     try {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const auth = createAuth({ db, workos });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env) });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), texter: createTexter(env) });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());
@@ -67,6 +68,8 @@ export default {
       const reminded = await runReminders({ db, mailer: companyMailer({ db, connectors: createConnectors(env), mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) }) });
       // A count only: never names, amounts or addresses in the logs.
       console.log(`Milestone reminders sent: ${reminded}`);
+      // The calendar's text alerts (job starts, deliveries tomorrow, invoices still unpaid). A count only.
+      console.log(`Text alerts sent: ${await runDailyTexts({ db, texter: createTexter(env) })}`);
       // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.
       // Job files still waiting for their Dropbox copy (turned on later, or Dropbox was unreachable).
       console.log(`Files copied to Dropbox: ${await copyAll({ db, connectors: createConnectors(env), files: r2Storage(env.FILES) })}`);

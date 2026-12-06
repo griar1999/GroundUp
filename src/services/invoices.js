@@ -198,12 +198,14 @@ export async function send(sys, ctx, invoiceId, { emailing }) {
 }
 
 /** Sends one invoice and emails it. @returns {{ invoice, emailed: boolean, link: string }} */
-export async function sendAndEmail({ withSys, mailer, origin }, ctx, invoiceId) {
+export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent }, ctx, invoiceId) {
   // Whether this company can e-mail at all: its own mailbox (src/services/companymail.js) or the fallback mailer.
   const emailing = mailer.ready ? await mailer.ready(ctx.companyId) : mailer.configured;
   const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing }));
   const link = `${origin}/invoice#${sent.token}`;
   const emailed = sent.to ? await mailer.send(invoiceEmail({ ...sent, link }), ctx.companyId) : false;
+  // Told to whoever asked to hear of sent invoices (the text alert); it cannot undo the send.
+  if (afterSent) await afterSent(ctx, sent.invoice);
   return { invoice: sent.invoice, emailed, link };
 }
 

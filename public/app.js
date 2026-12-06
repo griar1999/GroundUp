@@ -3653,6 +3653,7 @@ async function jobScreen(me, id, message) {
         openTab: async (key) => { pageTab[tabKey] = key; await jobScreen(me, id); window.scrollTo(0, 0); },
       }),
       crewCard(job, crew, canEdit, reload),
+      canEdit && textsSentCard(job.id),
     ]],
     estimate && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
     ['schedule', 'Schedule', [schedule(job, canEdit, reload, files)]],
@@ -5772,6 +5773,7 @@ async function settingsScreen(me, message, jumpTo) {
         companyForm,
       ),
       modulesCard(modules, isOwner),
+      textAlertsCard(),
     ],
   };
   const { row: tabRow, panels } = tabbed('settings', [
@@ -6829,9 +6831,12 @@ function clientForm(me, client, onSave) {
   const input = (name, attrs = {}) => el('input', { name, value: client[name] ?? '', autocomplete: 'off', ...attrs });
   const form = el(
     'form',
-    { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, () => onSave(Object.fromEntries(new FormData(form)))); } },
+    // The texting switch is sent as true or false (a form would send "on" or leave it out).
+    { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, () => onSave({ ...Object.fromEntries(new FormData(form)), smsOk: form.smsOk.checked })); } },
     el('label', {}, 'Client name', input('name', { required: true, maxlength: 120 })),
     el('div', { class: 'grid-2' }, el('label', {}, 'Phone', input('phone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'E-Mail', input('email', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
+    // Text alerts go to the mobile number (or the phone above) only when the client agreed to them.
+    el('div', { class: 'grid-2' }, el('label', {}, 'Mobile', input('mobile', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'smsOk', checked: client.smsOk === true }), 'Text alerts')),
     el('label', {}, 'Address', input('addressLine', { maxlength: 200 })),
     el('label', {}, 'City', input('city', { maxlength: 80 })),
     el('div', { class: 'grid-2' }, el('label', {}, 'State', input('region', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('postalCode', { maxlength: 20, inputmode: 'numeric' }))),
@@ -6906,7 +6911,7 @@ async function clientScreen(me, id, isEditing) {
   const town = [client.city, [client.region, client.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   const fact = (heading, value, ...icons) => el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), value), ...icons);
   // Tax ID is on the client only for people allowed to see it (the server leaves it out otherwise).
-  const shorts = [['Billing e-mail', client.billingEmail], ['Terms', client.paymentTerms], ['Tax ID', client.taxId]].filter((t) => t[1]);
+  const shorts = [['Mobile', client.mobile], ['Text alerts', client.smsOk ? 'On' : ''], ['Billing e-mail', client.billingEmail], ['Terms', client.paymentTerms], ['Tax ID', client.taxId]].filter((t) => t[1]);
   const details = el(
     'section',
     { class: 'card', 'aria-label': 'Client details' },
@@ -7080,6 +7085,48 @@ async function clientScreen(me, id, isEditing) {
   show(header(client.name, me, { href: '#/clients', label: 'All clients' }), nav('clients'), tabRow, el('main', { class: 'main' }, problem, panels));
 }
 
+// --- Text alerts ---------------------------------------------------------------------------
+// Texts to crew and clients (src/services/sms.js). Settings holds one switch per alert
+// (/api/settings/texts); who may be texted is set per person on Team and on the client form;
+// a job lists the texts sent about it (/api/projects/:id/texts).
+
+/** Settings card: one switch per alert, saved as it is flipped. Loads itself. */
+function textAlertsCard() {
+  const card = el('section', { class: 'card job-sum', 'aria-label': 'Text alerts', 'aria-busy': 'true' }, el('h2', {}, 'Text alerts'));
+  api('GET', '/api/settings/texts').then((got) => {
+    // The same switch the Modules card uses.
+    const row = (a) => {
+      const flip = el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(a.on), 'aria-label': a.label, onclick: async () => {
+        const next = flip.getAttribute('aria-checked') !== 'true';
+        try {
+          await api('PUT', '/api/settings/texts', { [a.key]: next });
+          flip.setAttribute('aria-checked', String(next));
+          toast('Saved');
+        } catch (err) {
+          toast(err.message);
+        }
+      } }, el('span', {}));
+      return el('div', { class: 'js-row' }, el('span', { class: 'js-words' }, a.label), flip);
+    };
+    card.append(
+      ...[!got.available && el('p', { class: 'meta' }, 'Not connected yet.'), el('small', { class: 'jc-lab' }, 'Crew'), ...got.alerts.filter((a) => a.to === 'crew').map(row), el('small', { class: 'jc-lab' }, 'Clients'), ...got.alerts.filter((a) => a.to === 'client').map(row)].filter(Boolean),
+    );
+    card.removeAttribute('aria-busy');
+  }, () => card.remove());
+  return card;
+}
+
+/** Job tab card: the texts sent about this job, newest first. Stays hidden until there is one. Loads itself. */
+function textsSentCard(projectId) {
+  const card = el('section', { class: 'card job-sum', 'aria-label': 'Texts sent', hidden: true }, el('small', { class: 'jc-lab' }, 'Texts sent'));
+  api('GET', `/api/projects/${projectId}/texts`).then((texts) => {
+    if (texts.length === 0) return;
+    card.append(...texts.map((t) => el('div', { class: 'js-row' }, el('span', { class: 'js-words' }, t.label, el('small', {}, [day(t.on), t.to, t.status === 'sent' ? 'sent' : t.status === 'failed' ? 'not delivered' : 'sending'].filter(Boolean).join(' · '))))));
+    card.hidden = false;
+  }, () => {});
+  return card;
+}
+
 // --- Team -------------------------------------------------------------------
 
 function memberItem(member, me, canManage, reload) {
@@ -7098,6 +7145,17 @@ function memberItem(member, me, canManage, reload) {
       isCrew && !canManage && el('span', { class: 'chip' }, SCOPE_LABELS[member.jobScope]),
     ),
     el('span', { class: 'meta' }, [member.title, member.email].filter(Boolean).join(' · ')),
+    // Text alerts go to a member only with a mobile number here and the switch on (their agreement).
+    canManage && el(
+      'div',
+      { class: 'row member-texts' },
+      el('input', { type: 'tel', inputmode: 'tel', maxlength: 40, placeholder: 'Mobile', value: member.mobile ?? '', 'aria-label': `Mobile number of ${member.fullName || member.email}`, onchange: async (e) => {
+        try { await api('PATCH', `/api/members/${member.id}`, { mobile: e.target.value }); toast('Saved'); } catch (err) { toast(err.message); }
+      } }),
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: member.smsOk === true, 'aria-label': `Text alerts for ${member.fullName || member.email}`, onchange: async (e) => {
+        try { await api('PATCH', `/api/members/${member.id}`, { smsOk: e.target.checked }); toast('Saved'); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
+      } }), 'Texts'),
+    ),
     // Which jobs a crew member sees, changed right here by the people who manage the team.
     isCrew &&
       canManage &&

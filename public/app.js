@@ -21,6 +21,7 @@
 //                            and once signed the signature record
 //                            (/api/projects/:id/documents, /api/documents/:id)
 //   #/clients, #/clients/id -> the client list and one client's profile
+//   #/coordinators, #/coordinators/id -> project coordinators and one coordinator's jobs
 //   /sign#secret          -> the client's signing page, no login
 //                            (/api/public/sign/:token)
 //   /invoice#secret       -> the client's invoice page, no login
@@ -700,6 +701,8 @@ async function route() {
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'reconcile' && id) return await statementScreen(me, id);
     if (section === 'reconcile') return await reconcileScreen(me);
+    if (section === 'coordinators' && id) return await coordinatorScreen(me, id, action === 'edit');
+    if (section === 'coordinators') return await coordinatorsScreen(me);
     if (section === 'clients' && id) return await clientScreen(me, id, action === 'edit');
     if (section === 'clients') return await clientsScreen(me);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
@@ -2278,6 +2281,34 @@ function jobForm(job, labels, onSave, extra) {
   // `fill` is true when a client was just chosen: its first contact (or none) replaces the PM boxes.
   const loadContacts = (clientId, fill) => api('GET', `/api/clients/${clientId}`).then((c) => { contacts = c.contacts ?? []; if (fill) fillPm(contacts[0]); }, () => { contacts = []; });
   if (job.clientId) loadContacts(job.clientId, false);
+  // Coordinator: someone who coordinates the job without working for the client (a franchise
+  // head office's coordinator, say). They are records of their own (GET /api/coordinators) because
+  // one coordinator has many jobs: the box finds them as you type, and a name that matches none is
+  // made when the job is saved (src/services/coordinators.js linkJobCoordinator).
+  const coordinator = el('input', { name: 'coordinatorName', value: job.coordinatorName ?? '', maxlength: 120, autocomplete: 'off', placeholder: 'Search or add', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'pc-matches', 'aria-autocomplete': 'list' });
+  const pcMatches = el('div', { class: 'cp-list', id: 'pc-matches', role: 'listbox', 'aria-label': 'Coordinators', hidden: true });
+  let coordinators = [];
+  const closePc = () => { pcMatches.hidden = true; coordinator.setAttribute('aria-expanded', 'false'); };
+  const drawPc = () => {
+    const typed = coordinator.value.trim();
+    const q = typed.toLowerCase();
+    const exact = coordinators.some((k) => k.name.toLowerCase() === q);
+    const rows = coordinators.filter((k) => exact || !q || k.name.toLowerCase().includes(q)).slice(0, 8).map((k) => el(
+      'button',
+      { type: 'button', class: 'cp-row', role: 'option', onmousedown: (e) => e.preventDefault(), onclick: () => { coordinator.value = k.name; closePc(); } },
+      el('span', {}, k.name),
+      el('small', {}, [k.organization, k.jobs === 1 ? '1 job' : `${k.jobs} jobs`].filter(Boolean).join(' · ')),
+    ));
+    if (typed && !exact) rows.push(el('button', { type: 'button', class: 'cp-row new', role: 'option', onmousedown: (e) => e.preventDefault(), onclick: closePc }, icon('plus'), el('span', {}, `New coordinator: ${typed}`)));
+    pcMatches.replaceChildren(...rows);
+    pcMatches.hidden = rows.length === 0;
+    coordinator.setAttribute('aria-expanded', String(rows.length > 0));
+  };
+  coordinator.addEventListener('focus', drawPc);
+  coordinator.addEventListener('input', drawPc);
+  coordinator.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePc(); });
+  coordinator.addEventListener('blur', () => setTimeout(closePc, 200));
+  api('GET', '/api/coordinators').then((all) => { coordinators = all; if (document.activeElement === coordinator) drawPc(); }, () => {});
   const notes = el('textarea', { name: 'notes', rows: 3, maxlength: 4000 }, job.notes ?? '');
   const form = el(
     'form',
@@ -2296,6 +2327,7 @@ function jobForm(job, labels, onSave, extra) {
     el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
     el('div', { class: 'cp' }, el('label', {}, 'Client', clientName), matches),
     el('div', { class: 'grid-2' }, el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'Client E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
+    el('div', { class: 'cp' }, el('label', {}, 'Coordinator', coordinator), pcMatches),
     el('div', { class: 'cp' }, el('label', {}, 'Client PM', clientPm), pmMatches),
     el('div', { class: 'grid-2' }, el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
     el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set')),
@@ -2436,6 +2468,16 @@ function jobSummary(job, labels, canEdit, reload, glance) {
       place && iconButton('pin', 'Open the address in maps', { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener' }),
     ),
     person(job.clientName, job.clientPhone, job.clientEmail, 'Client', job.clientId && `#/clients/${job.clientId}`) || (canEdit && fact('Client', words('Add', 'Edit client'))),
+    // The coordinator's details live on their own profile, which the name opens.
+    job.coordinatorId && job.coordinatorName && fact(
+      'Coordinator',
+      [
+        el('a', { class: 'js-name', href: `#/coordinators/${job.coordinatorId}` }, job.coordinatorName),
+        (job.coordinatorOrganization || job.coordinatorPhone || job.coordinatorEmail) && el('small', { class: 'js-sub' }, [job.coordinatorOrganization, job.coordinatorPhone, job.coordinatorEmail].filter(Boolean).join(' · ')),
+      ],
+      job.coordinatorPhone && iconButton('phone', `Call ${job.coordinatorName}`, { href: telHref(job.coordinatorPhone) }),
+      job.coordinatorEmail && iconButton('mail', `E-mail ${job.coordinatorName}`, { href: `mailto:${job.coordinatorEmail}` }),
+    ),
     person(job.clientPm, job.clientPmPhone, job.clientPmEmail, 'Client PM'),
     tags.length > 0 && el('div', { class: 'js-row js-facts' }, tags.map(([heading, value]) => el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), words(value, 'Edit job details')))),
   );
@@ -6236,8 +6278,114 @@ async function clientsScreen(me) {
     );
   };
   const search = el('input', { type: 'search', 'aria-label': 'Search clients', placeholder: 'Search clients', value: clientsView.query, oninput: (e) => { clientsView.query = e.target.value; draw(); } });
-  show(header('Clients', me), nav('clients'), el('main', { class: 'main' }, el('div', { class: 'row search-row' }, search, clients.some((c) => c.archived) && iconButton('archive', clientsView.archived ? 'Show active clients' : 'Show archived clients', { 'aria-pressed': String(clientsView.archived), onclick: () => { clientsView.archived = !clientsView.archived; clientsScreen(me); } }), iconButton('plus', 'Add a client', { href: '#/clients/new' })), list));
+  show(header('Clients', me), nav('clients'), el('main', { class: 'main' }, peopleSwitch('clients'), el('div', { class: 'row search-row' }, search, clients.some((c) => c.archived) && iconButton('archive', clientsView.archived ? 'Show active clients' : 'Show archived clients', { 'aria-pressed': String(clientsView.archived), onclick: () => { clientsView.archived = !clientsView.archived; clientsScreen(me); } }), iconButton('plus', 'Add a client', { href: '#/clients/new' })), list));
   draw();
+}
+
+/** Clients | Coordinators: both lists sit under the Clients tab of the menu. */
+function peopleSwitch(active) {
+  const seg = (key, words) => el('a', { class: 'db-seg', href: `#/${key}`, 'aria-current': active === key ? 'page' : null }, words);
+  return el('nav', { class: 'db-period two', 'aria-label': 'Clients or coordinators' }, seg('clients', 'Clients'), seg('coordinators', 'Coordinators'));
+}
+
+// --- Project coordinators ----------------------------------------------------------------------
+// People who coordinate jobs without working for the client (src/services/coordinators.js,
+// /api/coordinators). The list, the profile (details, then their jobs) and the form. Only the
+// people who run jobs (projects.edit) get here; no money is shown.
+const coordinatorsView = { query: '' };
+
+async function coordinatorsScreen(me) {
+  if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
+  const all = await api('GET', '/api/coordinators');
+  const list = el('div', { class: 'groups' });
+  const draw = () => {
+    const q = coordinatorsView.query.trim().toLowerCase();
+    const found = all.filter((k) => !q || [k.name, k.organization, k.phone, k.email].some((v) => v.toLowerCase().includes(q)));
+    list.replaceChildren(
+      ...found.map((k) =>
+        el(
+          'a',
+          { class: 'card job', href: `#/coordinators/${k.id}` },
+          el('div', { class: 'row' }, el('span', { class: 'name' }, k.name), el('span', { class: 'chip' }, k.jobs === 1 ? '1 job' : `${k.jobs} jobs`)),
+          (k.organization || k.phone || k.email) && el('span', { class: 'meta' }, [k.organization, k.phone || k.email].filter(Boolean).join(' · ')),
+        ),
+      ),
+      ...(found.length === 0 ? [el('p', { class: 'meta' }, all.length === 0 ? 'No coordinators yet.' : 'No coordinators match.')] : []),
+    );
+  };
+  const search = el('input', { type: 'search', 'aria-label': 'Search coordinators', placeholder: 'Search coordinators', value: coordinatorsView.query, oninput: (e) => { coordinatorsView.query = e.target.value; draw(); } });
+  show(header('Coordinators', me), nav('clients'), el('main', { class: 'main' }, peopleSwitch('coordinators'), el('div', { class: 'row search-row' }, search, iconButton('plus', 'Add a coordinator', { href: '#/coordinators/new' })), list));
+  draw();
+}
+
+function coordinatorForm(coordinator, onSave) {
+  const input = (name, attrs = {}) => el('input', { name, value: coordinator[name] ?? '', autocomplete: 'off', ...attrs });
+  const form = el(
+    'form',
+    { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, () => onSave(Object.fromEntries(new FormData(form)))); } },
+    el('label', {}, 'Name', input('name', { required: true, maxlength: 120 })),
+    el('label', {}, 'Organization', input('organization', { maxlength: 120 })),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Phone', input('phone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'E-Mail', input('email', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
+    el('label', {}, 'Notes', el('textarea', { name: 'notes', rows: 3, maxlength: 2000 }, coordinator.notes ?? '')),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('a', { class: 'button', href: coordinator.id ? `#/coordinators/${coordinator.id}` : '#/coordinators' }, 'Cancel')),
+  );
+  return form;
+}
+
+async function coordinatorScreen(me, id, isEditing) {
+  if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
+  if (id === 'new') {
+    return show(header('New coordinator', me), nav('clients'), el('main', { class: 'main narrow' }, el('section', { class: 'card' }, coordinatorForm({}, async (data) => {
+      const made = await api('POST', '/api/coordinators', data);
+      go(`#/coordinators/${made.id}`);
+    }))));
+  }
+  const who = await api('GET', `/api/coordinators/${id}`);
+  if (isEditing) {
+    return show(header(who.name, me), nav('clients'), el('main', { class: 'main narrow' }, el('section', { class: 'card' }, coordinatorForm(who, async (data) => {
+      await api('PATCH', `/api/coordinators/${id}`, data);
+      toast('Saved');
+      go(`#/coordinators/${id}`);
+    }))));
+  }
+  const fact = (heading, value, ...icons) => el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), el('span', { class: 'js-val' }, value)), ...icons);
+  // Removing a coordinator only takes them off their jobs; the jobs stay as they are.
+  const remove = async () => {
+    if (!confirm(`Remove the coordinator "${who.name}"?${who.jobs.length > 0 ? ' They will be taken off their jobs.' : ''}`)) return;
+    try {
+      await api('DELETE', `/api/coordinators/${id}`);
+      toast('Removed');
+      go('#/coordinators');
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  const details = el(
+    'section',
+    { class: 'card', 'aria-label': 'Coordinator details' },
+    holdHead(true, `#/coordinators/${id}/edit`, 'Edit coordinator details', [el('h2', {}, who.name), el('span', { class: 'spacer' }), iconButton('trash', 'Remove coordinator', { onclick: remove })]),
+    el(
+      'div',
+      { class: 'job-sum' },
+      who.organization && fact('Organization', who.organization),
+      who.phone && fact('Phone', who.phone, iconButton('phone', `Call ${who.phone}`, { href: telHref(who.phone) })),
+      who.email && fact('E-mail', who.email, iconButton('mail', `Email ${who.email}`, { href: `mailto:${who.email}` })),
+      who.notes && el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, 'Notes'), el('span', { class: 'js-val notes' }, who.notes))),
+    ),
+  );
+  const jobs = el(
+    'section',
+    { class: 'card job-sum', 'aria-label': 'Jobs' },
+    who.jobs.length === 0 && el('p', { class: 'meta' }, 'No jobs yet.'),
+    who.jobs.map((j) => el(
+      'a',
+      { class: 'js-row rp-row', href: `#/jobs/${j.id}` },
+      el('span', { class: 'js-words' }, j.name, el('small', {}, [j.archived ? 'Archived' : j.phase, [j.city, j.state].filter(Boolean).join(', ')].filter(Boolean).join(' · '))),
+      icon('chevDown'),
+    )),
+  );
+  const { row: tabRow, panels } = tabbed(`coordinator:${id}`, [['profile', 'Profile', [details]], ['jobs', 'Jobs', [jobs]]]);
+  show(header(who.name, me, { href: '#/coordinators', label: 'All coordinators' }), nav('clients'), tabRow, el('main', { class: 'main' }, panels));
 }
 
 /** The client details form: a new client, or the pencil on a profile. */

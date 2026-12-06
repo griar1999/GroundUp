@@ -1104,3 +1104,8 @@ textarea.inplace { padding-top: 4px; padding-bottom: 4px; }
 .js-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 0 12px; align-items: start; }
 .js-val { display: grid; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
 .js-val.notes { white-space: pre-wrap; }
+
+/* --- Clients | Coordinators switch at the top of both lists (peopleSwitch) ------------------ */
+.db-period.two { grid-template-columns: 1fr 1fr; }
+a.db-seg { text-decoration: none; }
+.db-seg[aria-current="page"] { background: #0b1f44; color: #fff; }

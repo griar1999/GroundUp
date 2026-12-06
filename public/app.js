@@ -1166,7 +1166,7 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   const round = (cents) => dollars(Math.round(cents / 100) * 100).replace(/\.00$/, '');
   // The amount that matters: the contract, or the bid until there is one.
   const amount = may.money ? (contract !== null ? ['Contract', contract] : estimate ? [estimate.kind === 'firm' ? 'Firm bid' : 'Budget bid', estimate.totalCents] : null) : null;
-  // Schedule: steps done out of all, then what is next, or what is late.
+  // To Do (the job's steps; called Schedule until 2026-12-06): steps done out of all, then what is next, or what is late.
   const schedule = job.taskCount > 0 && el(
     'div',
     { class: 'jc-prog' },
@@ -1174,7 +1174,7 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
     el(
       'div',
       { class: 'jc-meta' },
-      el('span', {}, `Schedule · ${job.doneCount} of ${job.taskCount} steps`),
+      el('span', {}, `To Do · ${job.doneCount} of ${job.taskCount} steps`),
       late ? el('span', { class: 'jc-flag late', title: `Late: ${job.nextTitle}` }, `${Math.max(job.lateCount ?? 1, 1)} late`) : job.nextTitle && el('span', { class: 'jc-nextup' }, `Next: ${job.nextTitle}${job.nextDue ? `, ${day(job.nextDue)}` : ''}`),
     ),
   );
@@ -2603,7 +2603,7 @@ function jobSummary(job, labels, canEdit, reload, glance) {
   const glanceCard = el(
     'section',
     { class: 'card', 'aria-label': 'At a glance' },
-    jump('schedule', 'Schedule', tasks.length === 0 ? 'No steps yet' : `${done} of ${tasks.length} steps`, [
+    jump('schedule', 'To Do', tasks.length === 0 ? 'No steps yet' : `${done} of ${tasks.length} steps`, [
       tasks.length > 0 && bar('', [['', (done / tasks.length) * 100]]),
       next && el('small', {}, `Next: ${next.title}${next.dueDate ? `, ${day(next.dueDate)}` : ''}`),
     ]),
@@ -3132,9 +3132,9 @@ function schedule(job, canEdit, reload, files) {
 
   return el(
     'section',
-    { class: 'card', 'aria-label': 'Schedule' },
+    { class: 'card', 'aria-label': 'To Do' },
     problem,
-    job.tasks.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Schedule' }, job.tasks.map(item)),
+    job.tasks.length > 0 && el('ul', { class: 'lines', 'aria-label': 'To Do' }, job.tasks.map(item)),
     // A new step is typed at the foot of the list; its day is set from the step's own date button.
     canEdit && quickAdd({ label: 'New step', placeholder: 'Add a step', onAdd: (title) => act(() => api('POST', `/api/projects/${job.id}/tasks`, { title })) }),
   );
@@ -3744,7 +3744,7 @@ async function jobScreen(me, id, message) {
       crewCard(job, crew, canEdit, reload),
       canEdit && textsSentCard(job.id),
     ]],
-    ['schedule', 'Schedule', [schedule(job, canEdit, reload, files)]],
+    ['schedule', 'To Do', [schedule(job, canEdit, reload, files)]],
     (money || documents) && ['money', 'Money', [
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
       ...(estimate && !(money?.contractAmountCents > 0) ? estimateCards(job, estimate, canEditMoney, reload) : []),

@@ -1,7 +1,7 @@
 // src/services/sms.js
-// Text message alerts to crew and clients, sent through Twilio.
-// createTexter is the Twilio side (one Metivo account: TWILIO_ACCOUNT_SID,
-// TWILIO_AUTH_TOKEN and TWILIO_FROM, set on the server); the rest decides
+// Text message alerts to crew and clients, sent through Brevo (or Twilio).
+// createTexter is the texting service's side (one Metivo account: BREVO_API_KEY
+// and BREVO_SMS_SENDER, set on the server); the rest decides
 // who gets which alert, sends it once and records it. Called from src/app.js
 // when things happen (someone is put on a job, a date is set, an invoice is
 // sent, a payment is recorded) and once a day from src/worker.js for the
@@ -15,9 +15,10 @@
 //   * A text goes only to someone with a mobile number on file whose texting
 //     switch is on (their agreement), and only for alerts the company has on.
 //   * Each alert goes out once per person and occasion (sms_log.dedupe_key).
-//   * When Twilio says the person opted out (they replied STOP), their switch
-//     is turned off.
-//   * The first text to someone says how to opt out.
+//   * When the texting service says the person opted out, their switch is
+//     turned off.
+//   * With Twilio the first text to someone says how to opt out; Brevo handles
+//     opt-outs itself and counts a text that mentions STOP as marketing.
 //   * Nothing here throws into the request that caused it, and the logs never
 //     hold a number, a name or the wording: only that a send failed.
 //   * Days are Pacific calendar days, like the rest of the schedule.
@@ -58,17 +59,48 @@ export const pacificDay = (now = new Date()) => new Intl.DateTimeFormat('en-CA',
 const plusDays = (day, n) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 /**
- * The Twilio side. Without its three settings nothing is sent (configured is
- * false). `from` is a Twilio number or a messaging service id ("MG...").
- * send() answers { ok, code }: code is Twilio's error number when refused.
+ * The service that carries the texts. Brevo when BREVO_API_KEY and
+ * BREVO_SMS_SENDER are set (the sender is the number registered with Brevo
+ * for the United States, or a short name where countries allow one); Twilio
+ * when TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM are set instead.
+ * With neither, nothing is sent (configured is false).
+ * send(to, body) takes the number as +15551234567 and answers { ok, code }:
+ * code is the service's own error code when it refused, never the wording.
+ * optOutLine: whether the first text to someone should say how to opt out.
+ * Brevo treats a text that mentions STOP as marketing (which it only sends at
+ * certain hours), and handles opt-outs itself, so the line is left off there.
  */
 export function createTexter(env = {}, fetchFn = fetch) {
+  if (env.BREVO_API_KEY && env.BREVO_SMS_SENDER) {
+    return {
+      configured: true,
+      provider: 'brevo',
+      optOutLine: false,
+      async send(to, body) {
+        try {
+          const res = await fetchFn('https://api.brevo.com/v3/transactionalSMS/send', {
+            method: 'POST',
+            headers: { 'api-key': env.BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' },
+            // Brevo takes the number with its country code and no plus sign.
+            body: JSON.stringify({ sender: String(env.BREVO_SMS_SENDER), recipient: to.replace(/^\+/, ''), content: body, type: 'transactional' }),
+          });
+          if (res.ok) return { ok: true, code: '' };
+          const answer = await res.json().catch(() => ({}));
+          return { ok: false, code: String(answer.code ?? res.status).slice(0, 20) };
+        } catch (err) {
+          return { ok: false, code: String(err?.name ?? 'error').slice(0, 20) };
+        }
+      },
+    };
+  }
   const sid = env.TWILIO_ACCOUNT_SID;
   const token = env.TWILIO_AUTH_TOKEN;
   const from = env.TWILIO_FROM;
   const configured = Boolean(sid && token && from);
   return {
     configured,
+    provider: configured ? 'twilio' : null,
+    optOutLine: true,
     async send(to, body) {
       if (!configured) return { ok: false, code: 'not_configured' };
       try {
@@ -138,12 +170,13 @@ export async function notify({ db, texter }, companyId, kind, { projectId, userI
       });
       if (!claimed) continue;
       // The company's name leads, so the receiver knows who is texting; the first text says how to stop them.
-      const body = `${job.company}: ${alert.text(words)}${claimed.first ? ' Reply STOP to opt out.' : ''}`.slice(0, 600);
+      const body = `${job.company}: ${alert.text(words)}${claimed.first && texter.optOutLine ? ' Reply STOP to opt out.' : ''}`.slice(0, 600);
       const result = await texter.send(to, body);
       await withSystem(db, async (sys) => {
         await sys.query('UPDATE sms_log SET status = $2, error_code = $3 WHERE id = $1', [claimed.id, result.ok ? 'sent' : 'failed', result.ok ? '' : result.code]);
-        // 21610: the person replied STOP to this number. Their switch goes off so nothing more is tried.
-        if (result.code === '21610') await sys.query(alert.to === 'crew' ? 'UPDATE memberships SET sms_ok = false WHERE company_id = $1 AND user_id = $2' : 'UPDATE clients SET sms_ok = false WHERE company_id = $1 AND id = $2', [companyId, person.id]);
+        // The person opted out with the texting service (Twilio's 21610 after a STOP reply; a Brevo
+        // refusal that names a blacklisted or unsubscribed number). Their switch goes off so nothing more is tried.
+        if (result.code === '21610' || /blacklist|unsubscrib/i.test(result.code)) await sys.query(alert.to === 'crew' ? 'UPDATE memberships SET sms_ok = false WHERE company_id = $1 AND user_id = $2' : 'UPDATE clients SET sms_ok = false WHERE company_id = $1 AND id = $2', [companyId, person.id]);
       });
       if (result.ok) sent += 1;
     }

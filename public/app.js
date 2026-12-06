@@ -966,6 +966,7 @@ const ICONS = {
   archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
   restore: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
   check: 'M5 12.5l4.5 4.5L19 7.5',
+  select: 'M4 4h16v16H4zM8 12.5l3 3 5-6',
   x: 'M6.5 6.5l11 11M17.5 6.5l-11 11',
   send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
   list: 'M5 7h14M5 12h14M5 17h14',
@@ -6807,30 +6808,61 @@ async function statementScreen(me, id) {
 // server leaves the money parts out for people who may not see money, so
 // those cards simply do not appear for them.
 
-const clientsView = { query: '', invoices: 'open', archived: false };
+// selecting / picked: the list's multi-select (archive or restore several clients at once); cleared on leaving it.
+const clientsView = { query: '', invoices: 'open', archived: false, selecting: false, picked: new Set() };
 
 async function clientsScreen(me) {
   if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
   const clients = await api('GET', '/api/clients');
   const list = el('div', { class: 'groups' });
+  // Selecting several: the select icon turns every card into a tick row; the bar that appears archives
+  // (or, among archived clients, restores) all that are ticked. PATCH /api/clients/:id, one client at a time.
+  const bar = el('div', { class: 'pick-bar', role: 'group', 'aria-label': 'Selected clients' });
+  const drawBar = () => {
+    const n = clientsView.picked.size;
+    bar.hidden = !clientsView.selecting;
+    const verb = clientsView.archived ? 'Restore' : 'Archive';
+    bar.replaceChildren(
+      el('b', {}, `${n} selected`),
+      el('span', { class: 'spacer' }),
+      iconButton(clientsView.archived ? 'restore' : 'archive', `${verb} selected clients`, {
+        disabled: n === 0,
+        onclick: async () => {
+          if (!confirm(`${verb} ${n === 1 ? '1 client' : `${n} clients`}?`)) return;
+          let done = 0;
+          try {
+            for (const id of clientsView.picked) { await api('PATCH', `/api/clients/${id}`, { archived: !clientsView.archived }); done += 1; }
+          } catch (err) {
+            toast(err.message);
+          }
+          if (done > 0) toast(`${done === 1 ? '1 client' : `${done} clients`} ${clientsView.archived ? 'restored' : 'archived'}`);
+          clientsView.selecting = false;
+          clientsView.picked.clear();
+          clientsScreen(me);
+        },
+      }),
+      iconButton('x', 'Stop selecting', { onclick: () => { clientsView.selecting = false; clientsView.picked.clear(); clientsScreen(me); } }),
+    );
+  };
   const draw = () => {
     const q = clientsView.query.trim().toLowerCase();
     const found = clients.filter((c) => c.archived === clientsView.archived && (!q || [c.name, c.contact ?? '', c.phone, c.email].some((v) => v.toLowerCase().includes(q))));
+    const face = (c) => [
+      el('div', { class: 'row' }, el('span', { class: 'name' }, c.name), el('span', { class: 'chip' }, c.jobs === 1 ? '1 job' : `${c.jobs} jobs`)),
+      (c.contact || c.phone || c.email) && el('span', { class: 'meta' }, [c.contact, c.phone || c.email].filter(Boolean).join(' · ')),
+      c.owesCents !== undefined && el('div', { class: 'row' }, el('span', { class: 'meta' }, 'Owes'), el('b', {}, dollars(c.owesCents))),
+    ];
     list.replaceChildren(
-      ...found.map((c) =>
-        el(
-          'a',
-          { class: 'card job', href: `#/clients/${c.id}` },
-          el('div', { class: 'row' }, el('span', { class: 'name' }, c.name), el('span', { class: 'chip' }, c.jobs === 1 ? '1 job' : `${c.jobs} jobs`)),
-          (c.contact || c.phone || c.email) && el('span', { class: 'meta' }, [c.contact, c.phone || c.email].filter(Boolean).join(' · ')),
-          c.owesCents !== undefined && el('div', { class: 'row' }, el('span', { class: 'meta' }, 'Owes'), el('b', {}, dollars(c.owesCents))),
-        ),
-      ),
+      ...found.map((c) => (clientsView.selecting
+        // While selecting, the whole card is the tick: tapping it never opens the client.
+        ? el('label', { class: clientsView.picked.has(c.id) ? 'card job pick on' : 'card job pick' }, el('input', { type: 'checkbox', 'aria-label': `Select ${c.name}`, checked: clientsView.picked.has(c.id), onchange: (e) => { if (e.target.checked) clientsView.picked.add(c.id); else clientsView.picked.delete(c.id); e.target.closest('.pick').classList.toggle('on', e.target.checked); drawBar(); } }), el('div', { class: 'pick-face' }, face(c)))
+        : el('a', { class: 'card job', href: `#/clients/${c.id}` }, face(c)))),
       ...(found.length === 0 ? [el('p', { class: 'meta' }, clientsView.archived ? 'No archived clients.' : clients.length === 0 ? 'No clients yet.' : 'No clients match.')] : []),
     );
+    drawBar();
   };
   const search = el('input', { type: 'search', 'aria-label': 'Search clients', placeholder: 'Search clients', value: clientsView.query, oninput: (e) => { clientsView.query = e.target.value; draw(); } });
-  show(header('Clients', me), nav('clients'), el('main', { class: 'main' }, peopleSwitch('clients'), el('div', { class: 'row search-row' }, search, clients.some((c) => c.archived) && iconButton('archive', clientsView.archived ? 'Show active clients' : 'Show archived clients', { 'aria-pressed': String(clientsView.archived), onclick: () => { clientsView.archived = !clientsView.archived; clientsScreen(me); } }), iconButton('plus', 'Add a client', { href: '#/clients/new' })), list));
+  show(header('Clients', me), nav('clients'), el('main', { class: 'main' }, peopleSwitch('clients'), el('div', { class: 'row search-row' }, search, clients.some((c) => c.archived === clientsView.archived) && iconButton('select', 'Select clients', { 'aria-pressed': String(clientsView.selecting), onclick: () => { clientsView.selecting = !clientsView.selecting; clientsView.picked.clear(); draw(); } }), clients.some((c) => c.archived) && iconButton('archive', clientsView.archived ? 'Show active clients' : 'Show archived clients', { 'aria-pressed': String(clientsView.archived), onclick: () => { clientsView.archived = !clientsView.archived; clientsView.selecting = false; clientsView.picked.clear(); clientsScreen(me); } }), iconButton('plus', 'Add a client', { href: '#/clients/new' })), bar, list));
   draw();
 }
 

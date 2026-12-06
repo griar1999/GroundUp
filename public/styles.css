@@ -1448,3 +1448,14 @@ div.db-tile { cursor: default; }
 .who-row small { color: var(--muted); font-size: 13px; }
 .who-sheet .row { gap: 8px; margin-top: 10px; }
 .who-sheet .row button { flex: 1; min-height: 44px; }
+
+/* Clients list, selecting several (clientsScreen): each card is a tick row, and a bar says how many are ticked. */
+.pick-bar { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 4px 6px 4px 14px; border-radius: 12px; background: #0a1230; color: #fff; position: sticky; top: 8px; z-index: 5; }
+.pick-bar[hidden] { display: none; }
+.pick-bar .spacer { flex: 1; }
+.pick-bar .icon-btn { color: #fff; border-color: transparent; background: transparent; }
+.pick-bar .icon-btn:disabled { opacity: .4; }
+.card.job.pick { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.card.job.pick > input { flex: none; width: 22px; height: 22px; accent-color: #0a1230; }
+.card.job.pick.on { box-shadow: inset 0 0 0 2px var(--action); }
+.pick-face { flex: 1 1 0; min-width: 0; display: grid; gap: 4px; }

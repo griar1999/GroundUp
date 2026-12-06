@@ -19,6 +19,7 @@
 
 import { HttpError, isUniqueViolation } from '../errors.js';
 import { linkJobClient } from './clients.js';
+import { linkJobCoordinator } from './coordinators.js';
 import { recordAudit } from './audit.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -57,7 +58,14 @@ const PROJECT_COLUMNS = `
   p.city, p.state, p.zip, p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone", p.client_phone AS "clientPhone", p.client_email AS "clientEmail", p.client_pm_email AS "clientPmEmail", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
   p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.awarded_on, 'YYYY-MM-DD') AS "awardedOn", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
-  p.notes, p.archived_at IS NOT NULL AS archived`;
+  p.notes, p.archived_at IS NOT NULL AS archived,
+  -- The job's coordinator (0039). Row-level security on coordinators leaves these empty for
+  -- crew and outside collaborators, who have no access to that list.
+  p.coordinator_id AS "coordinatorId",
+  (SELECT k.name FROM coordinators k WHERE k.id = p.coordinator_id) AS "coordinatorName",
+  (SELECT k.organization FROM coordinators k WHERE k.id = p.coordinator_id) AS "coordinatorOrganization",
+  (SELECT k.phone FROM coordinators k WHERE k.id = p.coordinator_id) AS "coordinatorPhone",
+  (SELECT k.email FROM coordinators k WHERE k.id = p.coordinator_id) AS "coordinatorEmail"`;
 
 // "tracksOrder": the step is an order or a delivery (floor, fixtures, "Order
 // graphics"), told from its title so imported and typed steps behave alike;
@@ -242,6 +250,7 @@ export async function createProject(tx, ctx, input) {
     );
     // The client typed on the job becomes (or joins) a client record (0024).
     await linkJobClient(tx, ctx, rows[0].id);
+    if (input.coordinatorName !== undefined) await linkJobCoordinator(tx, ctx, rows[0].id, input.coordinatorName);
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'project.created', target: clean.name });
     return getProject(tx, rows[0].id);
   } catch (err) {
@@ -255,6 +264,11 @@ export async function updateProject(tx, ctx, id, input) {
   // the request, so building the SET list from them is safe.
   const sets = Object.keys(clean).map((column, i) => `${column} = $${i + 2}`);
   if (archived !== undefined) sets.push(archived ? 'archived_at = COALESCE(archived_at, now())' : 'archived_at = NULL');
+  // The coordinator is a link to a record of its own (0039), not a column typed on the job.
+  if (input.coordinatorName !== undefined) {
+    if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [id])).rows.length === 0) throw new HttpError(404, 'project_not_found');
+    await linkJobCoordinator(tx, ctx, id, input.coordinatorName);
+  }
   if (sets.length === 0) return getProject(tx, id);
   try {
     const { rows } = await tx.query(

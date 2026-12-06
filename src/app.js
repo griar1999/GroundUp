@@ -41,6 +41,7 @@ import * as plans from './services/plans.js';
 import * as templates from './services/templates.js';
 import * as invoices from './services/invoices.js';
 import * as clients from './services/clients.js';
+import * as coordinators from './services/coordinators.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
@@ -347,6 +348,7 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     clientPhone: body.clientPhone,
     clientEmail: body.clientEmail,
     clientPmEmail: body.clientPmEmail,
+    coordinatorName: body.coordinatorName,
     groupId: body.groupId,
     phaseId: body.phaseId,
     typeId: body.typeId,
@@ -661,6 +663,14 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     billingEmail: body.billingEmail, paymentTerms: body.paymentTerms, taxId: body.taxId, notes: body.notes, archived: body.archived,
   });
   const contactInput = (body) => ({ name: body.name, title: body.title, phone: body.phone, email: body.email });
+
+  // Project coordinators (src/services/coordinators.js): the same people who run jobs.
+  const coordinatorInput = (body) => ({ name: body.name, organization: body.organization, phone: body.phone, email: body.email, notes: body.notes });
+  app.get('/api/coordinators', tenant('projects.edit', (c, tx) => coordinators.listCoordinators(tx)));
+  app.post('/api/coordinators', tenant('projects.edit', async (c, tx, ctx) => coordinators.createCoordinator(tx, ctx, coordinatorInput(await jsonBody(c)))));
+  app.get('/api/coordinators/:id', tenant('projects.edit', (c, tx) => coordinators.getCoordinator(tx, idParam(c, 'coordinator_not_found'))));
+  app.patch('/api/coordinators/:id', tenant('projects.edit', async (c, tx, ctx) => coordinators.updateCoordinator(tx, ctx, idParam(c, 'coordinator_not_found'), coordinatorInput(await jsonBody(c)))));
+  app.delete('/api/coordinators/:id', tenant('projects.edit', async (c, tx, ctx) => { await coordinators.deleteCoordinator(tx, ctx, idParam(c, 'coordinator_not_found')); }));
 
   app.get('/api/clients', tenant('projects.edit', (c, tx, ctx) => clients.listClients(tx, ctx)));
   app.post('/api/clients', tenant('projects.edit', async (c, tx, ctx) => clients.createClient(tx, ctx, clientInput(await jsonBody(c)))));

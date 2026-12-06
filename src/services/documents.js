@@ -123,7 +123,22 @@ export async function createDocument(tx, ctx, projectId, input) {
   if (recipientEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) throw invalid('Enter a valid client email, like name@example.com.');
 
   let amount = null;
-  if (input.kind === 'change_order') {
+  // The change-order lines of the job this document is written from (0046). Each must be a change order
+  // of this job that no live document covers yet; the document's amount is then their total, worked out
+  // here so it can never disagree with the lines.
+  let covered = [];
+  if (input.kind === 'change_order' && Array.isArray(input.coverLineIds) && input.coverLineIds.length > 0) {
+    const ids = [...new Set(input.coverLineIds)];
+    if (ids.length > 50 || ids.some((id) => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))) throw invalid('Choose the change orders again.');
+    covered = (await tx.query(
+      `SELECT p.id, p.amount_cents::float8 AS cents FROM project_payments p
+        WHERE p.project_id = $1 AND p.id = ANY($2::uuid[]) AND p.is_change_order
+          AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = p.document_id AND d.status <> 'void')`,
+      [projectId, ids],
+    )).rows;
+    if (covered.length !== ids.length) throw invalid('One of these change orders is already on a document. Open the form again.');
+    amount = covered.reduce((sum, line) => sum + line.cents, 0);
+  } else if (input.kind === 'change_order') {
     amount = input.amountCents;
     if (!Number.isSafeInteger(amount) || Math.abs(amount) > MAX_CENTS) throw invalid('Enter the change order amount as a number, for example 1500 or -250.');
   }
@@ -147,6 +162,7 @@ export async function createDocument(tx, ctx, projectId, input) {
      RETURNING id`,
     [ctx.companyId, projectId, input.kind, title, body, amount, recipient, file?.name ?? '', file?.data ?? null, file?.sha256 ?? null, tokenHash, LINK_DAYS, ctx.userId, recipientEmail],
   );
+  if (covered.length > 0) await tx.query('UPDATE project_payments SET document_id = $1 WHERE id = ANY($2::uuid[])', [rows[0].id, covered.map((line) => line.id)]);
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'document.sent', target: `${project.name}: ${title}` });
   return { ...(await getDocument(tx, rows[0].id)), token };
 }
@@ -262,7 +278,10 @@ export async function publicSign(db, token, { name, strokes, agree }, from) {
     );
 
     const amount = d.amount_cents === null ? null : Number(d.amount_cents);
-    if (d.kind === 'change_order' && amount !== null) {
+    // A document written from change-order lines already on the job changes no money when it is signed:
+    // each of those lines raised the contract the day it was added (0046).
+    const coversLines = (await tx.query('SELECT 1 FROM project_payments WHERE document_id = $1 AND company_id = $2 LIMIT 1', [d.id, d.company_id])).rows.length > 0;
+    if (d.kind === 'change_order' && amount !== null && !coversLines) {
       // Added to the contract when one is entered; a contract never goes below zero.
       await tx.query(
         `UPDATE project_money SET contract_amount_cents = GREATEST(0, contract_amount_cents + $2), updated_at = now()

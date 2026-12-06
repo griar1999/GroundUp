@@ -38,7 +38,9 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const COLUMNS = `project_id AS "projectId", contract_amount_cents::float8 AS "contractAmountCents", payment_status_id AS "paymentStatusId"`;
 const PAYMENT_COLUMNS = `id, title, amount_cents::float8 AS "amountCents", to_char(billed_on, 'YYYY-MM-DD') AS "billedOn",
   to_char(received_on, 'YYYY-MM-DD') AS "receivedOn", sort_order AS "sortOrder", is_change_order AS "isChangeOrder", paid_cents::float8 AS "paidCents",
-  invoice_step AS "invoiceStep"`;
+  invoice_step AS "invoiceStep",
+  -- The change-order document that covers this line (0046), unless that document was cancelled.
+  (SELECT d.id FROM documents d WHERE d.id = project_payments.document_id AND d.status <> 'void') AS "documentId"`;
 const COST_COLUMNS = `id, description, amount_cents::float8 AS "amountCents", paid_by AS "paidBy", to_char(cost_date, 'YYYY-MM-DD') AS "costDate"`;
 // stepLabel: the schedule step whose completion raises this milestone's invoice (0022).
 const MILESTONE_COLUMNS = `id, label, percent::float8 AS percent, sort_order AS "sortOrder", step_id AS "stepId",

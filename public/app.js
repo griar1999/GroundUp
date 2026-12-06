@@ -3764,7 +3764,7 @@ async function jobScreen(me, id, message) {
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
       ...(estimate && !(money?.contractAmountCents > 0) ? estimateCards(job, estimate, canEditMoney, reload) : []),
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0) : []),
-      documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
+      documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
       ...(books ? quickbooksCards(books) : []),
       money && profitCard(money, costs, checks ?? [], books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0),
@@ -4524,8 +4524,23 @@ async function fileBase64(file) {
 }
 
 /** The Documents card on a job. */
-function documentsCard(job, documents, canEdit, templates, money) {
+function documentsCard(job, documents, canEdit, templates, money, payments = []) {
   const key = `${job.id}:documents`;
+  // A change order is written from the job: the change-order lines on the Money tab that no document covers
+  // yet become its "proposed changes" and its amount, and its title is the job's number and the next
+  // change-order number ("4592 CO1"). With no such line it is typed by hand, as before.
+  const open = payments.filter((p) => p.isChangeOrder && !p.documentId);
+  const openCents = open.reduce((sum, p) => sum + p.amountCents, 0);
+  const coTitle = `${(`${job.jobNumber ?? ''} ${job.name}`.match(/\d{3,}/) ?? [job.name])[0]} CO${documents.filter((d) => d.kind === 'change_order' && d.status !== 'void').length + 1}`;
+  // The lines already raised the contract when they were added, so the contract amount is the new total
+  // and the amount before this change order is that less the lines.
+  const fromLines = (text) => fillAmounts(fillFields(text, { Description: open.map((p) => `- ${p.title}: ${dollars(p.amountCents)}`).join('\n') }), openCents, (money?.contractAmountCents ?? openCents) - openCents);
+  const asChangeOrder = (form) => {
+    if (open.length === 0) return;
+    form.amount.value = (openCents / 100).toFixed(2);
+    form.amount.readOnly = true;
+    form.title.value = coTitle;
+  };
   const row = (d) =>
     el(
       'li',
@@ -4544,7 +4559,7 @@ function documentsCard(job, documents, canEdit, templates, money) {
       }, 'face'),
     );
   const amountField = el('label', { hidden: true }, 'Amount ($)', el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '1500 or -250' }));
-  const kind = el('select', { name: 'kind', onchange: () => (amountField.hidden = kind.value !== 'change_order') }, el('option', { value: 'contract' }, 'Contract'), el('option', { value: 'change_order' }, 'Change order'), el('option', { value: 'other' }, 'Other'));
+  const kind = el('select', { name: 'kind', onchange: () => { amountField.hidden = kind.value !== 'change_order'; if (kind.value === 'change_order') asChangeOrder(kind.form); else kind.form.amount.readOnly = false; } }, el('option', { value: 'contract' }, 'Contract'), el('option', { value: 'change_order' }, 'Change order'), el('option', { value: 'other' }, 'Other'));
   // Picking a template sets the type and title and writes the text with the
   // job's details filled in; the sender can still edit it before saving.
   const template = el(
@@ -4559,12 +4574,17 @@ function documentsCard(job, documents, canEdit, templates, money) {
         amountField.hidden = t.docKind !== 'change_order';
         form.title.value = t.name;
         form.body.value = fillTemplate(t.body, job, money);
+        form.amount.readOnly = false;
+        if (t.docKind === 'change_order' && open.length > 0) {
+          asChangeOrder(form);
+          form.body.value = fromLines(form.body.value);
+        }
       },
     },
     el('option', { value: '' }, 'None'),
     templates.map((t) => el('option', { value: t.id }, t.name)),
   );
-  return el(
+  const card = el(
     'section',
     { class: 'card', 'aria-label': 'Documents' },
     cardHead('Documents', key, canEdit, [hiddenChip()], 'Send a document for signature'),
@@ -4592,7 +4612,9 @@ function documentsCard(job, documents, canEdit, templates, money) {
           if (isChange && cents == null) throw new Error('Enter the change order amount, for example 1500 or -250.');
           // The amount is typed after the template is picked, so its fields are filled now.
           const signed = isChange ? (typed.startsWith('-') ? -cents : cents) : null;
-          const body = fillAmounts(form.body.value, signed, money?.contractAmountCents ?? null);
+          // Written from the job's change-order lines: the server ties them to the document and takes their total as the amount.
+          const covering = isChange && open.length > 0 && signed === openCents;
+          const body = covering ? fromLines(form.body.value) : fillAmounts(form.body.value, signed, money?.contractAmountCents ?? null);
           // A field still in braces would reach the client unfilled.
           const left = body.match(FIELD);
           if (left) throw new Error(`Fill in ${left[0]} before sending.`);
@@ -4603,6 +4625,7 @@ function documentsCard(job, documents, canEdit, templates, money) {
             recipientEmail: form.recipientEmail.value,
             body,
             amountCents: isChange ? signed : undefined,
+            coverLineIds: covering ? open.map((p) => p.id) : undefined,
             fileName: file?.name,
             fileBase64: file ? await fileBase64(file) : undefined,
           });
@@ -4613,6 +4636,13 @@ function documentsCard(job, documents, canEdit, templates, money) {
         },
       ),
   );
+  // Change orders are waiting for their paper: the form opens already written as a change order.
+  const starter = open.length > 0 && templates.find((t) => t.docKind === 'change_order');
+  if (starter && template.form) {
+    template.value = starter.id;
+    template.dispatchEvent(new Event('change'));
+  }
+  return card;
 }
 
 /** The drawn signature, rebuilt from its pen strokes. */

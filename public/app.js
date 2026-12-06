@@ -3096,7 +3096,7 @@ function schedule(job, canEdit, reload, files) {
     // A step's date is either due (a reminder: it can be late) or noted (when something happened: never late).
     const noted = task.dateKind === 'noted' && Boolean(task.dueDate);
     const late = !task.isDone && !noted && task.dueDate && task.dueDate < today();
-    const word = task.isDone ? 'Done' : noted ? 'Noted' : late ? 'Late' : task.dueDate === today() ? 'Today' : task.dueDate ? 'Scheduled' : 'Not scheduled';
+    const word = task.isDone ? 'Done' : noted ? 'Noted' : late ? 'Late' : task.dueDate === today() ? 'Today' : task.dueDate ? `Due ${day(task.dueDate)}` : 'No date';
     // One tap switches the kind; the date itself still opens its picker.
     const kind = canEdit && !task.isDone && task.dueDate && el('button', { type: 'button', class: noted ? 'kind-chip' : 'kind-chip due', 'aria-label': `${task.title}: the date is ${noted ? 'noted' : 'due'}. Switch to ${noted ? 'due' : 'noted'}.`, onclick: () => patch(task, { dateKind: noted ? 'due' : 'noted' }) }, el('span', {}, noted ? 'Noted' : 'Due'));
     const state = task.dueTime && !task.isDone ? `${word} · ${clock(task.dueTime)}` : word;

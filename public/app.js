@@ -4190,8 +4190,8 @@ const CLIENT_FOLDERS = { w9: 'W-9', lien: 'Lien notices', other: 'Other' };
 //                             merchant or month
 //   #/money-out/<split>/<key> one line of that split: who it went to, then
 //                             every payment
-//   #/money-out/look          what needs a look: no job, no category, a labor
-//                             line with no payment found, a charge with no receipt
+//   #/money-out/look          what needs a look: no job, no category, a charge
+//                             with no receipt
 // Only people with financials.view get here (the menu and the server both check).
 // Amounts are cents; the screen shows whole dollars. The period is by each
 // payment's own day.
@@ -4199,8 +4199,8 @@ const outView = { mode: 'month', month: null, by: 'category', look: 'all' };
 // The splits, in the order of the chips.
 const OUT_SPLITS = [['category', 'Category'], ['job', 'Job'], ['person', 'Person'], ['merchant', 'Merchant'], ['month', 'Month']];
 // What makes a payment "not explained" (the red figure). A missing receipt is listed too, but is not counted in it.
-const OUT_OPEN = ['nojob', 'nocategory', 'nopayment'];
-const OUT_FLAGS = { nojob: 'No job', nocategory: 'No category', nopayment: 'No payment found', noreceipt: 'No receipt' };
+const OUT_OPEN = ['nojob', 'nocategory'];
+const OUT_FLAGS = { nojob: 'No job', nocategory: 'No category', noreceipt: 'No receipt' };
 
 async function moneyOutScreen(me, split, key) {
   const [data, work] = await Promise.all([api('GET', '/api/reports/money-out'), api('GET', '/api/reports/work')]);
@@ -4234,7 +4234,7 @@ async function moneyOutScreen(me, split, key) {
   const chip = (words, pressed, onclick) => el('button', { type: 'button', class: 'mo-chip', 'aria-pressed': String(pressed), onclick }, words);
   // What a payment's tag says: a problem first, else whether QuickBooks holds it too.
   const tag = (r) => {
-    const flag = ['nopayment', 'nojob', 'nocategory'].find((f) => r.flags.includes(f));
+    const flag = OUT_OPEN.find((f) => r.flags.includes(f));
     if (flag) return el('span', { class: 'db-tag late' }, OUT_FLAGS[flag]);
     if (r.inBooks === null) return r.flags.includes('noreceipt') && el('span', { class: 'db-tag' }, 'No receipt');
     return el('span', { class: r.inBooks ? 'db-tag ok' : 'db-tag' }, r.inBooks ? 'In QuickBooks' : 'Not in QuickBooks');

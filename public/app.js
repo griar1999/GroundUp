@@ -1154,7 +1154,7 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   const who = job.clientPm ? [el('small', {}, 'PM'), el('b', {}, job.clientPm)] : job.clientName ? [el('b', {}, job.clientName)] : [];
   // --- The card's face (the refreshed layout): every figure carries its label. -----------------
   // Phase: a chip in words at the top right; people who may edit tap it to choose another.
-  const phaseChip = (phase || may.edit) && stat(el('span', { class: phase ? 'jc-chip' : 'jc-chip none' }, el('span', {}, phase?.label ?? 'Set phase')), 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'));
+  const phaseChip = (phase || status || may.edit) && stat(el('span', { class: phase || status ? 'jc-chip' : 'jc-chip none' }, el('span', {}, phase?.label ?? status?.label ?? 'Set phase')), 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'));
   if (phaseChip && phase && PHASE_COLOR.test(phase.color ?? '')) phaseChip.style.background = `${phase.color}33`;
   const started = Boolean(job.startDate) && job.startDate <= today();
   // On the card's face whole dollars are written without ".00"; the job's own screens keep the cents.
@@ -2565,54 +2565,55 @@ function jobSummary(job, labels, canEdit, reload, glance) {
     email && iconButton('mail', `E-mail ${name || label}`, { href: `mailto:${email}` }),
   );
   const tags = [['Job number', job.jobNumber], ['Type', labelById(labels, job.typeId)?.label], ['Signature', labelById(labels, job.signatureStatusId)?.label], ['Ends', job.endDate && day(job.endDate)]].filter((t) => t[1]);
+  // The details, as designed: when construction starts, where, the client and the coordinator. The
+  // quick actions above already call, e-mail and give directions, so these rows carry no icons.
+  const who = (heading, name, sub, href, editLabel) => fact(heading, [
+    href ? el('a', { class: 'js-name', href }, name) : words(el('b', {}, name), editLabel),
+    sub && el('small', { class: 'js-sub' }, sub),
+  ]);
   const details = el(
     'section',
-    { class: 'card job-sum', 'aria-label': 'Job details' },
-    // What the job is at: its phase and board status, each named.
-    el('div', { class: 'js-row top js-chips' }, pill('Phase', 'phase', 'phaseId', 'jc-phase'), pill('Status', 'group', 'groupId', 'jc-status')),
-    // When construction starts, and how far off that is.
+    { class: 'card job-sum job-facts', 'aria-label': 'Job details' },
     (job.startDate || canEdit) && el(
       'div',
       { class: 'js-row' },
       el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, job.startDate && job.startDate <= today() ? 'Construction started' : 'Construction starts'), dateEdit(job, canEdit, reload)),
       job.startDate && el('span', { class: 'jc-chip small' }, el('span', {}, awayWords(job.startDate))),
     ),
-    (job.awardedOn || canEdit) && el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, 'Awarded'), dateEdit(job, canEdit, reload, 'awardedOn', 'Awarded date'))),
-    (place || canEdit) && fact(
-      'Address',
-      words(place ? [el('span', {}, street || town), street && town && el('span', {}, town)] : 'Add', 'Edit address'),
-      place && iconButton('pin', 'Open the address in maps', { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener' }),
-    ),
-    person(job.clientName, job.clientPhone, job.clientEmail, 'Client', job.clientId && `#/clients/${job.clientId}`) || (canEdit && fact('Client', words('Add', 'Edit client'))),
-    // The coordinator's details live on their own profile, which the name opens.
-    job.coordinatorId && job.coordinatorName && fact(
-      'Coordinator',
-      [
-        el('a', { class: 'js-name', href: `#/coordinators/${job.coordinatorId}` }, job.coordinatorName),
-        (job.coordinatorOrganization || job.coordinatorPhone || job.coordinatorEmail) && el('small', { class: 'js-sub' }, [job.coordinatorOrganization, job.coordinatorPhone, job.coordinatorEmail].filter(Boolean).join(' · ')),
-      ],
-      job.coordinatorPhone && iconButton('phone', `Call ${job.coordinatorName}`, { href: telHref(job.coordinatorPhone) }),
-      job.coordinatorEmail && iconButton('mail', `E-mail ${job.coordinatorName}`, { href: `mailto:${job.coordinatorEmail}` }),
-    ),
-    person(job.clientPm, job.clientPmPhone, job.clientPmEmail, 'Client PM'),
-    tags.length > 0 && el('div', { class: 'js-row js-facts' }, tags.map(([heading, value]) => el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), words(value, 'Edit job details')))),
+    (place || canEdit) && fact('Address', words(place ? [el('span', {}, street || town), street && town && el('span', {}, town)] : 'Add', 'Edit address')),
+    job.clientName ? who('Client', job.clientName, job.clientPhone, job.clientId && `#/clients/${job.clientId}`, 'Edit client') : canEdit && fact('Client', words('Add', 'Edit client')),
+    job.coordinatorId && job.coordinatorName && who('Coordinator', job.coordinatorName, job.coordinatorOrganization, `#/coordinators/${job.coordinatorId}`),
+    job.clientPm && who('Client PM', job.clientPm, job.clientPmPhone, null, 'Edit client PM'),
   );
 
-  // One line per tab, so nobody opens a tab only to see where the job stands.
-  const jump = (key, title, body) => el('button', { type: 'button', class: 'js-row js-jump', 'aria-label': `${title}: open`, onclick: () => glance.openTab(key) }, el('span', { class: 'js-words' }, title, body), icon('chevDown'));
+  // Schedule and money at a glance, each opening its tab.
   const money = glance.money;
   const contract = money?.contractAmountCents ?? null;
   const tasks = job.tasks ?? [];
   const next = tasks.find((t) => !t.isDone);
+  const done = tasks.filter((t) => t.isDone).length;
+  const bar = (cls, parts) => { const node = el('span', { class: `jc-bar ${cls}`.trim(), 'aria-hidden': 'true' }, parts.map(([c]) => el('i', { class: c }))); parts.forEach(([, width], i) => { node.children[i].style.width = `${Math.min(100, Math.max(0, width))}%`; }); return node; };
+  const jump = (key, title, right, body) => el('button', { type: 'button', class: 'job-glance', 'aria-label': `${title}: open`, onclick: () => glance.openTab(key) }, el('span', { class: 'row' }, el('b', {}, title), el('span', { class: 'spacer' }), el('small', {}, right)), body);
   const glanceCard = el(
     'section',
-    { class: 'card job-sum', 'aria-label': 'At a glance' },
-    money && jump('money', 'Money', [
-      contract > 0 && el('span', { class: 'jc-track' }, [[money.receivedCents, 'on'], [money.waitingCents, 'bill'], [Math.max(contract - money.receivedCents - money.waitingCents, 0), '']].filter(([n]) => n > 0).map(([n, c]) => { const seg = el('i', { class: c }); seg.style.flexGrow = String(n); return seg; })),
-      el('small', {}, contract === null ? 'No amount yet' : `${dollars(money.receivedCents)} received of ${dollars(contract)}`),
+    { class: 'card', 'aria-label': 'At a glance' },
+    jump('schedule', 'Schedule', tasks.length === 0 ? 'No steps yet' : `${done} of ${tasks.length} steps`, [
+      tasks.length > 0 && bar('', [['', (done / tasks.length) * 100]]),
+      next && el('small', {}, `Next: ${next.title}${next.dueDate ? `, ${day(next.dueDate)}` : ''}`),
     ]),
-    jump('schedule', 'Schedule', el('small', {}, tasks.length === 0 ? 'No steps yet' : [`${tasks.filter((t) => t.isDone).length} of ${tasks.length}`, next?.title, next?.dueDate && day(next.dueDate)].filter(Boolean).join(' · '))),
-    jump('files', 'Files', el('small', {}, glance.fileCount === 1 ? '1 file' : `${glance.fileCount} files`)),
+    money && jump('money', 'Money', contract === null ? 'No amount yet' : `${dollars(money.receivedCents).replace(/\.00$/, '')} of ${dollars(contract).replace(/\.00$/, '')}`, [
+      contract > 0 && bar('two', [['on', (money.receivedCents / contract) * 100], ['bill', (money.waitingCents / contract) * 100]]),
+    ]),
+  );
+
+  // What is changed less often sits in its own card: phase, board status, the awarded date and the job's labels.
+  const more = el(
+    'section',
+    { class: 'card job-sum', 'aria-label': 'More about the job' },
+    el('div', { class: 'js-row top js-chips' }, pill('Phase', 'phase', 'phaseId', 'jc-phase'), pill('Status', 'group', 'groupId', 'jc-status')),
+    (job.awardedOn || canEdit) && el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, 'Awarded'), dateEdit(job, canEdit, reload, 'awardedOn', 'Awarded date'))),
+    tags.length > 0 && el('div', { class: 'js-row js-facts' }, tags.map(([heading, value]) => el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), words(value, 'Edit job details')))),
+    el('button', { type: 'button', class: 'js-row js-jump', 'aria-label': 'Files: open', onclick: () => glance.openTab('files') }, el('span', { class: 'js-words' }, 'Files', el('small', {}, glance.fileCount === 1 ? '1 file' : `${glance.fileCount} files`)), icon('chevDown')),
   );
 
   // Updates are the job's notes: one update per line, newest at the end.
@@ -2665,7 +2666,7 @@ function jobSummary(job, labels, canEdit, reload, glance) {
     job.coordinatorPhone && act('person', 'Call coordinator', { href: telHref(job.coordinatorPhone) }),
   ].filter(Boolean);
   const actions = acts.length > 0 && el('nav', { class: 'job-acts', 'aria-label': 'Quick actions' }, acts);
-  return [actions, details, glanceCard, updates].filter(Boolean);
+  return [actions, details, glanceCard, updates, more].filter(Boolean);
 }
 
 // Which cards are open for editing, as "<job id>:<card>". Kept while the job
@@ -4994,15 +4995,21 @@ async function dashboardScreen(me, message, loaded) {
         { class: 'db-tiles' },
         money && tile(whole(revenue), 'Revenue', '#/reports/contracts', '', [words(`${pct(billed, revenue)} billed`)]),
         money && tile(whole(received), 'Received', '#/reports/revenue-list', 'ok', [words(`${whole(owed)} outstanding`)]),
-        money && tile(whole(spent), 'Total cost', '#/reports/costs-job', '', [words(`${pct(spent, received)} of received`)]),
-        money && el('a', { class: 'db-tile', href: '#/reports/costs-category', 'aria-label': 'Top cost categories' }, el('small', {}, 'Top costs'), topCats.map(([k, v]) => sub(k, whole(v.total)))),
       ),
       [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${weekday(now)}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t)))],
+      section('This week', week.length, week.map((t) => step(t, weekday(t.dueDate)))),
       section('Late', late.length, [...lateBy].map(([id, v]) => {
         const j = jobs.get(id);
         return el('a', { class: 'js-row rp-row', href: `#/jobs/${id}` }, el('span', { class: 'js-words' }, j.name, el('small', {}, [place(j), `${v.rows.slice(0, 2).map((t) => t.title).join(', ')}${v.count > 2 ? ` +${v.count - 2}` : ''}`].filter(Boolean).join(' · '))), el('b', { class: 'rp-amt bad' }, `${v.count} · ${day(v.rows[0].dueDate)}`), icon('chevDown'));
       })),
-      section('This week', week.length, week.map((t) => step(t, weekday(t.dueDate)))),
+      // Costs sit below the day's work: what was spent in the period and where most of it went.
+      money && el('h2', { class: 'jc-sec' }, el('span', {}, 'Costs')),
+      money && el(
+        'div',
+        { class: 'db-tiles' },
+        tile(whole(spent), 'Total cost', '#/reports/costs-job', '', [words(`${pct(spent, received)} of received`)]),
+        el('a', { class: 'db-tile', href: '#/reports/costs-category', 'aria-label': 'Top cost categories' }, el('small', {}, 'Top costs'), topCats.map(([k, v]) => sub(k, whole(v.total)))),
+      ),
     ),
   );
 }

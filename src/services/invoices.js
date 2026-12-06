@@ -1,5 +1,6 @@
 // src/services/invoices.js
-// Invoices raised from a job's payment lines (the Invoicing module): the
+// Invoices raised from a job's payment lines, or for the whole job at once
+// (0045: the contract and every change order on one invoice), in the Invoicing module: the
 // company's sending mode and reminder setting, raising an invoice when a
 // schedule step is checked off, sending it to the client, the client's
 // private invoice page, and the daily heads-up before a milestone's step.
@@ -45,14 +46,16 @@ const INVOICE_COLUMNS = `id, payment_id AS "paymentId", number, status, to_char(
 
 // --- Settings (inside the company's transaction) -----------------------------------
 
-const SETTINGS = 'invoice_mode AS mode, reminder_days AS "reminderDays", next_invoice_number AS "nextNumber"';
+// "note": the company's own words at the foot of every invoice (how to pay); see 0045.
+const SETTINGS = 'invoice_mode AS mode, reminder_days AS "reminderDays", next_invoice_number AS "nextNumber", invoice_note AS note';
 
 export async function getSettings(tx) {
   return (await tx.query(`SELECT ${SETTINGS} FROM companies`)).rows[0];
 }
 
 /** Owner only, like the other company details; row-level security agrees. */
-export async function updateSettings(tx, ctx, { mode, reminderDays, nextNumber }) {
+export async function updateSettings(tx, ctx, { mode, reminderDays, nextNumber, note }) {
+  if (note !== undefined && (typeof note !== 'string' || note.length > 1000)) throw new HttpError(400, 'invalid_invoicing', 'The payment instructions can be up to 1,000 characters.');
   if (ctx.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only an owner can change how invoices are sent.');
   if (!['auto', 'approval'].includes(mode)) throw new HttpError(400, 'invalid_invoicing', 'Choose how invoices are sent.');
   if (!REMINDER_DAY_CHOICES.includes(reminderDays)) throw new HttpError(400, 'invalid_invoicing', 'Choose when to send the reminder.');
@@ -65,8 +68,8 @@ export async function updateSettings(tx, ctx, { mode, reminderDays, nextNumber }
     if (used !== null && nextNumber <= used) throw new HttpError(400, 'number_used', `Invoice ${used} already exists. Choose a number above it.`);
   }
   const { rows } = await tx.query(
-    `UPDATE companies SET invoice_mode = $1, reminder_days = $2, next_invoice_number = COALESCE($4, next_invoice_number) WHERE id = $3 RETURNING ${SETTINGS}`,
-    [mode, reminderDays, ctx.companyId, nextNumber ?? null],
+    `UPDATE companies SET invoice_mode = $1, reminder_days = $2, next_invoice_number = COALESCE($4, next_invoice_number), invoice_note = COALESCE($5, invoice_note) WHERE id = $3 RETURNING ${SETTINGS}`,
+    [mode, reminderDays, ctx.companyId, nextNumber ?? null, note === undefined ? null : note.trim()],
   );
   if (rows.length === 0) throw new HttpError(403, 'forbidden', 'Only an owner can change how invoices are sent.');
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invoicing.updated', target: `${mode}, ${reminderDays} days` });
@@ -105,7 +108,8 @@ async function raise(sys, { companyId, userId }, line) {
   );
   const { rows } = await sys.query(
     `INSERT INTO invoices (company_id, project_id, payment_id, number, issued_on) VALUES ($1, $2, $3, $4, $5) RETURNING ${INVOICE_COLUMNS}`,
-    [companyId, line.projectId, line.id, number, pacificToday()],
+    // A whole-job invoice belongs to no single line (line.id is null).
+    [companyId, line.projectId, line.id ?? null, number, pacificToday()],
   );
   await recordAudit(sys, { companyId, actorUserId: userId, action: 'invoice.raised', target: `${number} ${line.title}`.slice(0, 200) });
   return rows[0];
@@ -146,6 +150,57 @@ export async function raiseForPayment(sys, ctx, paymentId) {
   return raise(sys, ctx, line);
 }
 
+/** Confirms the signed-in person can see this job; answers its id. */
+export async function projectInReach(tx, projectId) {
+  const row = (await tx.query('SELECT id FROM projects WHERE id = $1', [projectId])).rows[0];
+  if (!row) throw new HttpError(404, 'project_not_found');
+  return row.id;
+}
+
+/**
+ * What an invoice lists, for either kind (system; companyId repeated in every query):
+ *   * a line's invoice: that one payment line;
+ *   * a whole-job invoice (paymentId null): the contract, then each change
+ *     order on its own line. A change order raised the contract amount when
+ *     it was added (src/services/project-money.js), so the "Contract" line is
+ *     the contract amount less the change orders and the lines add up to the
+ *     contract amount. Without a contract amount, the payment lines stand in.
+ * "Paid" is what has been received against those lines so far.
+ * @returns {{ lines: {product, description, amountCents}[], totalCents: number, paidCents: number }}
+ */
+async function figures(sys, companyId, { projectId, paymentId, jobName }) {
+  const lines = (await sys.query(
+    `SELECT id, title, amount_cents::float8 AS "amountCents", paid_cents::float8 AS "paidCents", is_change_order AS "isChangeOrder"
+       FROM project_payments WHERE company_id = $1 AND project_id = $2 ORDER BY sort_order, created_at`,
+    [companyId, projectId],
+  )).rows;
+  if (paymentId) {
+    const line = lines.find((l) => l.id === paymentId);
+    return { lines: [{ product: line.isChangeOrder ? 'Change Order' : 'Payment', description: line.title, amountCents: line.amountCents }], totalCents: line.amountCents, paidCents: line.paidCents };
+  }
+  const contract = (await sys.query('SELECT contract_amount_cents::float8 AS cents FROM project_money WHERE company_id = $1 AND project_id = $2', [companyId, projectId])).rows[0]?.cents ?? null;
+  const changes = lines.filter((l) => l.isChangeOrder);
+  const sum = (list) => list.reduce((total, l) => total + l.amountCents, 0);
+  const totalCents = contract ?? sum(lines);
+  return {
+    lines: [{ product: 'Contract', description: jobName, amountCents: totalCents - sum(changes) }, ...changes.map((l) => ({ product: 'Change Order', description: l.title, amountCents: l.amountCents }))],
+    totalCents,
+    paidCents: lines.reduce((total, l) => total + l.paidCents, 0),
+  };
+}
+
+/** The whole-job invoice, raised now if the job has none (sent from the Amount card). */
+export async function raiseForJob(sys, ctx, projectId) {
+  const job = (await sys.query('SELECT id, name FROM projects WHERE company_id = $1 AND id = $2', [ctx.companyId, projectId])).rows[0];
+  if (!job) throw new HttpError(404, 'project_not_found');
+  const existing = (await sys.query(`SELECT ${INVOICE_COLUMNS} FROM invoices WHERE company_id = $1 AND project_id = $2 AND payment_id IS NULL`, [ctx.companyId, projectId])).rows[0];
+  if (existing) return existing;
+  const { totalCents, paidCents } = await figures(sys, ctx.companyId, { projectId, paymentId: null, jobName: job.name });
+  if (!(totalCents > 0)) throw new HttpError(400, 'nothing_due', 'Enter the job\'s amount first.');
+  if (paidCents >= totalCents) throw new HttpError(400, 'nothing_due', 'This job is already paid.');
+  return raise(sys, ctx, { id: null, projectId, title: 'Full invoice' });
+}
+
 /**
  * Marks an invoice sent and makes its private link. The line becomes "billed"
  * the day its invoice first goes out. Sending again replaces the link, so the
@@ -155,18 +210,19 @@ export async function raiseForPayment(sys, ctx, paymentId) {
  */
 export async function send(sys, ctx, invoiceId, { emailing }) {
   const found = (await sys.query(
-    `SELECT i.id, i.number, i.status, i.payment_id AS "paymentId", p.title, p.amount_cents::float8 AS "amountCents", p.paid_cents::float8 AS "paidCents",
+    `SELECT i.id, i.number, i.status, i.payment_id AS "paymentId", i.project_id AS "projectId", COALESCE(p.title, 'Full invoice') AS title,
             pr.name AS "jobName", pr.client_name AS "clientName", -- The client's billing email when it has one (0024), else the job's contact.
             COALESCE((SELECT NULLIF(cl.billing_email, '') FROM clients cl WHERE cl.id = pr.client_id), NULLIF(pr.client_email, ''), pr.client_pm_email, '') AS "clientEmail",
             c.name AS "companyName",
             -- Replies go to an owner: the person who ticked the step may not handle money.
             (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
               WHERE m.company_id = c.id AND m.role = 'owner' AND m.status = 'active' ORDER BY m.created_at LIMIT 1) AS "ownerEmail"
-       FROM invoices i JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id JOIN companies c ON c.id = i.company_id
+       FROM invoices i LEFT JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id JOIN companies c ON c.id = i.company_id
       WHERE i.company_id = $1 AND i.id = $2`,
     [ctx.companyId, invoiceId],
   )).rows[0];
   if (!found) throw new HttpError(404, 'invoice_not_found');
+  const { totalCents, paidCents } = await figures(sys, ctx.companyId, found);
   const token = randomToken();
   const today = pacificToday();
   const to = emailing ? found.clientEmail : '';
@@ -176,7 +232,9 @@ export async function send(sys, ctx, invoiceId, { emailing }) {
       WHERE company_id = $1 AND id = $2 RETURNING ${INVOICE_COLUMNS}`,
     [ctx.companyId, invoiceId, today, to, await sha256Hex(token)],
   );
-  await sys.query('UPDATE project_payments SET billed_on = COALESCE(billed_on, $3::date) WHERE company_id = $1 AND id = $2', [ctx.companyId, found.paymentId, today]);
+  // The line is billed the day its invoice first goes out; a whole-job invoice bills every line of the job not billed yet.
+  if (found.paymentId) await sys.query('UPDATE project_payments SET billed_on = COALESCE(billed_on, $3::date) WHERE company_id = $1 AND id = $2', [ctx.companyId, found.paymentId, today]);
+  else await sys.query('UPDATE project_payments SET billed_on = $3::date WHERE company_id = $1 AND project_id = $2 AND billed_on IS NULL', [ctx.companyId, found.projectId, today]);
   const wording = (await sys.query("SELECT subject, body FROM templates WHERE company_id = $1 AND slot = 'invoice'", [ctx.companyId])).rows[0];
   await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invoice.sent', target: `${found.number} ${found.title}`.slice(0, 200) });
   return {
@@ -186,10 +244,10 @@ export async function send(sys, ctx, invoiceId, { emailing }) {
     replyTo: found.ownerEmail ?? '',
     companyName: found.companyName,
     number: found.number,
-    amountDue: dollars(found.amountCents - found.paidCents),
+    amountDue: dollars(totalCents - paidCents),
     wording: wording && fillMessage(wording, {
       Client: found.clientName, Company: found.companyName, 'Job name': found.jobName,
-      'Invoice number': String(found.number), Payment: found.title, Amount: dollars(found.amountCents - found.paidCents),
+      'Invoice number': String(found.number), Payment: found.title, Amount: dollars(totalCents - paidCents),
     }),
     jobName: found.jobName,
     clientName: found.clientName,
@@ -214,18 +272,33 @@ export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent },
 export async function publicView(db, token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(token)) throw new HttpError(404, 'invoice_not_found');
   const hash = await sha256Hex(token);
-  const row = (await db.transaction((sys) => sys.query(
-    `SELECT i.number, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", p.title, p.amount_cents::float8 AS "amountCents", p.paid_cents::float8 AS "paidCents",
-            pr.name AS "jobName", pr.client_name AS "clientName", pr.address, pr.city, pr.state, pr.zip,
-            c.name AS "companyName", c.phone AS "companyPhone",
-            -- 0 = the company has no logo; otherwise the page asks for it with the same secret link (see /api/public/invoice/:token/logo).
-            CASE WHEN c.logo_mime IS NULL THEN 0 ELSE c.logo_version END AS "logoVersion"
-       FROM invoices i JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id JOIN companies c ON c.id = i.company_id
-      WHERE i.token_hash = $1 AND i.status = 'sent'`,
-    [hash],
-  ))).rows[0];
-  if (!row) throw new HttpError(404, 'invoice_not_found');
-  return row;
+  // Everything on the page is read with the system's access, found only by the link's secret.
+  return db.transaction(async (sys) => {
+    const row = (await sys.query(
+      `SELECT i.company_id AS "companyId", i.project_id AS "projectId", i.payment_id AS "paymentId",
+              i.number, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", COALESCE(p.title, 'Full invoice') AS title,
+              pr.name AS "jobName", pr.client_name AS "clientName", pr.address, pr.city, pr.state, pr.zip,
+              -- Bill to: the client's own address when the job is tied to a client record that has one (0024).
+              cl.address_line AS "clientAddress", cl.city AS "clientCity", cl.region AS "clientRegion", cl.postal_code AS "clientPostalCode",
+              c.name AS "companyName", c.phone AS "companyPhone", c.address_line AS "companyAddress", c.city AS "companyCity", c.region AS "companyRegion", c.postal_code AS "companyPostalCode",
+              c.invoice_note AS note,
+              -- The owner's address, as the place to write back to (the same one invoice e-mails reply to).
+              (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
+                WHERE m.company_id = c.id AND m.role = 'owner' AND m.status = 'active' ORDER BY m.created_at LIMIT 1) AS "companyEmail",
+              -- 0 = the company has no logo; otherwise the page asks for it with the same secret link (see /api/public/invoice/:token/logo).
+              CASE WHEN c.logo_mime IS NULL THEN 0 ELSE c.logo_version END AS "logoVersion"
+         FROM invoices i LEFT JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id
+         LEFT JOIN clients cl ON cl.id = pr.client_id AND cl.company_id = i.company_id
+         JOIN companies c ON c.id = i.company_id
+        WHERE i.token_hash = $1 AND i.status = 'sent'`,
+      [hash],
+    )).rows[0];
+    if (!row) throw new HttpError(404, 'invoice_not_found');
+    const { companyId, projectId, paymentId, ...shown } = row;
+    const sums = await figures(sys, companyId, { projectId, paymentId, jobName: row.jobName });
+    // amountCents is the invoice's total (kept under its old name for the line-invoice page and its tests).
+    return { ...shown, ...sums, amountCents: sums.totalCents };
+  });
 }
 
 /** The company an invoice link belongs to, or null: the only way a client's browser is told whose logo to show. */

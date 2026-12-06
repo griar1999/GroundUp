@@ -3476,7 +3476,21 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     return form;
   };
 
-  const head = cardHead('Amount', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract))]);
+  // The paper plane sends one invoice for the whole job: the contract and every change order (POST /api/projects/:id/invoice).
+  const jobInvoice = invoices?.find((i) => !i.paymentId);
+  const sendAll = canEdit && invoices && contract > 0 && received < contract && iconButton('send', jobInvoice?.status === 'sent' ? `Send invoice ${jobInvoice.number} again` : 'Send the full invoice', {
+    onclick: () => {
+      if (!confirm('Send the full invoice to the client?')) return;
+      act(async () => {
+        const out = await api('POST', `/api/projects/${job.id}/invoice`);
+        if (out.emailed) return toast(`Invoice ${out.invoice.number} sent`);
+        // No e-mail went out (no client e-mail, or e-mail is not set up): the private link is handed to the sender to share.
+        const copied = await navigator.clipboard?.writeText(out.link).then(() => true, () => false);
+        toast(copied ? `Invoice ${out.invoice.number} not emailed. Link copied.` : `Invoice ${out.invoice.number} not emailed`);
+      });
+    },
+  });
+  const head = cardHead('Amount', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract)), sendAll]);
   // Clicking the total opens the contract amount.
   if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { words: '.amount.total' });
   // The contract and how much of it has come in: a small card of its own above the lines.
@@ -4843,25 +4857,49 @@ async function invoiceScreen() {
     return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have been replaced. Ask the company that sent it for a new link.')));
   }
   document.title = `Invoice ${inv.number} · ${inv.companyName}`;
-  const due = inv.amountCents - inv.paidCents;
+  // Laid out like the invoice the company already sends from its books (approved 2026-12-06): who it is from with
+  // the logo, who it is billed to, the terms, the lines, then the total, what was paid and the balance.
+  const due = inv.totalCents - inv.paidCents;
   const [y, m, d] = inv.issuedOn.split('-').map(Number);
-  const issued = new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  const where = [inv.address, [inv.city, [inv.state, inv.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
-  const row = (words, cents, strong) => el('div', { class: strong ? 'inv-row total' : 'inv-row' }, el('span', {}, words), el('span', {}, dollars(cents)));
+  const issued = new Date(y, m - 1, d).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+  const town = (city, region, zip) => [city, [region, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  const stack = (...lines) => lines.filter(Boolean).map((text) => el('span', {}, text));
+  // Bill to: the client's own address when Metivo has one, else where the job is.
+  const billTo = inv.clientAddress || inv.clientCity ? [inv.clientAddress, town(inv.clientCity, inv.clientRegion, inv.clientPostalCode)] : [inv.address, town(inv.city, inv.state, inv.zip)];
+  const sum = (words, cents, cls = '') => el('div', { class: `inv-sum ${cls}`.trim() }, el('span', {}, words), el('span', {}, cents < 0 ? `-${dollars(-cents)}` : dollars(cents)));
   page(
     el(
       'section',
-      { class: 'card invoice' },
-      // The sending company's own logo, when it has uploaded one (Settings > Company).
-      inv.logoVersion > 0 && el('img', { class: 'inv-logo', src: `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}`, alt: inv.companyName }),
-      el('div', { class: 'row' }, el('h2', {}, `Invoice ${inv.number}`), el('span', { class: 'spacer' }), el('span', { class: due > 0 ? 'chip tint' : 'chip' }, due > 0 ? 'Due' : 'Paid')),
-      el('span', { class: 'meta' }, [inv.companyName, inv.companyPhone, issued].filter(Boolean).join(' · ')),
-      el('b', {}, 'Bill to'),
-      el('span', { class: 'meta' }, [inv.clientName, inv.jobName].filter(Boolean).join(' · ')),
-      where && el('span', { class: 'meta' }, where),
-      row(inv.title, inv.amountCents),
-      row('Paid to date', inv.paidCents),
-      row('Amount due', due, true),
+      { class: 'card invoice inv-doc', 'aria-label': `Invoice ${inv.number}` },
+      el(
+        'div',
+        { class: 'inv-top' },
+        el('div', { class: 'inv-from' }, el('h2', {}, 'Invoice'), el('b', {}, inv.companyName), stack(inv.companyAddress, town(inv.companyCity, inv.companyRegion, inv.companyPostalCode), inv.companyEmail, inv.companyPhone)),
+        // The sending company's own logo, when it has uploaded one (Settings > Company).
+        inv.logoVersion > 0 && el('img', { class: 'inv-logo', src: `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}`, alt: inv.companyName }),
+      ),
+      el(
+        'div',
+        { class: 'inv-band' },
+        el('span', { class: 'inv-job' }, [inv.clientName, inv.jobName].filter(Boolean).join(': ')),
+        el('div', { class: 'inv-cols' },
+          el('div', { class: 'inv-from' }, el('b', {}, 'Bill to'), stack(inv.clientName, ...billTo)),
+          el('div', { class: 'inv-from' }, el('b', {}, 'Invoice details'), stack(`Invoice no.: ${inv.number}`, 'Terms: Due on receipt', `Invoice date: ${issued}`)),
+        ),
+      ),
+      el(
+        'table',
+        { class: 'inv-lines' },
+        el('thead', {}, el('tr', {}, el('th', {}, 'Product or service'), el('th', {}, 'Description'), el('th', { class: 'num' }, 'Qty'), el('th', { class: 'num' }, 'Rate'), el('th', { class: 'num' }, 'Amount'))),
+        el('tbody', {}, inv.lines.map((l) => el('tr', {}, el('td', { 'data-label': 'Product or service' }, el('b', {}, l.product)), el('td', { 'data-label': 'Description' }, l.description), el('td', { class: 'num', 'data-label': 'Qty' }, '1'), el('td', { class: 'num', 'data-label': 'Rate' }, dollars(l.amountCents)), el('td', { class: 'num', 'data-label': 'Amount' }, dollars(l.amountCents))))),
+      ),
+      el(
+        'div',
+        { class: 'inv-foot' },
+        // The company's own payment instructions (Settings > Money > Invoicing), line for line as typed.
+        el('div', { class: 'inv-note' }, inv.note ? inv.note.split('\n').map((text) => el('span', {}, text)) : null),
+        el('div', { class: 'inv-sums' }, sum('Total', inv.totalCents, 'big'), sum('Payment', -inv.paidCents), sum('Balance due', due, 'big'), due <= 0 && el('b', { class: 'inv-paid' }, 'Paid in Full')),
+      ),
     ),
   );
 }
@@ -6009,6 +6047,8 @@ function invoicingCard(settings, isOwner, reload) {
         REMINDER_CHOICES.map(([value, words]) => el('option', { value: String(value), selected: value === settings.reminderDays }, words)),
       ),
     ),
+    // Printed at the foot of every invoice a client opens: how to pay (wire and ACH details, where to send a check).
+    el('label', { class: 'setting-stack' }, el('b', {}, 'Payment instructions on invoices'), el('textarea', { 'aria-label': 'Payment instructions on invoices', rows: '5', maxlength: '1000', disabled: !isOwner, onchange: (e) => save({ note: e.target.value }) }, settings.note ?? '')),
     el(
       'label',
       { class: 'setting-row' },

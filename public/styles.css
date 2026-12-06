@@ -1258,3 +1258,6 @@ input[type="search"] { border-color: transparent; border-radius: 14px; box-shado
 .jc-kv { margin-top: -2px; }
 /* A chip with an outline: its picker covers the outline too, so the whole 40px is the touch area. */
 .jc-chip.pick-over select { top: -1px; left: -1px; width: calc(100% + 2px); height: calc(100% + 2px); }
+/* Tags on the dashboard's steps: late, or a delivery. */
+.db-tag { flex: none; padding: 2px 9px; border-radius: 999px; background: var(--wash); color: var(--wash-text); font-size: 12px; font-weight: 700; }
+.db-tag.late { background: #fde8e8; color: #b42318; }

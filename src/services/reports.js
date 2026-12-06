@@ -28,6 +28,10 @@
 //   * Money that went out is listed once from three places, the same three
 //     the job's Profit card adds: costs typed on the job, checks from the
 //     register (a check may have no job: overhead), and QuickBooks cost lines.
+//     A check that is in the register and in QuickBooks is one payment and is
+//     counted once (CHECKS_ALSO_IN_BOOKS in src/services/checks.js).
+
+import { CHECKS_ALSO_IN_BOOKS } from './checks.js';
 
 const DAY = (column) => `to_char(${column}, 'YYYY-MM-DD')`;
 
@@ -87,7 +91,9 @@ export async function moneyData(tx) {
               c.paid_by AS "paidBy", '' AS category, 'cost' AS source
          FROM project_costs c
        UNION ALL
+       -- A register check that QuickBooks also holds is counted once, as its QuickBooks line (src/services/checks.js).
        SELECT k.project_id, k.payee, k.amount_cents::float8, ${DAY('k.check_date')}, 'Check', COALESCE(k.category, ''), 'check' FROM checks k
+        WHERE k.id NOT IN (${CHECKS_ALSO_IN_BOOKS})
        UNION ALL
        SELECT b.project_id, COALESCE(NULLIF(b.vendor, ''), b.category), b.amount_cents::float8, ${DAY('b.txn_date')}, 'QuickBooks', b.category, 'books' FROM qb_costs b`,
     ),

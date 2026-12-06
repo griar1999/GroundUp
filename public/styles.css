@@ -1416,3 +1416,7 @@ div.db-tile { cursor: default; }
 }
 .setting-stack { display: grid; gap: 6px; padding: 10px 0; }
 .setting-stack textarea { width: 100%; font: inherit; }
+/* Invoice details sit at the right edge of the band, under the logo (owner's mark-up, 2026-12-06). */
+.inv-cols { grid-template-columns: 1fr auto; }
+.inv-cols > .inv-from:last-child { justify-self: end; }
+@media (max-width: 600px) { .inv-cols { grid-template-columns: 1fr; } .inv-cols > .inv-from:last-child { justify-self: start; } }

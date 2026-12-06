@@ -43,6 +43,7 @@ import * as invoices from './services/invoices.js';
 import * as clients from './services/clients.js';
 import * as coordinators from './services/coordinators.js';
 import * as mail from './services/mail.js';
+import * as mailbox from './services/mailbox.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
@@ -680,6 +681,22 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     return ctx;
   };
+  // The Mail section (src/services/mailbox.js): the person's own mailbox, from their own index.
+  // sync brings the index a step closer to Gmail; the screen calls it again while `more` is true.
+  app.post('/api/mail/sync', async (c) => c.json(await mailbox.syncMailbox({ db, connectors }, await mailPerson(c))));
+  app.get('/api/mail/count', tenant('projects.edit', (c, tx) => mailbox.unreadCount(tx)));
+  app.get('/api/mail', async (c) => c.json(await mailbox.listMailbox({ db, connectors }, await mailPerson(c), { folder: c.req.query('folder') || 'inbox', before: c.req.query('before') || null, q: c.req.query('q') || '' })));
+  app.get('/api/mail/threads/:threadId', async (c) => c.json(await mailbox.openThread({ db, connectors }, await mailPerson(c), c.req.param('threadId'))));
+  app.patch('/api/mail/threads/:threadId', async (c) => {
+    const ctx = await mailPerson(c);
+    const body = await jsonBody(c);
+    return c.json(await mailbox.changeThread({ db, connectors }, ctx, c.req.param('threadId'), { action: body.action, projectId: body.projectId }));
+  });
+  app.post('/api/mail/send', async (c) => {
+    const ctx = await mailPerson(c);
+    const body = await jsonBody(c);
+    return c.json(await mail.sendMail({ db, connectors }, ctx, 'mailbox', null, { to: body.to, cc: body.cc, subject: body.subject, text: body.text, threadId: body.threadId }));
+  });
   // The same three routes for a job, a coordinator and a client: the list, one conversation,
   // and sending (a new message, or an answer when the body names a conversation).
   for (const [path, kind, missing] of [['projects', 'project', 'project_not_found'], ['coordinators', 'coordinator', 'coordinator_not_found'], ['clients', 'client', 'client_not_found']]) {

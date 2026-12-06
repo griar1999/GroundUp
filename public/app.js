@@ -22,6 +22,7 @@
 //                            (/api/projects/:id/documents, /api/documents/:id)
 //   #/clients, #/clients/id -> the client list and one client's profile
 //   #/coordinators, #/coordinators/id -> project coordinators and one coordinator's jobs
+//   #/mail, #/mail/new, #/mail/id -> the Mail section: the list, a new message, one conversation
 //   /sign#secret          -> the client's signing page, no login
 //                            (/api/public/sign/:token)
 //   /invoice#secret       -> the client's invoice page, no login
@@ -571,7 +572,9 @@ function nav(active) {
     { class: 'menu', 'aria-label': 'Sections' },
     item('dashboard', 'Dashboard', 'home'),
     item('jobs', 'Jobs', 'jobs'),
-    item('reports', 'Reports', 'chart'),
+    // People who run jobs get Mail here (their own Gmail); Reports is then under More. Everyone
+    // else has no mailbox in Metivo and keeps Reports.
+    can('projects.edit') ? mailItem(active) : item('reports', 'Reports', 'chart'),
     can('projects.edit') && item('clients', 'Clients', 'person'),
     extras.map(([key, label, glyph]) => item(key, label, glyph, 'wide-only')),
     // Everyone gets More: it also holds Sign out on a phone.
@@ -579,10 +582,24 @@ function nav(active) {
   );
 }
 
+// Unread mail in the Inbox, for the Mail item's badge. Read from the person's own index
+// (GET /api/mail/count), at most once a minute; the Mail screen sets it directly.
+const mailBadge = { unread: 0, at: 0 };
+function mailItem(active) {
+  const badge = el('b', { class: 'menu-badge', hidden: mailBadge.unread === 0 }, String(mailBadge.unread));
+  const show = () => { badge.textContent = String(mailBadge.unread); badge.hidden = mailBadge.unread === 0; };
+  if (Date.now() - mailBadge.at > 60000) {
+    mailBadge.at = Date.now();
+    api('GET', '/api/mail/count').then((got) => { mailBadge.unread = got.unread; show(); }, () => {});
+  }
+  return el('a', { class: 'menu-item', href: '#/mail', 'aria-current': active === 'mail' ? 'page' : null }, icon('mail'), el('span', {}, 'Mail'), badge);
+}
+
 /** The sections kept under More, cut to what this person's role may use. */
 function moreSections() {
   const can = (p) => session?.current?.permissions.includes(p);
   return [
+    can('projects.edit') && ['reports', 'Reports', 'chart'],
     // The check register is money: only people who may see money get it.
     can('financials.view') && has('checks') && ['checks', 'Checks', 'file'],
     // Statements against the books: money, like the register.
@@ -702,6 +719,7 @@ async function route() {
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'reconcile' && id) return await statementScreen(me, id);
     if (section === 'reconcile') return await reconcileScreen(me);
+    if (section === 'mail') return await mailScreen(me, id);
     if (section === 'coordinators' && id) return await coordinatorScreen(me, id, action === 'edit');
     if (section === 'coordinators') return await coordinatorsScreen(me);
     if (section === 'clients' && id) return await clientScreen(me, id, action === 'edit');
@@ -904,6 +922,8 @@ const ICONS = {
   right: 'M5 12h14M13 6l6 6-6 6',
   left: 'M19 12H5M11 6l-6 6 6 6',
   reply: 'M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1',
+  star: 'M12 4l2.5 5.2 5.5.8-4 4 1 5.6-5-2.7-5 2.7 1-5.6-4-4 5.5-.8z',
+  tag: 'M4 4h8l8 8-8 8-8-8zM8.5 8.5h.01',
   pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
   left: 'M15 6l-6 6 6 6',
@@ -6297,15 +6317,20 @@ async function clientsScreen(me) {
  * quick, and nothing read is kept by Metivo. Message text is shown as plain text. Without a
  * connected Gmail the card is one line that leads to the Gmail connection.
  */
-function mailCard(path, subject = '') {
+function mailCard(path, subject = '', opts = {}) {
+  // The Mail section passes opts: where to read and send (its own routes), which conversation
+  // to start on (or a new message), and where "back" leads (its list, a page of its own).
+  const readAt = opts.readPath ?? path;
+  const sendAt = opts.sendPath ?? path;
   const card = el('section', { class: 'card job-sum', 'aria-label': 'E-mail', 'aria-busy': 'true' });
   const when = (iso) => (iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
   const head = (...children) => el('div', { class: 'js-row mail-head' }, ...children);
-  const fail = (err) => { card.replaceChildren(head(iconButton('left', 'Back to conversations', { onclick: list })), el('p', { class: 'meta' }, err.message)); };
+  const home = () => (opts.onBack ? opts.onBack() : list());
+  const fail = (err) => { card.replaceChildren(head(iconButton('left', 'Back to conversations', { onclick: home })), el('p', { class: 'meta' }, err.message)); };
 
   // Writing: a new message, or an answer inside `thread` (then Gmail keeps it in that conversation).
   const write = (to, startSubject, thread = null) => {
-    const back = () => (thread ? open(thread.id) : list());
+    const back = () => (thread ? open(thread.id) : home());
     const input = (name, label, attrs) => el('label', {}, label, el('input', { name, autocomplete: 'off', ...attrs }));
     const form = el(
       'form',
@@ -6316,7 +6341,7 @@ function mailCard(path, subject = '') {
           e.preventDefault();
           submitting(form, async () => {
             const data = Object.fromEntries(new FormData(form));
-            const sent = await api('POST', path, { ...data, threadId: thread?.id });
+            const sent = await api('POST', sendAt, { ...data, threadId: thread?.id });
             toast('Sent');
             await open(sent.threadId);
           });
@@ -6337,14 +6362,15 @@ function mailCard(path, subject = '') {
     card.setAttribute('aria-busy', 'true');
     let thread;
     try {
-      thread = await api('GET', `${path}/${encodeURIComponent(threadId)}`);
+      thread = await api('GET', `${readAt}/${encodeURIComponent(threadId)}`);
+      opts.onOpen?.(thread, { reply: () => write(thread.replyTo, /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`, thread) });
     } catch (err) {
       card.removeAttribute('aria-busy');
       return fail(err);
     }
     const answer = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`;
     card.replaceChildren(
-      head(iconButton('left', 'Back to conversations', { onclick: list }), el('b', { class: 'mail-subject' }, thread.subject || 'No subject'), iconButton('reply', 'Reply', { onclick: () => write(thread.replyTo, answer, thread) })),
+      head(iconButton('left', 'Back to conversations', { onclick: home }), el('b', { class: 'mail-subject' }, thread.subject || 'No subject'), iconButton('reply', 'Reply', { onclick: () => write(thread.replyTo, answer, thread) })),
       ...thread.messages.map((m) => el(
         'article',
         { class: m.sent ? 'mail-msg me' : 'mail-msg' },
@@ -6377,12 +6403,154 @@ function mailCard(path, subject = '') {
           el('span', { class: 'js-words' }, t.subject || 'No subject', el('small', {}, [t.on && day(t.on), t.sent ? 'you wrote' : t.from, t.count > 1 && `${t.count} messages`, t.jobName].filter(Boolean).join(' · '))),
           icon('chevDown'),
         )),
-      ]));
+      ].filter(Boolean)));
     card.removeAttribute('aria-busy');
   }
-  const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); list(); } });
+  const start = () => (opts.thread ? open(opts.thread) : opts.compose ? (card.removeAttribute('aria-busy'), write([], subject)) : list());
+  const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); start(); } });
   seen.observe(card);
   return card;
+}
+
+// --- Mail ----------------------------------------------------------------------------------------
+// The person's own Gmail as a section of Metivo (src/services/mailbox.js, /api/mail). The list
+// comes from Metivo's index of the mailbox, which a sync keeps in step with Gmail: on opening
+// the section, then once a minute while it is open, and in pieces while a mailbox is first
+// being read. Search is Gmail's own. Opening a conversation marks it read; archive, Trash,
+// star, unread and filing under a job change Gmail and the index together. Only people who
+// run jobs (projects.edit) have it, and each sees only their own mailbox.
+const MAIL_FOLDERS = [['inbox', 'Inbox'], ['starred', 'Starred'], ['sent', 'Sent'], ['drafts', 'Drafts'], ['all', 'All'], ['trash', 'Trash']];
+const mailView = { folder: 'inbox', q: '' };
+let mailTimer = null;
+
+/** Today as a time, this year as "Dec 4", older with the year: the way a mail list shows dates. */
+function mailWhen(iso) {
+  const at = new Date(iso);
+  const now = new Date();
+  if (at.toDateString() === now.toDateString()) return at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return at.toLocaleDateString(undefined, at.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+async function mailScreen(me, id) {
+  if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
+  clearInterval(mailTimer);
+  if (id) return mailThreadScreen(me, id);
+
+  const list = el('section', { class: 'card job-sum mail-list', 'aria-label': 'Conversations', 'aria-busy': 'true' });
+  const chips = el('div', { class: 'mail-folders', role: 'group', 'aria-label': 'Folder' });
+  let shown = [];
+  let more = false;
+  const row = (t) => el(
+    'a',
+    { class: t.unread ? 'mail-row unread' : 'mail-row', href: `#/mail/${encodeURIComponent(t.id)}` },
+    el('span', { class: 'mail-who' }, t.senders || 'No sender', t.count > 1 && el('small', {}, ` ${t.count}`)),
+    el('span', { class: 'mail-when' }, mailWhen(t.at)),
+    el('span', { class: 'mail-sub' }, t.subject || 'No subject', t.jobName && el('span', { class: 'mail-job' }, t.jobName)),
+    el('span', { class: 'mail-marks' }, t.starred && el('span', { class: 'mail-star', 'aria-label': 'Starred' }, icon('star')), t.hasAttachment && el('span', { 'aria-label': 'Has attachments' }, icon('clip'))),
+    el('span', { class: 'mail-snip' }, t.snippet),
+  );
+  const draw = (got) => {
+    mailBadge.unread = got.counts.inbox;
+    mailBadge.at = Date.now();
+    chips.replaceChildren(...MAIL_FOLDERS.map(([key, label]) => el(
+      'button',
+      { type: 'button', class: 'mail-folder', 'aria-pressed': String(!mailView.q && mailView.folder === key), onclick: () => { mailView.folder = key; mailView.q = ''; search.value = ''; load(); } },
+      label,
+      key === 'inbox' && got.counts.inbox > 0 && ` ${got.counts.inbox}`,
+      key === 'drafts' && got.counts.drafts > 0 && ` ${got.counts.drafts}`,
+    )));
+    list.replaceChildren(...(!got.connected
+      ? [el('a', { class: 'js-row rp-row', href: '#/settings/connections/gmail' }, el('span', { class: 'js-words' }, 'Connect Gmail'), icon('chevDown'))]
+      : [
+        ...shown.map(row),
+        shown.length === 0 && el('p', { class: 'meta' }, reading ? 'Reading your mailbox…' : mailView.q ? 'No mail matches.' : 'No mail here.'),
+        more && iconButton('down', 'Show older mail', { class: 'mail-more', onclick: () => load(shown[shown.length - 1].at) }),
+      ].filter(Boolean)));
+    list.removeAttribute('aria-busy');
+    // The badge on the menu follows the list.
+    const badge = document.querySelector('.menu-badge');
+    if (badge) { badge.textContent = String(got.counts.inbox); badge.hidden = got.counts.inbox === 0; }
+  };
+  // `before` continues the folder with older mail; without it the list starts over.
+  async function load(before = null) {
+    const query = new URLSearchParams(mailView.q ? { q: mailView.q } : { folder: mailView.folder });
+    if (before) query.set('before', before);
+    let got;
+    try {
+      got = await api('GET', `/api/mail?${query}`);
+    } catch (err) {
+      list.replaceChildren(el('p', { class: 'meta' }, err.message));
+      list.removeAttribute('aria-busy');
+      return;
+    }
+    shown = before ? [...shown, ...got.threads] : got.threads;
+    more = got.more;
+    draw(got);
+  }
+  // A sync is a few small calls; the list is drawn again after each while a mailbox is first read.
+  let reading = false;
+  let syncing = false;
+  const sync = async () => {
+    if (syncing || !list.isConnected) return;
+    syncing = true;
+    try {
+      for (let i = 0; i < 40 && list.isConnected; i += 1) {
+        const got = await api('POST', '/api/mail/sync');
+        reading = got.more;
+        // Only the first page is redrawn, and not while the person is searching or has paged back.
+        if (!mailView.q && shown.length <= 50) await load();
+        if (!got.connected || !got.more) break;
+      }
+    } catch {
+      // The list still shows what the index holds; the next minute tries again.
+    }
+    reading = false;
+    syncing = false;
+  };
+  let typing = null;
+  const search = el('input', { type: 'search', 'aria-label': 'Search mail', placeholder: 'Search mail', value: mailView.q, oninput: () => { clearTimeout(typing); typing = setTimeout(() => { mailView.q = search.value.trim(); list.setAttribute('aria-busy', 'true'); load(); }, 400); } });
+  show(header('Mail', me), nav('mail'), el('main', { class: 'main' }, el('div', { class: 'row search-row' }, search, iconButton('plus', 'New e-mail', { href: '#/mail/new' })), chips, list));
+  await load();
+  sync();
+  mailTimer = setInterval(() => { if (list.isConnected) sync(); else clearInterval(mailTimer); }, 60000);
+}
+
+/** One conversation of the Mail section (or a new message for #/mail/new), with its actions. */
+async function mailThreadScreen(me, id) {
+  const back = () => go('#/mail');
+  if (id === 'new') {
+    return show(header('New e-mail', me, { href: '#/mail', label: 'Mail' }), nav('mail'), el('main', { class: 'main narrow' }, mailCard('/api/mail', '', { sendPath: '/api/mail/send', readPath: '/api/mail/threads', compose: true, onBack: back })));
+  }
+  const actions = el('div', { class: 'mail-actions', role: 'toolbar', 'aria-label': 'Conversation actions' });
+  // Jobs for the "file under a job" picker; an empty list just leaves the picker out.
+  const jobs = await api('GET', '/api/projects').catch(() => []);
+  const drawActions = (row, tools) => {
+    if (!row) return actions.replaceChildren();
+    const act = async (action, leave) => {
+      try {
+        const next = await api('PATCH', `/api/mail/threads/${encodeURIComponent(id)}`, { action });
+        if (leave) { toast(leave); return back(); }
+        drawActions(next, tools);
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+    const inTrash = row.labels.includes('TRASH');
+    const pick = el('select', { 'aria-label': 'File under a job', onchange: async () => { try { drawActions(await api('PATCH', `/api/mail/threads/${encodeURIComponent(id)}`, { projectId: pick.value || null }), tools); toast(pick.value ? 'Filed' : 'Taken off the job'); } catch (err) { toast(err.message); } } },
+      el('option', { value: '' }, 'No job'),
+      jobs.filter((j) => !j.archived || j.id === row.projectId).map((j) => el('option', { value: j.id, selected: j.id === row.projectId }, j.name)));
+    // replaceChildren would print a false as text, so the buttons that do not apply are dropped first.
+    actions.replaceChildren(...[
+      row.labels.includes('INBOX') ? iconButton('archive', 'Archive', { onclick: () => act('archive', 'Archived') }) : !inTrash && iconButton('up', 'Move to Inbox', { onclick: () => act('inbox', 'Moved to Inbox') }),
+      inTrash ? iconButton('restore', 'Take out of Trash', { onclick: () => act('untrash', 'Restored') }) : iconButton('trash', 'Move to Trash', { onclick: () => act('trash', 'Moved to Trash') }),
+      iconButton('mail', 'Mark unread', { onclick: () => act('unread', 'Marked unread') }),
+      iconButton('star', row.starred ? 'Remove star' : 'Star', { class: row.starred ? 'on' : '', 'aria-pressed': String(row.starred), onclick: () => act(row.starred ? 'unstar' : 'star') }),
+      jobs.length > 0 && el('span', { class: row.projectId ? 'icon-btn pick-over on' : 'icon-btn pick-over', title: 'File under a job' }, icon('tag'), pick),
+      row.jobName && el('a', { class: 'mail-job', href: `#/jobs/${row.projectId}` }, row.jobName),
+    ].filter(Boolean));
+  };
+  const card = mailCard('/api/mail', '', { sendPath: '/api/mail/send', readPath: '/api/mail/threads', thread: id, onBack: back, onOpen: (thread, tools) => drawActions(thread.row, tools) });
+  show(header('Mail', me, { href: '#/mail', label: 'Mail' }), nav('mail'), el('main', { class: 'main' }, actions, card));
 }
 
 /** Clients | Coordinators: both lists sit under the Clients tab of the menu. */

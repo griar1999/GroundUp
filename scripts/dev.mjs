@@ -83,7 +83,7 @@ const devFetch = async (address, init) => {
   // Stand-in Gmail: two conversations about the sample job; whatever is sent joins or starts one.
   if (url.includes('gmail.googleapis.com')) {
     const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
-    const message = (id, at, labels, subject, from, text, files = []) => ({ id, internalDate: String(Date.parse(at)), labelIds: labels, payload: { headers: [{ name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'To', value: 'dev@example.com' }, { name: 'Message-ID', value: `<${id}@example.com>` }], parts: [{ mimeType: 'text/plain', body: { data: b64url(text) } }, ...files.map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } });
+    const message = (id, at, labels, subject, from, text, files = []) => ({ id, internalDate: String(Date.parse(at)), labelIds: labels, snippet: text.slice(0, 90), payload: { headers: [{ name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'To', value: 'dev@example.com' }, { name: 'Message-ID', value: `<${id}@example.com>` }], parts: [{ mimeType: 'text/plain', body: { data: b64url(text) } }, ...files.map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } });
     if (url.includes('/messages/send')) {
       const body = JSON.parse(init.body);
       const raw = Buffer.from(body.raw, 'base64url').toString('utf8');
@@ -98,12 +98,33 @@ const devFetch = async (address, init) => {
       DEV_MAIL.set('dev1', [
         message('m1', '2026-12-03T17:12:00Z', ['INBOX'], 'UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Can you confirm the floor install date for store 6626? The franchisee is asking.'),
         message('m2', '2026-12-03T18:40:00Z', ['SENT'], 'Re: UPS 6626 floor schedule', 'dev@example.com', 'Floor is scheduled for Jan 7. I will send the updated schedule today.'),
-        message('m3', '2026-12-04T16:05:00Z', ['INBOX'], 'Re: UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Perfect, thank you. Please copy the owner on the schedule.', ['schedule-rev2.pdf']),
+        message('m3', '2026-12-04T16:05:00Z', ['INBOX', 'UNREAD'], 'Re: UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Perfect, thank you. Please copy the owner on the schedule.', ['schedule-rev2.pdf']),
       ]);
       DEV_MAIL.set('dev2', [message('m4', '2026-12-02T18:00:00Z', ['SENT'], 'UPS 6626 permit update', 'dev@example.com', 'Permits were approved this morning.')]);
       DEV_MAIL.get('dev2')[0].payload.headers[2].value = 'eddie@example.com';
+      DEV_MAIL.set('dev4', [message('m5', '2026-12-01T18:00:00Z', ['INBOX', 'UNREAD', 'STARRED'], 'Permit #24-1187 approved', 'City Permits <permits@example.com>', 'Your permit application has been approved. Attached is the stamped set.', ['permit.pdf'])]);
+      DEV_MAIL.set('dev5', [message('m6', '2026-11-30T18:00:00Z', ['DRAFT'], 'Draft to the owner', 'dev@example.com', 'Hello, a quick note about')]);
     }
-    if (url.includes('/threads?')) return new Response(JSON.stringify({ threads: [...DEV_MAIL.keys()].map((id) => ({ id })) }), { status: 200 });
+    if (url.includes('/profile')) return new Response(JSON.stringify({ emailAddress: 'dev@example.com', historyId: '1' }), { status: 200 });
+    // Every sync is told that everything may have changed: fine for a handful of sample conversations.
+    if (url.includes('/history?')) return new Response(JSON.stringify({ history: [{ id: '2', messages: [...DEV_MAIL.keys()].map((threadId) => ({ threadId })) }], historyId: '2' }), { status: 200 });
+    if (url.includes('/threads?')) {
+      const q = new URL(url).searchParams.get('q') ?? '';
+      const subjectOf = (id) => DEV_MAIL.get(id)[0].payload.headers[0].value.toLowerCase();
+      const hasFile = (id) => DEV_MAIL.get(id).some((m) => m.payload.parts.some((part) => part.filename));
+      const ids = [...DEV_MAIL.keys()].filter((id) => (q.includes('has:attachment') ? hasFile(id) : !q || /^(newer_than|subject:|\{)/.test(q) || subjectOf(id).includes(q.toLowerCase())));
+      return new Response(JSON.stringify({ threads: ids.map((id) => ({ id })) }), { status: 200 });
+    }
+    const change = url.match(/\/threads\/([^/?]+)\/(modify|trash|untrash)/);
+    if (change && DEV_MAIL.has(change[1])) {
+      const body = init?.body ? JSON.parse(init.body) : {};
+      for (const m of DEV_MAIL.get(change[1])) {
+        if (change[2] === 'trash') m.labelIds = [...m.labelIds.filter((l) => l !== 'INBOX'), 'TRASH'];
+        else if (change[2] === 'untrash') m.labelIds = m.labelIds.filter((l) => l !== 'TRASH');
+        else m.labelIds = [...m.labelIds.filter((l) => !(body.removeLabelIds ?? []).includes(l)), ...(body.addLabelIds ?? []).filter((l) => !m.labelIds.includes(l))];
+      }
+      return new Response('{}', { status: 200 });
+    }
     const id = url.split('/threads/')[1]?.split('?')[0];
     return DEV_MAIL.has(id) ? new Response(JSON.stringify({ id, messages: DEV_MAIL.get(id) }), { status: 200 }) : new Response('{}', { status: 404 });
   }
@@ -112,7 +133,7 @@ const devFetch = async (address, init) => {
   if (url.includes('sheets.googleapis.com')) return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: 'Checks' } }] }), { status: 200 });
   if (url.includes('userinfo')) return new Response(JSON.stringify({ email: 'dev@example.com' }), { status: 200 });
   if (url.includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Dev Books, Inc' } }), { status: 200 });
-  return new Response(JSON.stringify(url.includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send' }), { status: 200 });
+  return new Response(JSON.stringify(url.includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify' }), { status: 200 });
 };
 const connectors = createConnectors(
   { CONNECTIONS_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'), DROPBOX_CLIENT_ID: 'dev', DROPBOX_CLIENT_SECRET: 'dev', QUICKBOOKS_CLIENT_ID: 'dev', QUICKBOOKS_CLIENT_SECRET: 'dev', GOOGLE_CLIENT_ID: 'dev', GOOGLE_CLIENT_SECRET: 'dev', MONDAY_CLIENT_ID: 'dev', MONDAY_CLIENT_SECRET: 'dev' },

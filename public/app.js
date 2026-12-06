@@ -448,8 +448,14 @@ function scopeSelect(value, attrs = {}) {
   return el('select', { name: 'jobScope', ...attrs }, Object.entries(SCOPE_LABELS).map(([v, label]) => el('option', { value: v, selected: v === value }, label)));
 }
 
-/** The one-time link for an invitation just created, with a Copy button. */
+/** After an invitation is created: nothing when it was e-mailed; otherwise its one-time link with a Copy button. */
 function inviteLink(link, email, emailed) {
+  // E-mailed invitations need nothing more from the person: the link is only shown when the
+  // e-mail could not be sent, so the invitation can still reach its recipient.
+  if (emailed) {
+    toast(`Invitation sent to ${email}`);
+    return el('span', { hidden: true });
+  }
   const input = el('input', { class: 'link-box', readonly: true, value: link, 'aria-label': `Invitation link for ${email}`, onfocus: (e) => e.target.select() });
   const copied = el('span', { class: 'meta', role: 'status' });
   return el(
@@ -457,11 +463,7 @@ function inviteLink(link, email, emailed) {
     { class: 'form' },
     // The link is shown once: only a scrambled copy is stored, so it cannot be
     // shown again later.
-    notice(
-      emailed
-        ? `Invitation emailed to ${email}. The link below is the same one, in case the email does not arrive. It works once, for 7 days, and will not be shown again.`
-        : `Send this link to ${email}. It works once, only for that email address, for 7 days. It will not be shown again.`,
-    ),
+    notice(`The e-mail could not be sent. Send this link to ${email}. It works once, only for that address, for 7 days, and will not be shown again.`),
     input,
     el(
       'div',

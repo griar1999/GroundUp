@@ -217,13 +217,22 @@ export async function publicView(db, token) {
   const row = (await db.transaction((sys) => sys.query(
     `SELECT i.number, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", p.title, p.amount_cents::float8 AS "amountCents", p.paid_cents::float8 AS "paidCents",
             pr.name AS "jobName", pr.client_name AS "clientName", pr.address, pr.city, pr.state, pr.zip,
-            c.name AS "companyName", c.phone AS "companyPhone"
+            c.name AS "companyName", c.phone AS "companyPhone",
+            -- 0 = the company has no logo; otherwise the page asks for it with the same secret link (see /api/public/invoice/:token/logo).
+            CASE WHEN c.logo_mime IS NULL THEN 0 ELSE c.logo_version END AS "logoVersion"
        FROM invoices i JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id JOIN companies c ON c.id = i.company_id
       WHERE i.token_hash = $1 AND i.status = 'sent'`,
     [hash],
   ))).rows[0];
   if (!row) throw new HttpError(404, 'invoice_not_found');
   return row;
+}
+
+/** The company an invoice link belongs to, or null: the only way a client's browser is told whose logo to show. */
+export async function companyOfToken(db, token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(token)) return null;
+  const hash = await sha256Hex(token);
+  return (await db.transaction((sys) => sys.query(`SELECT company_id AS "companyId" FROM invoices WHERE token_hash = $1 AND status = 'sent'`, [hash]))).rows[0]?.companyId ?? null;
 }
 
 // --- The daily reminder (system; run by the Worker's schedule) ---------------------

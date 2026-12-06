@@ -1375,3 +1375,10 @@ div.db-tile { cursor: default; }
 .kind-chip { flex: none; display: inline-flex; align-items: center; min-height: 40px; padding: 0 2px; border: 0; background: none; }
 .kind-chip > span { padding: 3px 10px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); font-size: 12px; font-weight: 700; }
 .kind-chip.due > span { background: var(--wash); color: var(--action-ink); box-shadow: none; }
+
+/* The company's logo: on Settings > Company (logoRow) and on the client's invoice page. */
+.logo-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.logo-row .spacer { flex: 1; }
+.logo-pic { display: block; max-width: 60%; max-height: 72px; object-fit: contain; border-radius: 8px; }
+.logo-pic.none { display: inline-flex; align-items: center; justify-content: center; width: 96px; height: 56px; border: 1px dashed var(--border); color: var(--muted); font-size: 13px; }
+.inv-logo { display: block; max-width: 220px; max-height: 90px; object-fit: contain; margin-bottom: 6px; }

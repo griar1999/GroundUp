@@ -1420,3 +1420,7 @@ div.db-tile { cursor: default; }
 .inv-cols { grid-template-columns: 1fr auto; }
 .inv-cols > .inv-from:last-child { justify-self: end; }
 @media (max-width: 600px) { .inv-cols { grid-template-columns: 1fr; } .inv-cols > .inv-from:last-child { justify-self: start; } }
+/* The details start where the Rate column starts, about three quarters across (owner's red line, 2026-12-06). */
+.inv-cols { grid-template-columns: 1fr minmax(max-content, 25.5%); }
+.inv-cols > .inv-from:last-child { justify-self: start; }
+@media (max-width: 600px) { .inv-cols { grid-template-columns: 1fr; } }

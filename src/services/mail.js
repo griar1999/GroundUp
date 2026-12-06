@@ -1,29 +1,42 @@
 // src/services/mail.js
-// E-mail history with a coordinator or a client, read from the signed-in
-// person's own Gmail (the personal "gmail" connection, see
-// src/services/connections.js). Serves /api/coordinators/:id/mail and
-// /api/clients/:id/mail in src/app.js; shown on the E-mail tab of those
-// profiles in public/app.js.
-// Reads: connections (the caller's own Gmail tokens), coordinators, clients,
-// client_contacts, projects. Writes nothing: messages are read from Gmail each
-// time and never stored in Metivo.
+// E-mail inside Metivo: the conversations of a job, a coordinator or a client,
+// read from and sent with the signed-in person's own Gmail (the personal
+// "gmail" connection, see src/services/connections.js). Serves
+// /api/{projects,coordinators,clients}/:id/mail in src/app.js; shown on the
+// E-mail tab of those screens (mailCard in public/app.js).
+// Reads: connections (the caller's own Gmail tokens), projects, coordinators,
+// clients, client_contacts. Writes: audit_log (one line per message sent).
+// Nothing from a mailbox is stored: conversations are read from Gmail when
+// they are opened.
 //
 // Privacy and security rules:
-//   * Read-only (gmail.readonly), and only messages to or from the addresses
-//     on that one profile are asked for.
-//   * A mailbox is personal: each person sees only what their own connected
-//     Gmail holds. Nobody reads a colleague's mailbox through Metivo.
-//   * Only the subject, who it is from, the day and Gmail's own ids leave this
-//     file. No message body is fetched.
+//   * A mailbox is personal. Each person reads and sends only with their own
+//     connected Gmail; nobody reaches a colleague's mailbox through Metivo.
+//   * Only what belongs to the screen is asked for: a profile's conversations
+//     are those to or from the addresses on that profile; a job's are those
+//     whose subject names the job. A conversation is opened or answered only
+//     after checking it belongs there, so these routes cannot be used to
+//     browse the rest of the mailbox.
+//   * Message text is passed on as plain text only, never HTML.
 //   * Only people who run jobs (projects.edit) reach these routes.
+//   * Sending: recipients must be plain addresses, the subject is one line,
+//     and every send is written to the audit log (who, subject, how many
+//     recipients; not the text).
 
 import { HttpError } from '../errors.js';
 import { withSystem, withTenant } from '../db/tenant.js';
+import { recordAudit } from './audit.js';
 
-const MAX_MESSAGES = 20;
-// What an address may look like before it goes into a Gmail search: no spaces, quotes or
-// search operators, so a stored address can never widen the search.
+const MAX_THREADS = 20;
+const MAX_RECIPIENTS = 10;
+// What an address may look like before it goes into a Gmail search or a header: no spaces,
+// quotes, brackets or search operators, so a stored or typed address can never widen a search
+// or add a header.
 const ADDRESS = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,24}$/;
+const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+const invalid = (message) => new HttpError(400, 'invalid_mail', message);
+const lower = (text) => String(text ?? '').toLowerCase();
 
 /** "Eddie Sample <eddie@example.com>" -> "Eddie Sample"; a bare address stays as it is. */
 const fromName = (header) => {
@@ -31,61 +44,167 @@ const fromName = (header) => {
   const named = text.match(/^"?([^"<]*?)"?\s*<[^>]*>$/);
   return (named?.[1] || text.replace(/[<>]/g, '')).trim().slice(0, 120);
 };
+/** Every address in a From/To/Cc header, lower case. */
+const addressesIn = (header) => (String(header ?? '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g) ?? []).map(lower);
+const plainAddresses = (list) => [...new Set((list ?? []).map((a) => lower(a).trim()).filter((a) => ADDRESS.test(a)))];
 
 /**
- * The newest messages between the signed-in person and these addresses.
- * `jobs` ([{ id, name }]) are the profile's jobs: a message whose subject
- * names one is tied to it.
- * @returns {{ connected: boolean, messages: Array }} connected is false when
- *   this person has not connected Gmail (or it must be connected again).
+ * What a screen's mail is: `addresses` (a profile) or `jobName` (a job), the
+ * `jobs` a subject can be tied to, and `to`, who a new message goes to first.
+ * Looked up under row-level security, so another company's id is "not found".
  */
-async function mailWith({ db, connectors }, ctx, addresses, jobs) {
+async function scopeOf(db, ctx, kind, id) {
+  return withTenant(db, ctx, async (tx) => {
+    if (kind === 'coordinator') {
+      const who = (await tx.query('SELECT email FROM coordinators WHERE id = $1', [id])).rows[0];
+      if (!who) throw new HttpError(404, 'coordinator_not_found');
+      const addresses = plainAddresses([who.email]);
+      return { addresses, to: addresses.slice(0, 1), jobs: (await tx.query('SELECT id, name FROM projects WHERE coordinator_id = $1', [id])).rows };
+    }
+    if (kind === 'client') {
+      const client = (await tx.query('SELECT email, billing_email FROM clients WHERE id = $1', [id])).rows[0];
+      if (!client) throw new HttpError(404, 'client_not_found');
+      const contacts = (await tx.query('SELECT email FROM client_contacts WHERE client_id = $1 ORDER BY created_at', [id])).rows;
+      const addresses = plainAddresses([client.email, client.billing_email, ...contacts.map((k) => k.email)]).slice(0, MAX_RECIPIENTS);
+      return { addresses, to: addresses.slice(0, 1), jobs: (await tx.query('SELECT id, name FROM projects WHERE client_id = $1', [id])).rows };
+    }
+    const job = (await tx.query(
+      `SELECT p.id, p.name, p.client_email AS "clientEmail", (SELECT k.email FROM coordinators k WHERE k.id = p.coordinator_id) AS "coordinatorEmail" FROM projects p WHERE p.id = $1`,
+      [id],
+    )).rows[0];
+    if (!job) throw new HttpError(404, 'project_not_found');
+    // A new message from a job goes to its coordinator first, else its client.
+    return { jobName: job.name, to: plainAddresses([job.coordinatorEmail || job.clientEmail]), jobs: [{ id: job.id, name: job.name }] };
+  });
+}
+
+/** The Gmail search for a screen, or null when there is nothing to search by. */
+function searchFor(scope) {
+  if (scope.addresses) {
+    if (scope.addresses.length === 0) return null;
+    // Braces mean "any of" in Gmail's search.
+    return `{${scope.addresses.flatMap((a) => [`from:${a}`, `to:${a}`, `cc:${a}`]).join(' ')}}`;
+  }
+  // Only letters, digits, spaces and a few marks of the job's name go into the search.
+  const name = scope.jobName.replace(/[^\p{L}\p{N} .#&'-]/gu, ' ').replace(/\s+/g, ' ').trim();
+  return name.length >= 3 ? `subject:"${name.replace(/'/g, ' ')}"` : null;
+}
+
+/** Whether a conversation (its messages) belongs to this screen. */
+function belongs(scope, messages) {
+  if (messages.length === 0) return false;
+  if (scope.addresses) return messages.some((m) => [m.from, m.to, m.cc].flatMap(addressesIn).some((a) => scope.addresses.includes(a)));
+  return messages.some((m) => lower(m.subject).includes(lower(scope.jobName)));
+}
+
+/**
+ * This person's Gmail, ready to use, or null when they have not connected it.
+ * The system path has no row-level security, so the company and the person
+ * are named in the query.
+ */
+async function mailbox({ db, connectors }, ctx) {
   const app = connectors.app('gmail');
-  if (!app) return { connected: false, messages: [] };
-  // The system path has no row-level security, so the company and the person are named here.
+  if (!app) return null;
   const row = (await withSystem(db, (sys) => sys.query(
     `SELECT token_cipher FROM connections WHERE company_id = $1 AND provider = 'gmail' AND user_id = $2 AND token_cipher IS NOT NULL`,
     [ctx.companyId, ctx.userId],
   ))).rows[0];
-  if (!row) return { connected: false, messages: [] };
-  const wanted = [...new Set(addresses.map((a) => String(a ?? '').trim().toLowerCase()).filter((a) => ADDRESS.test(a)))].slice(0, 10);
-  if (wanted.length === 0) return { connected: true, messages: [] };
-  let found;
+  if (!row) return null;
   try {
-    const tokens = await app.refresh(await connectors.open(row.token_cipher));
-    found = await app.messages(tokens, wanted, MAX_MESSAGES);
+    return { app, tokens: await app.refresh(await connectors.open(row.token_cipher)) };
   } catch (err) {
     // Google no longer accepts the stored sign-in: the person connects again.
-    if (err instanceof HttpError && err.code === 'connection_failed') return { connected: false, messages: [] };
+    if (err instanceof HttpError && err.code === 'connection_failed') return null;
     throw err;
   }
-  // Longest job names first, so "UPS 66260" is not taken for "UPS 6626".
-  const byLength = [...jobs].sort((a, b) => b.name.length - a.name.length);
-  const messages = found.map((m) => {
-    const subject = String(m.subject ?? '').slice(0, 300);
-    const job = byLength.find((j) => j.name.length >= 3 && subject.toLowerCase().includes(j.name.toLowerCase()));
-    return { id: m.id, threadId: m.threadId, subject, from: fromName(m.from), sent: m.sent, on: m.on, projectId: job?.id ?? null, jobName: job?.name ?? null };
-  });
-  return { connected: true, messages };
 }
 
-/** E-mail with one coordinator: their address, tied to the jobs they are on. */
-export async function coordinatorMail(deps, ctx, id) {
-  const { who, jobs } = await withTenant(deps.db, ctx, async (tx) => {
-    const who = (await tx.query('SELECT email FROM coordinators WHERE id = $1', [id])).rows[0];
-    if (!who) throw new HttpError(404, 'coordinator_not_found');
-    return { who, jobs: (await tx.query('SELECT id, name FROM projects WHERE coordinator_id = $1', [id])).rows };
-  });
-  return mailWith(deps, ctx, [who.email], jobs);
+/** Ties a subject to one of the screen's jobs; longest names first so "UPS 66260" is not taken for "UPS 6626". */
+function jobIn(scope, subject) {
+  const job = [...scope.jobs].sort((a, b) => b.name.length - a.name.length).find((j) => j.name.length >= 3 && lower(subject).includes(lower(j.name)));
+  return { projectId: job?.id ?? null, jobName: job?.name ?? null };
 }
 
-/** E-mail with one client: its own, billing and contacts' addresses, tied to its jobs. */
-export async function clientMail(deps, ctx, id) {
-  const { addresses, jobs } = await withTenant(deps.db, ctx, async (tx) => {
-    const client = (await tx.query('SELECT email, billing_email FROM clients WHERE id = $1', [id])).rows[0];
-    if (!client) throw new HttpError(404, 'client_not_found');
-    const contacts = (await tx.query('SELECT email FROM client_contacts WHERE client_id = $1', [id])).rows;
-    return { addresses: [client.email, client.billing_email, ...contacts.map((k) => k.email)], jobs: (await tx.query('SELECT id, name FROM projects WHERE client_id = $1', [id])).rows };
+/**
+ * The newest conversations of a job ('project'), 'coordinator' or 'client'.
+ * @returns {{ connected: boolean, to: string[], threads: Array }} connected is
+ *   false when this person has not connected Gmail (or must connect again).
+ */
+export async function listMail(deps, ctx, kind, id) {
+  const scope = await scopeOf(deps.db, ctx, kind, id);
+  const box = await mailbox(deps, ctx);
+  if (!box) return { connected: false, to: scope.to, threads: [] };
+  const q = searchFor(scope);
+  if (!q) return { connected: true, to: scope.to, threads: [] };
+  let found;
+  try {
+    found = await box.app.threads(box.tokens, q, MAX_THREADS);
+  } catch (err) {
+    if (err instanceof HttpError && err.code === 'connection_failed') return { connected: false, to: scope.to, threads: [] };
+    throw err;
+  }
+  const threads = found.map((t) => {
+    const subject = String(t.subject ?? '').slice(0, 300);
+    return { id: t.id, subject, from: fromName(t.from), sent: t.sent, on: t.on, count: t.count, ...jobIn(scope, subject) };
   });
-  return mailWith(deps, ctx, addresses, jobs);
+  return { connected: true, to: scope.to, threads };
+}
+
+/** One conversation of that screen, oldest message first; 404 when it is not one of its conversations. */
+export async function readMail(deps, ctx, kind, id, threadId) {
+  if (!THREAD_ID.test(String(threadId ?? ''))) throw new HttpError(404, 'mail_not_found');
+  const scope = await scopeOf(deps.db, ctx, kind, id);
+  const box = await mailbox(deps, ctx);
+  if (!box) throw new HttpError(409, 'mail_not_connected', 'Gmail is not connected.');
+  const messages = await box.app.thread(box.tokens, threadId);
+  if (!messages || !belongs(scope, messages)) throw new HttpError(404, 'mail_not_found');
+  const last = messages[messages.length - 1];
+  // A reply goes to whoever wrote last; when that was this mailbox, to whoever it wrote to.
+  const replyTo = plainAddresses(addressesIn(last.sent ? last.to : last.from)).slice(0, MAX_RECIPIENTS);
+  return {
+    id: threadId,
+    subject: String(messages[0].subject ?? '').slice(0, 300),
+    replyTo,
+    messages: messages.map((m) => ({ id: m.id, from: fromName(m.from), sent: m.sent, at: m.at, text: m.text, attachments: m.attachments })),
+  };
+}
+
+/**
+ * Sends a message from this person's Gmail: a new one, or with threadId an
+ * answer inside that conversation of this screen.
+ * @param input { to: string[]|string, cc?: string[]|string, subject, text, threadId? }
+ */
+export async function sendMail(deps, ctx, kind, id, input) {
+  const list = (value) => plainAddresses(Array.isArray(value) ? value : String(value ?? '').split(/[\s,;]+/));
+  const raw = (value) => (Array.isArray(value) ? value : String(value ?? '').split(/[\s,;]+/)).filter((a) => String(a).trim());
+  const to = list(input.to);
+  const cc = list(input.cc);
+  // Anything typed that is not a plain address is refused, not silently dropped.
+  if (to.length !== new Set(raw(input.to).map(lower)).size || cc.length !== new Set(raw(input.cc).map(lower)).size) throw invalid('Check the e-mail addresses.');
+  if (to.length === 0) throw invalid('Add who the e-mail goes to.');
+  if (to.length + cc.length > MAX_RECIPIENTS) throw invalid(`An e-mail can go to at most ${MAX_RECIPIENTS} addresses.`);
+  // One line: a line break in a subject could otherwise start a new header.
+  const subject = String(input.subject ?? '').replace(/[\r\n]+/g, ' ').trim();
+  if (!subject) throw invalid('Add a subject.');
+  if (subject.length > 250) throw invalid('The subject can be up to 250 characters.');
+  const text = typeof input.text === 'string' ? input.text.replace(/\r\n/g, '\n').trim() : '';
+  if (!text) throw invalid('Write a message.');
+  if (text.length > 20000) throw invalid('The message can be up to 20,000 characters.');
+
+  const scope = await scopeOf(deps.db, ctx, kind, id);
+  const box = await mailbox(deps, ctx);
+  if (!box) throw new HttpError(409, 'mail_not_connected', 'Gmail is not connected.');
+  let reply = {};
+  if (input.threadId !== undefined && input.threadId !== null && input.threadId !== '') {
+    if (!THREAD_ID.test(String(input.threadId))) throw new HttpError(404, 'mail_not_found');
+    const messages = await box.app.thread(box.tokens, input.threadId);
+    if (!messages || !belongs(scope, messages)) throw new HttpError(404, 'mail_not_found');
+    const last = messages[messages.length - 1];
+    // Gmail's own ids of the message being answered; kept to one line each.
+    const oneLine = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 2000);
+    reply = { threadId: String(input.threadId), inReplyTo: oneLine(last.messageId), references: oneLine(last.references) };
+  }
+  const sent = await box.app.send(box.tokens, { to, cc, subject, text, ...reply });
+  await withTenant(deps.db, ctx, (tx) => recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'mail.sent', target: subject.slice(0, 200), detail: { recipients: to.length + cc.length, reply: Boolean(reply.threadId) } }));
+  return { threadId: sent.threadId };
 }

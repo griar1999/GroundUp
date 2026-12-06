@@ -1,27 +1,38 @@
-// E-mail history (src/services/mail.js): read from the signed-in person's own Gmail, only for
-// the addresses on one coordinator's or client's profile, tied to jobs by the subject, never
-// across people or companies, and never without a connection.
+// E-mail inside Metivo (src/services/mail.js): conversations are read from and sent with the
+// signed-in person's own Gmail, only those that belong to the job, coordinator or client on
+// screen, as plain text, never across people or companies, and never without a connection.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, testApp, person } from './helpers.mjs';
 import { createConnectors } from '../src/services/connections.js';
+import { withSystem } from '../src/db/tenant.js';
 
 const KEY = Buffer.from(new Uint8Array(32).fill(7)).toString('base64');
+const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
+const msg = (id, when, labels, headers, parts) => ({ id, threadId: 'x', internalDate: String(when), labelIds: labels, payload: { headers: Object.entries(headers).map(([name, value]) => ({ name, value })), parts } });
 
 async function setup() {
   const asked = [];
-  const box = {
-    m1: { id: 'm1', threadId: 't1', internalDate: String(Date.UTC(2026, 11, 4, 18)), labelIds: ['INBOX'], payload: { headers: [{ name: 'Subject', value: 'Re: UPS 6626 floor schedule' }, { name: 'From', value: 'Eddie Sample <eddie@example.com>' }] } },
-    m2: { id: 'm2', threadId: 't2', internalDate: String(Date.UTC(2026, 11, 2, 18)), labelIds: ['SENT'], payload: { headers: [{ name: 'subject', value: 'Lunch' }, { name: 'from', value: 'alice@example.com' }] } },
+  const sentRaw = [];
+  const threads = {
+    t1: { id: 't1', messages: [
+      msg('m1', Date.UTC(2026, 11, 3, 17), ['INBOX'], { Subject: 'UPS 6626 floor schedule', From: 'Eddie Sample <eddie@example.com>', To: 'alice@example.com', 'Message-ID': '<one@example.com>' }, [{ mimeType: 'text/plain', body: { data: b64url('Can you confirm the floor date?') } }]),
+      msg('m2', Date.UTC(2026, 11, 4, 16), ['INBOX'], { Subject: 'Re: UPS 6626 floor schedule', From: 'Eddie Sample <eddie@example.com>', To: 'alice@example.com', 'Message-ID': '<two@example.com>', References: '<one@example.com>' }, [
+        { mimeType: 'text/html', body: { data: b64url('<p>Thanks<script>alert(1)</script></p><p>Copy the <b>owner</b> &amp; me</p>') } },
+        { mimeType: 'application/pdf', filename: 'schedule-rev2.pdf', body: { attachmentId: 'a1' } },
+      ]),
+    ] },
+    t2: { id: 't2', messages: [msg('m3', Date.UTC(2026, 11, 2, 18), ['SENT'], { Subject: 'Lunch', From: 'alice@example.com', To: 'someone-else@example.com' }, [{ mimeType: 'text/plain', body: { data: b64url('Private') } }])] },
   };
-  const fakeGoogle = async (url) => {
+  const fakeGoogle = async (url, init) => {
     const u = String(url);
     asked.push(u);
-    if (u.includes('/messages?')) return new Response(JSON.stringify({ messages: [{ id: 'm1' }, { id: 'm2' }] }), { status: 200 });
-    if (u.includes('/messages/')) return new Response(JSON.stringify(box[u.split('/messages/')[1].split('?')[0]]), { status: 200 });
+    if (u.includes('/messages/send')) { sentRaw.push(JSON.parse(init.body)); return new Response(JSON.stringify({ id: 'new1', threadId: JSON.parse(init.body).threadId ?? 'tnew' }), { status: 200 }); }
+    if (u.includes('/threads?')) return new Response(JSON.stringify({ threads: [{ id: 't1' }] }), { status: 200 });
+    if (u.includes('/threads/')) { const t = threads[u.split('/threads/')[1].split('?')[0]]; return new Response(JSON.stringify(t ?? {}), { status: t ? 200 : 404 }); }
     if (u.includes('userinfo')) return new Response(JSON.stringify({ email: 'alice@example.com' }), { status: 200 });
-    return new Response(JSON.stringify({ access_token: 'a', refresh_token: 'r', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly' }), { status: 200 });
+    return new Response(JSON.stringify({ access_token: 'a', refresh_token: 'r', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send' }), { status: 200 });
   };
   const db = await freshDb();
   const connectors = createConnectors({ CONNECTIONS_KEY: KEY, GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret' }, fakeGoogle);
@@ -39,47 +50,115 @@ async function setup() {
   };
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626', coordinatorName: 'Eddie Sample', clientName: 'Sample Client', clientEmail: 'owner@example.com' })).body;
   await call('alice', 'PATCH', `/api/coordinators/${job.coordinatorId}`, { email: 'Eddie@Example.com' });
-  return { call, connect, job, asked };
+  return { db, call, connect, job, asked, sentRaw };
 }
 
-test('mail with a coordinator comes from the person’s own Gmail, headers only, tied to jobs', async () => {
+test('conversations are listed from the person’s own Gmail and tied to jobs', async () => {
   const { call, connect, job, asked } = await setup();
+  const pc = `/api/coordinators/${job.coordinatorId}/mail`;
   // Not connected yet: nothing is asked of Google.
-  assert.deepEqual((await call('alice', 'GET', `/api/coordinators/${job.coordinatorId}/mail`)).body, { connected: false, messages: [] });
+  assert.deepEqual((await call('alice', 'GET', pc)).body, { connected: false, to: ['eddie@example.com'], threads: [] });
   assert.equal(asked.length, 0);
 
   const url = await connect('alice');
   assert.match(url.searchParams.get('scope'), /gmail\.readonly/);
-  assert.doesNotMatch(url.searchParams.get('scope'), /gmail\.(modify|send|compose)|mail\.google\.com/);
-  const got = (await call('alice', 'GET', `/api/coordinators/${job.coordinatorId}/mail`)).body;
-  assert.equal(got.connected, true);
-  assert.deepEqual(got.messages, [
-    { id: 'm1', threadId: 't1', subject: 'Re: UPS 6626 floor schedule', from: 'Eddie Sample', sent: false, on: '2026-12-04', projectId: job.id, jobName: 'UPS 6626' },
-    { id: 'm2', threadId: 't2', subject: 'Lunch', from: 'alice@example.com', sent: true, on: '2026-12-02', projectId: null, jobName: null },
-  ]);
-  // Only that address is searched for, and only headers are fetched.
-  const search = new URL(asked.find((u) => u.includes('/messages?'))).searchParams.get('q');
-  assert.equal(search, '{from:eddie@example.com to:eddie@example.com cc:eddie@example.com}');
-  assert.ok(asked.filter((u) => u.includes('/messages/')).every((u) => u.includes('format=metadata')));
+  assert.match(url.searchParams.get('scope'), /gmail\.send/);
+  // Nothing that could change or delete mail is asked for.
+  assert.doesNotMatch(url.searchParams.get('scope'), /gmail\.(modify|compose|insert|settings)|mail\.google\.com/);
 
-  // A client's mail uses the addresses on its profile.
-  const client = (await call('alice', 'GET', `/api/clients/${job.clientId}/mail`)).body;
-  assert.equal(client.connected, true);
-  assert.match(new URL(asked.filter((u) => u.includes('/messages?')).pop()).searchParams.get('q'), /from:owner@example\.com/);
+  const got = (await call('alice', 'GET', pc)).body;
+  assert.deepEqual(got, { connected: true, to: ['eddie@example.com'], threads: [{ id: 't1', subject: 'UPS 6626 floor schedule', from: 'Eddie Sample', sent: false, on: '2026-12-04', count: 2, projectId: job.id, jobName: 'UPS 6626' }] });
+  const q = () => new URL(asked.filter((u) => u.includes('/threads?')).pop()).searchParams.get('q');
+  assert.equal(q(), '{from:eddie@example.com to:eddie@example.com cc:eddie@example.com}');
+  // The list asks for headers only.
+  assert.ok(asked.filter((u) => u.includes('/threads/')).every((u) => u.includes('format=metadata')));
+
+  // A client searches its addresses; a job searches its name in the subject.
+  assert.equal((await call('alice', 'GET', `/api/clients/${job.clientId}/mail`)).body.connected, true);
+  assert.match(q(), /from:owner@example\.com/);
+  const onJob = (await call('alice', 'GET', `/api/projects/${job.id}/mail`)).body;
+  assert.equal(q(), 'subject:"UPS 6626"');
+  assert.deepEqual(onJob.to, ['eddie@example.com']);
+});
+
+test('a conversation opens as plain text, and only where it belongs', async () => {
+  const { call, connect, job } = await setup();
+  await connect('alice');
+  const pc = `/api/coordinators/${job.coordinatorId}/mail`;
+  const got = (await call('alice', 'GET', `${pc}/t1`)).body;
+  assert.equal(got.subject, 'UPS 6626 floor schedule');
+  assert.deepEqual(got.replyTo, ['eddie@example.com']);
+  assert.deepEqual(got.messages.map((m) => [m.from, m.sent, m.at, m.attachments]), [['Eddie Sample', false, '2026-12-03T17:00:00.000Z', []], ['Eddie Sample', false, '2026-12-04T16:00:00.000Z', ['schedule-rev2.pdf']]]);
+  assert.equal(got.messages[0].text, 'Can you confirm the floor date?');
+  // HTML is reduced to its words: no tags, no script.
+  assert.equal(got.messages[1].text, 'Thanks\nCopy the owner & me');
+  // The same conversation through the job (its subject names the job).
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/mail/t1`)).status, 200);
+  // A conversation with nobody on this profile, or not about this job, is not found here.
+  assert.equal((await call('alice', 'GET', `${pc}/t2`)).status, 404);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/mail/t2`)).status, 404);
+  assert.equal((await call('alice', 'GET', `/api/clients/${job.clientId}/mail/t1`)).status, 404);
+  assert.equal((await call('alice', 'GET', `${pc}/nope`)).status, 404);
+  assert.equal((await call('alice', 'GET', `${pc}/..%2Fprofile`)).status, 404);
+});
+
+test('sending: checked addresses, one-line subject, replies stay in the conversation, and it is logged', async () => {
+  const { db, call, connect, job, sentRaw } = await setup();
+  await connect('alice');
+  const pc = `/api/coordinators/${job.coordinatorId}/mail`;
+  const decode = (raw) => Buffer.from(raw, 'base64url').toString('utf8');
+
+  for (const bad of [
+    { to: [], subject: 'Hi', text: 'x' },
+    { to: ['not an address'], subject: 'Hi', text: 'x' },
+    { to: ['eddie@example.com', 'x@example.com\r\nBcc: boss@example.com'], subject: 'Hi', text: 'x' },
+    { to: ['eddie@example.com'], subject: '', text: 'x' },
+    { to: ['eddie@example.com'], subject: 'Hi', text: '  ' },
+    { to: Array.from({ length: 11 }, (_, i) => `p${i}@example.com`), subject: 'Hi', text: 'x' },
+  ]) assert.equal((await call('alice', 'POST', pc, bad)).status, 400);
+  assert.equal(sentRaw.length, 0);
+
+  // A new message. A line break typed into the subject cannot add a header.
+  const made = await call('alice', 'POST', pc, { to: 'eddie@example.com', cc: ['owner@example.com'], subject: 'UPS 6626 update\r\nBcc: boss@example.com', text: 'Floor is set for Jan 7.' });
+  assert.equal(made.status, 200);
+  assert.equal(made.body.threadId, 'tnew');
+  const first = decode(sentRaw[0].raw);
+  assert.match(first, /^To: eddie@example\.com\r\nCc: owner@example\.com\r\nSubject: =\?UTF-8\?B\?/);
+  assert.doesNotMatch(first.split('\r\n\r\n')[0], /^Bcc:/m);
+  assert.equal(Buffer.from(first.split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8'), 'Floor is set for Jan 7.');
+  assert.equal(sentRaw[0].threadId, undefined);
+
+  // A reply joins the conversation and names the message it answers.
+  assert.equal((await call('alice', 'POST', pc, { to: ['eddie@example.com'], subject: 'Re: UPS 6626 floor schedule', text: 'Will do.', threadId: 't1' })).status, 200);
+  assert.equal(sentRaw[1].threadId, 't1');
+  assert.match(decode(sentRaw[1].raw), /In-Reply-To: <two@example\.com>\r\nReferences: <one@example\.com> <two@example\.com>/);
+  // Not a conversation of this profile: nothing is sent.
+  assert.equal((await call('alice', 'POST', pc, { to: ['eddie@example.com'], subject: 'Re: Lunch', text: 'x', threadId: 't2' })).status, 404);
+  assert.equal(sentRaw.length, 2);
+
+  // Each send is in the audit log, without the text.
+  const log = (await withSystem(db, (tx) => tx.query(`SELECT target, detail FROM audit_log WHERE action = 'mail.sent' ORDER BY created_at`))).rows;
+  assert.deepEqual(log.map((r) => [r.target, r.detail.recipients, r.detail.reply]), [['UPS 6626 update Bcc: boss@example.com', 2, false], ['Re: UPS 6626 floor schedule', 1, true]]);
+  assert.ok(!JSON.stringify(log).includes('Jan 7'));
 });
 
 test('a mailbox is personal, and crew and other companies get nothing', async () => {
-  const { call, connect, job, asked } = await setup();
+  const { call, connect, job, asked, sentRaw } = await setup();
   await connect('alice');
   asked.length = 0;
+  const pc = `/api/coordinators/${job.coordinatorId}/mail`;
   // Pam runs jobs in the same company but has not connected her own Gmail: Alice's is not used.
-  assert.deepEqual((await call('pam', 'GET', `/api/coordinators/${job.coordinatorId}/mail`)).body, { connected: false, messages: [] });
+  assert.equal((await call('pam', 'GET', pc)).body.connected, false);
+  assert.equal((await call('pam', 'GET', `${pc}/t1`)).status, 409);
+  assert.equal((await call('pam', 'POST', pc, { to: ['eddie@example.com'], subject: 'Hi', text: 'x' })).status, 409);
+  for (const path of [pc, `${pc}/t1`, `/api/clients/${job.clientId}/mail`, `/api/projects/${job.id}/mail`]) {
+    assert.equal((await call('carl', 'GET', path)).status, 403);
+    assert.equal((await call('bob', 'GET', path)).status, 404);
+  }
+  assert.equal((await call('carl', 'POST', pc, { to: ['eddie@example.com'], subject: 'Hi', text: 'x' })).status, 403);
+  assert.equal((await call('bob', 'POST', pc, { to: ['eddie@example.com'], subject: 'Hi', text: 'x' })).status, 404);
   assert.equal(asked.length, 0);
-  assert.equal((await call('carl', 'GET', `/api/coordinators/${job.coordinatorId}/mail`)).status, 403);
-  assert.equal((await call('carl', 'GET', `/api/clients/${job.clientId}/mail`)).status, 403);
-  assert.equal((await call('bob', 'GET', `/api/coordinators/${job.coordinatorId}/mail`)).status, 404);
-  assert.equal((await call('bob', 'GET', `/api/clients/${job.clientId}/mail`)).status, 404);
-  assert.equal(asked.length, 0);
+  assert.equal(sentRaw.length, 0);
 });
 
 test('an address that is not a plain address is never searched for', async () => {
@@ -87,6 +166,6 @@ test('an address that is not a plain address is never searched for', async () =>
   await connect('alice');
   await call('alice', 'PATCH', `/api/coordinators/${job.coordinatorId}`, { email: 'x@example.com} in:anywhere {from:boss@example.com' });
   asked.length = 0;
-  assert.deepEqual((await call('alice', 'GET', `/api/coordinators/${job.coordinatorId}/mail`)).body, { connected: true, messages: [] });
-  assert.ok(!asked.some((u) => u.includes('/messages')));
+  assert.deepEqual((await call('alice', 'GET', `/api/coordinators/${job.coordinatorId}/mail`)).body, { connected: true, to: [], threads: [] });
+  assert.ok(!asked.some((u) => u.includes('/threads')));
 });

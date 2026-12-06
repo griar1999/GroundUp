@@ -59,7 +59,8 @@ const DEV_BOOKS = {
   Bill: [{ Id: '70', VendorRef: { name: 'Supply house' }, TxnDate: '2026-11-20', Line: [{ Id: '1', Amount: 9410.15, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Materials' } } }] }],
   Purchase: [{ Id: '81', PaymentType: 'CreditCard', EntityRef: { name: 'Home Depot' }, TxnDate: '2026-11-20', TotalAmt: 1284.37, Line: [{ Id: '1', Amount: 1284.37, AccountBasedExpenseLineDetail: { AccountRef: { name: 'Materials' } } }] }, { Id: '80', PaymentType: 'Check', DocNumber: '2291', EntityRef: { name: 'Sparks Electric' }, TotalAmt: 7600, TxnDate: '2026-11-25', Line: [{ Id: '1', Amount: 7600, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Subcontractors' } } }] }],
 };
-const devFetch = async (address) => {
+const DEV_MAIL = new Map();
+const devFetch = async (address, init) => {
   const url = String(address);
   if (url.includes('/query?')) {
     const sql = new URL(url).searchParams.get('query');
@@ -79,12 +80,39 @@ const devFetch = async (address) => {
     ];
     return new Response(JSON.stringify({ data: { me: { account: { name: 'Dev Monday' } }, assets: [{ id: '501', public_url: 'https://monday-files.example/501', file_size: 21 }], boards: [{ id: '77', name: 'UPS Projects', items_count: 2, type: 'board', items_page: { cursor: null, items } }] } }), { status: 200 });
   }
+  // Stand-in Gmail: two conversations about the sample job; whatever is sent joins or starts one.
+  if (url.includes('gmail.googleapis.com')) {
+    const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
+    const message = (id, at, labels, subject, from, text, files = []) => ({ id, internalDate: String(Date.parse(at)), labelIds: labels, payload: { headers: [{ name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'To', value: 'dev@example.com' }, { name: 'Message-ID', value: `<${id}@example.com>` }], parts: [{ mimeType: 'text/plain', body: { data: b64url(text) } }, ...files.map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } });
+    if (url.includes('/messages/send')) {
+      const body = JSON.parse(init.body);
+      const raw = Buffer.from(body.raw, 'base64url').toString('utf8');
+      const text = Buffer.from(raw.split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8');
+      const id = body.threadId ?? `dev${DEV_MAIL.size + 1}`;
+      const made = message(`s${Date.now()}`, new Date().toISOString(), ['SENT'], body.threadId ? `Re: ${DEV_MAIL.get(id)[0].payload.headers[0].value}` : 'UPS 6626 - sent from Metivo', 'dev@example.com', text);
+      made.payload.headers[2].value = 'eddie@example.com';
+      DEV_MAIL.set(id, [...(DEV_MAIL.get(id) ?? []), made]);
+      return new Response(JSON.stringify({ id: made.id, threadId: id }), { status: 200 });
+    }
+    if (DEV_MAIL.size === 0) {
+      DEV_MAIL.set('dev1', [
+        message('m1', '2026-12-03T17:12:00Z', ['INBOX'], 'UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Can you confirm the floor install date for store 6626? The franchisee is asking.'),
+        message('m2', '2026-12-03T18:40:00Z', ['SENT'], 'Re: UPS 6626 floor schedule', 'dev@example.com', 'Floor is scheduled for Jan 7. I will send the updated schedule today.'),
+        message('m3', '2026-12-04T16:05:00Z', ['INBOX'], 'Re: UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Perfect, thank you. Please copy the owner on the schedule.', ['schedule-rev2.pdf']),
+      ]);
+      DEV_MAIL.set('dev2', [message('m4', '2026-12-02T18:00:00Z', ['SENT'], 'UPS 6626 permit update', 'dev@example.com', 'Permits were approved this morning.')]);
+      DEV_MAIL.get('dev2')[0].payload.headers[2].value = 'eddie@example.com';
+    }
+    if (url.includes('/threads?')) return new Response(JSON.stringify({ threads: [...DEV_MAIL.keys()].map((id) => ({ id })) }), { status: 200 });
+    const id = url.split('/threads/')[1]?.split('?')[0];
+    return DEV_MAIL.has(id) ? new Response(JSON.stringify({ id, messages: DEV_MAIL.get(id) }), { status: 200 }) : new Response('{}', { status: 404 });
+  }
   // Stand-in Google: one spreadsheet with a Checks tab.
   if (url.includes('sheets.googleapis.com') && url.includes('/values/')) return new Response(JSON.stringify({ values: [['Timestamp', 'Check #', 'Amount:', 'Category', 'Payable:', 'Description:', 'Invoice #', 'Project'], ['11/25/2026', '2291', '$7,600.00', 'Subcontractors', 'Sparks Electric', 'Rough-in', '881', 'UPS2318'], ['11/28/2026', '2292', '$950.00', 'Rent', 'Cardinal Capital', '', '', ''], ['', '', '', '', 'No amount', '', '', '']] }), { status: 200 });
   if (url.includes('sheets.googleapis.com')) return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: 'Checks' } }] }), { status: 200 });
   if (url.includes('userinfo')) return new Response(JSON.stringify({ email: 'dev@example.com' }), { status: 200 });
   if (url.includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Dev Books, Inc' } }), { status: 200 });
-  return new Response(JSON.stringify(url.includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev' }), { status: 200 });
+  return new Response(JSON.stringify(url.includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send' }), { status: 200 });
 };
 const connectors = createConnectors(
   { CONNECTIONS_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'), DROPBOX_CLIENT_ID: 'dev', DROPBOX_CLIENT_SECRET: 'dev', QUICKBOOKS_CLIENT_ID: 'dev', QUICKBOOKS_CLIENT_SECRET: 'dev', GOOGLE_CLIENT_ID: 'dev', GOOGLE_CLIENT_SECRET: 'dev', MONDAY_CLIENT_ID: 'dev', MONDAY_CLIENT_SECRET: 'dev' },

@@ -672,15 +672,25 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
   app.get('/api/coordinators/:id', tenant('projects.edit', (c, tx) => coordinators.getCoordinator(tx, idParam(c, 'coordinator_not_found'))));
   app.patch('/api/coordinators/:id', tenant('projects.edit', async (c, tx, ctx) => coordinators.updateCoordinator(tx, ctx, idParam(c, 'coordinator_not_found'), coordinatorInput(await jsonBody(c)))));
   app.delete('/api/coordinators/:id', tenant('projects.edit', async (c, tx, ctx) => { await coordinators.deleteCoordinator(tx, ctx, idParam(c, 'coordinator_not_found')); }));
-  // E-mail with a coordinator or client, read from the signed-in person's own Gmail and never
-  // stored (src/services/mail.js). The service looks the profile up under row-level security.
+  // E-mail of a job, coordinator or client, read from and sent with the signed-in person's own
+  // Gmail and never stored (src/services/mail.js). The service looks the record up under
+  // row-level security and checks a conversation belongs to it before opening or answering it.
   const mailPerson = async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     return ctx;
   };
-  app.get('/api/coordinators/:id/mail', async (c) => c.json(await mail.coordinatorMail({ db, connectors }, await mailPerson(c), idParam(c, 'coordinator_not_found'))));
-  app.get('/api/clients/:id/mail', async (c) => c.json(await mail.clientMail({ db, connectors }, await mailPerson(c), idParam(c, 'client_not_found'))));
+  // The same three routes for a job, a coordinator and a client: the list, one conversation,
+  // and sending (a new message, or an answer when the body names a conversation).
+  for (const [path, kind, missing] of [['projects', 'project', 'project_not_found'], ['coordinators', 'coordinator', 'coordinator_not_found'], ['clients', 'client', 'client_not_found']]) {
+    app.get(`/api/${path}/:id/mail`, async (c) => c.json(await mail.listMail({ db, connectors }, await mailPerson(c), kind, idParam(c, missing))));
+    app.get(`/api/${path}/:id/mail/:threadId`, async (c) => c.json(await mail.readMail({ db, connectors }, await mailPerson(c), kind, idParam(c, missing), c.req.param('threadId'))));
+    app.post(`/api/${path}/:id/mail`, async (c) => {
+      const ctx = await mailPerson(c);
+      const body = await jsonBody(c);
+      return c.json(await mail.sendMail({ db, connectors }, ctx, kind, idParam(c, missing), { to: body.to, cc: body.cc, subject: body.subject, text: body.text, threadId: body.threadId }));
+    });
+  }
 
   app.get('/api/clients', tenant('projects.edit', (c, tx, ctx) => clients.listClients(tx, ctx)));
   app.post('/api/clients', tenant('projects.edit', async (c, tx, ctx) => clients.createClient(tx, ctx, clientInput(await jsonBody(c)))));

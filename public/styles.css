@@ -1113,3 +1113,16 @@ a.db-seg { text-decoration: none; }
 .subtabs.many { overflow-x: auto; scrollbar-width: none; }
 .subtabs.many::-webkit-scrollbar { display: none; }
 .subtabs.many button { flex: 1 0 auto; padding: 0 10px; }
+
+/* --- E-mail card (mailCard): conversation list, one conversation, and the form to write --- */
+.mail-head { gap: 4px; }
+.mail-head .icon-btn:first-child { margin-left: -10px; }
+.mail-subject { flex: 1 1 0; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
+.mail-msg { display: grid; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.mail-msg:last-child { border-bottom: 0; }
+.mail-msg small { color: var(--muted); font-size: 12.5px; }
+.mail-msg p { margin: 0; font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* What this mailbox sent. */
+.mail-msg.me { margin: 6px 0; padding: 10px; border-bottom: 0; border-radius: 10px; background: #eef4ff; }
+.mail-files { display: flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
+.mail-files svg { flex: none; width: 14px; height: 14px; }

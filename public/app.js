@@ -274,7 +274,7 @@ function welcomeScreen(hasInvite) {
           'p',
           { class: 'hero-lead' },
           hasInvite
-            ? 'Sign in, or create your account with the email address the invitation was sent to.'
+            ? 'New here? Create your account with the e-mail address the invitation was sent to. Already have one? Sign in.'
             : 'Every job in one place, from the first bid to the last payment.',
         ),
         !hasInvite &&
@@ -288,8 +288,11 @@ function welcomeScreen(hasInvite) {
         el(
           'div',
           { class: 'actions' },
-          el('a', { class: 'button primary', href: '/auth/login' }, 'Sign in'),
-          el('a', { class: 'button', href: '/auth/signup' }, 'Create account'),
+          // Someone arriving by invitation usually has no account yet, so creating one comes first;
+          // signing in to an account that does not exist only answers "invalid e-mail or password".
+          ...(hasInvite
+            ? [el('a', { class: 'button primary', href: '/auth/signup' }, 'Create account'), el('a', { class: 'button', href: '/auth/login' }, 'Sign in')]
+            : [el('a', { class: 'button primary', href: '/auth/login' }, 'Sign in'), el('a', { class: 'button', href: '/auth/signup' }, 'Create account')]),
         ),
         el(
           'label',

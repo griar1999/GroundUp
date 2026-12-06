@@ -5482,7 +5482,7 @@ async function checksScreen(me, message) {
 // filled in by the server when the email goes out (src/services/templates.js,
 // which also holds the same two field lists). Reads/writes /api/templates.
 
-const DOCUMENT_FIELDS = ['Client', 'Client PM', 'Job name', 'Job number', 'Job address', 'Company', 'Today', 'Contract total', 'Amount', 'New contract total', 'Description'];
+const DOCUMENT_FIELDS = ['Client', 'Client PM', 'Job name', 'Job number', 'Job address', 'Company', 'Company address', 'Today', 'Contract total', 'Amount', 'New contract total', 'Description'];
 const MESSAGE_FIELDS = {
   signature_request: ['Client', 'Company', 'Document'],
   invoice: ['Client', 'Company', 'Job name', 'Invoice number', 'Payment', 'Amount'],
@@ -5508,6 +5508,8 @@ function fillTemplate(text, job, money) {
     'Job number': job.jobNumber,
     'Job address': place,
     Company: session.current.companyName,
+    // The company's own address from Settings > Company, on one line (a change order opens with it).
+    'Company address': session.current.companyAddress,
     Today: new Date().toLocaleDateString(undefined, { dateStyle: 'long' }),
     'Contract total': money?.contractAmountCents != null ? dollars(money.contractAmountCents) : '',
   });

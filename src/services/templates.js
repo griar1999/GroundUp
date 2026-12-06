@@ -16,7 +16,7 @@
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
 
-export const DOCUMENT_FIELDS = ['Client', 'Client PM', 'Job name', 'Job number', 'Job address', 'Company', 'Today', 'Contract total', 'Amount', 'New contract total', 'Description'];
+export const DOCUMENT_FIELDS = ['Client', 'Client PM', 'Job name', 'Job number', 'Job address', 'Company', 'Company address', 'Today', 'Contract total', 'Amount', 'New contract total', 'Description'];
 // Which fields each email occasion can use. Mirrored by MESSAGE_FIELDS in public/app.js.
 export const MESSAGE_FIELDS = {
   signature_request: ['Client', 'Company', 'Document'],

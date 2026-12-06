@@ -37,7 +37,7 @@ async function setup({ mode = 'auto' } = {}) {
 test('lines made from milestones remember their step; settings are the owner\'s', async () => {
   const { call, lines, step } = await setup();
   assert.deepEqual(lines.map((l) => l.invoiceStep), ['', step.label]);
-  assert.deepEqual((await call('alice', 'GET', '/api/settings/invoicing')).body, { mode: 'auto', reminderDays: 3, nextNumber: 1001, note: '' });
+  assert.deepEqual((await call('alice', 'GET', '/api/settings/invoicing')).body, { mode: 'auto', reminderDays: 3, nextNumber: 1001, note: '', markupPercent: 10 });
   assert.equal((await call('pam', 'GET', '/api/settings/invoicing')).status, 403);
   assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'sometimes', reminderDays: 3 })).status, 400);
   assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'auto', reminderDays: 4 })).status, 400);

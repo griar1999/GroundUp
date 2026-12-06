@@ -47,14 +47,16 @@ const INVOICE_COLUMNS = `id, payment_id AS "paymentId", number, status, to_char(
 // --- Settings (inside the company's transaction) -----------------------------------
 
 // "note": the company's own words at the foot of every invoice (how to pay); see 0045.
-const SETTINGS = 'invoice_mode AS mode, reminder_days AS "reminderDays", next_invoice_number AS "nextNumber", invoice_note AS note';
+const SETTINGS = 'invoice_mode AS mode, reminder_days AS "reminderDays", next_invoice_number AS "nextNumber", invoice_note AS note, markup_percent::float8 AS "markupPercent"';
 
 export async function getSettings(tx) {
   return (await tx.query(`SELECT ${SETTINGS} FROM companies`)).rows[0];
 }
 
 /** Owner only, like the other company details; row-level security agrees. */
-export async function updateSettings(tx, ctx, { mode, reminderDays, nextNumber, note }) {
+export async function updateSettings(tx, ctx, { mode, reminderDays, nextNumber, note, markupPercent }) {
+  // The usual markup on materials billed through a change order (0048); each change order can still use another.
+  if (markupPercent !== undefined && !(typeof markupPercent === 'number' && markupPercent >= 0 && markupPercent <= 500)) throw new HttpError(400, 'invalid_invoicing', 'Enter the markup as a percentage from 0 to 500.');
   if (note !== undefined && (typeof note !== 'string' || note.length > 1000)) throw new HttpError(400, 'invalid_invoicing', 'The payment instructions can be up to 1,000 characters.');
   if (ctx.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only an owner can change how invoices are sent.');
   if (!['auto', 'approval'].includes(mode)) throw new HttpError(400, 'invalid_invoicing', 'Choose how invoices are sent.');
@@ -68,8 +70,8 @@ export async function updateSettings(tx, ctx, { mode, reminderDays, nextNumber, 
     if (used !== null && nextNumber <= used) throw new HttpError(400, 'number_used', `Invoice ${used} already exists. Choose a number above it.`);
   }
   const { rows } = await tx.query(
-    `UPDATE companies SET invoice_mode = $1, reminder_days = $2, next_invoice_number = COALESCE($4, next_invoice_number), invoice_note = COALESCE($5, invoice_note) WHERE id = $3 RETURNING ${SETTINGS}`,
-    [mode, reminderDays, ctx.companyId, nextNumber ?? null, note === undefined ? null : note.trim()],
+    `UPDATE companies SET invoice_mode = $1, reminder_days = $2, next_invoice_number = COALESCE($4, next_invoice_number), invoice_note = COALESCE($5, invoice_note), markup_percent = COALESCE($6, markup_percent) WHERE id = $3 RETURNING ${SETTINGS}`,
+    [mode, reminderDays, ctx.companyId, nextNumber ?? null, note === undefined ? null : note.trim(), markupPercent ?? null],
   );
   if (rows.length === 0) throw new HttpError(403, 'forbidden', 'Only an owner can change how invoices are sent.');
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invoicing.updated', target: `${mode}, ${reminderDays} days` });
@@ -205,13 +207,18 @@ export async function projectInReach(tx, projectId) {
  */
 async function figures(sys, companyId, { projectId, paymentId, jobName }) {
   const lines = (await sys.query(
-    `SELECT id, title, amount_cents::float8 AS "amountCents", paid_cents::float8 AS "paidCents", is_change_order AS "isChangeOrder"
+    `SELECT id, title, amount_cents::float8 AS "amountCents", paid_cents::float8 AS "paidCents", is_change_order AS "isChangeOrder", items
        FROM project_payments WHERE company_id = $1 AND project_id = $2 ORDER BY sort_order, created_at`,
     [companyId, projectId],
   )).rows;
+  // A change order priced from receipt items lists each item with its quantity and the rate the client is charged
+  // (cost plus markup; the markup itself is never sent to the client's page). Any other line is one row.
+  const rowsOf = (l, product) => (Array.isArray(l.items) && l.items.length > 0
+    ? l.items.map((i) => ({ product, description: i.description, qty: i.qty, rateCents: i.rateCents, amountCents: Math.round(i.qty * i.rateCents) }))
+    : [{ product, description: l.title, amountCents: l.amountCents }]);
   if (paymentId) {
     const line = lines.find((l) => l.id === paymentId);
-    return { lines: [{ product: line.isChangeOrder ? 'Change Order' : 'Payment', description: line.title, amountCents: line.amountCents }], totalCents: line.amountCents, paidCents: line.paidCents };
+    return { lines: rowsOf(line, line.isChangeOrder ? 'Change Order' : 'Payment'), totalCents: line.amountCents, paidCents: line.paidCents };
   }
   const contract = (await sys.query('SELECT contract_amount_cents::float8 AS cents FROM project_money WHERE company_id = $1 AND project_id = $2', [companyId, projectId])).rows[0]?.cents ?? null;
   const changes = lines.filter((l) => l.isChangeOrder);
@@ -221,7 +228,7 @@ async function figures(sys, companyId, { projectId, paymentId, jobName }) {
   // (a deposit invoiced and paid there before the job's lines existed). The Money tab adds the two the same way.
   const inBooks = (await sys.query('SELECT COALESCE(sum(total_cents - balance_cents), 0)::float8 AS cents FROM qb_invoices WHERE company_id = $1 AND project_id = $2', [companyId, projectId])).rows[0].cents;
   return {
-    lines: [{ product: 'Contract', description: jobName, amountCents: totalCents - sum(changes) }, ...changes.map((l) => ({ product: 'Change Order', description: l.title, amountCents: l.amountCents }))],
+    lines: [{ product: 'Contract', description: jobName, amountCents: totalCents - sum(changes) }, ...changes.flatMap((l) => rowsOf(l, 'Change Order'))],
     totalCents,
     paidCents: Math.min(totalCents, lines.reduce((total, l) => total + l.paidCents, 0) + inBooks),
   };

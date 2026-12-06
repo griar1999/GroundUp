@@ -184,7 +184,9 @@ export async function jobReceipts(tx, projectId) {
        FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id WHERE r.project_id = $1 ORDER BY r.receipt_date, r.created_at, l.sort_order`,
     [projectId],
   )).rows;
-  return { receipts, lines };
+  // The company's usual markup on materials, as the starting figure when items go on a change order.
+  const markupPercent = (await tx.query('SELECT markup_percent::float8 AS m FROM companies')).rows[0]?.m ?? 10;
+  return { receipts, lines, markupPercent };
 }
 
 /** A name reduced to letters and digits, so small differences in typing do not make two items (or two suppliers). */

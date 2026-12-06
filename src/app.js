@@ -535,7 +535,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   app.post('/api/projects/:id/payments', tenant('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return money.addPayment(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, amountCents: body.amountCents, changeOrder: body.changeOrder ?? false });
+    return money.addPayment(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, amountCents: body.amountCents, changeOrder: body.changeOrder ?? false, receiptLineIds: body.receiptLineIds, markupPercent: body.markupPercent });
   }));
 
   // Money received from the client, recorded against the job's payment lines.
@@ -1056,7 +1056,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   app.put('/api/settings/invoicing', tenant('settings.manage', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    return invoices.updateSettings(tx, ctx, { mode: body.mode, reminderDays: body.reminderDays, nextNumber: body.nextNumber, note: body.note });
+    return invoices.updateSettings(tx, ctx, { mode: body.mode, reminderDays: body.reminderDays, nextNumber: body.nextNumber, note: body.note, markupPercent: body.markupPercent });
   }));
 
   app.get('/api/projects/:id/invoices', tenant('financials.view', (c, tx) => invoices.listInvoices(tx, idParam(c, 'project_not_found'))));

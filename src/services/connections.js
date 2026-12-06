@@ -224,12 +224,13 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
     },
     // Gmail, with the same Google sign-in app as Drive. Personal: each person connects their own
-    // mailbox (see PROVIDERS). Two permissions: gmail.readonly to list and read conversations and
-    // gmail.send to send; nothing in the mailbox can be changed or deleted with them. Used by
-    // src/services/mail.js for the E-mail tabs of jobs, coordinators and clients.
+    // mailbox (see PROVIDERS). Three permissions: gmail.readonly to list and read conversations,
+    // gmail.send to send, and gmail.modify to mark read, star, archive and move to Trash (it
+    // cannot delete mail for good). Used by src/services/mail.js (E-mail tabs of jobs,
+    // coordinators and clients) and src/services/mailbox.js (the Mail section and its index).
     gmail: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && {
       authorize: (state, redirect) =>
-        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
       async exchange(code, redirect) {
         const res = await fetchFn('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -277,6 +278,102 @@ export function createConnectors(env = {}, fetchFn = fetch) {
           return { id: String(t.id), subject: gmailHeader(all[0], 'subject'), from: gmailHeader(last, 'from'), sent: (last.labelIds ?? []).includes('SENT'), on: gmailWhen(last)?.slice(0, 10) ?? null, count: all.length };
         }));
         return out.filter(Boolean);
+      },
+      /** The mailbox's address and Gmail's marker for "everything up to now" (the start of a sync). */
+      async profile(tokens) {
+        const res = await fetchFn('https://gmail.googleapis.com/gmail/v1/users/me/profile', { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (!res.ok) throw gmailRefused(res.status);
+        const me = await res.json();
+        return { email: String(me.emailAddress ?? '').toLowerCase(), historyId: String(me.historyId ?? '') };
+      },
+      /** Read-only: one page of conversation ids for a search, as { ids, next } (next is the cursor of the following page, or null). */
+      async threadIds(tokens, { q = '', pageToken = null, max = 50 } = {}) {
+        const query = new URLSearchParams({ maxResults: String(max) });
+        if (q) query.set('q', q);
+        if (pageToken) query.set('pageToken', pageToken);
+        const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/threads?${query}`, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (!res.ok) throw gmailRefused(res.status);
+        const body = await res.json();
+        return { ids: (body.threads ?? []).map((t) => String(t.id)), next: body.nextPageToken ? String(body.nextPageToken) : null };
+      },
+      /**
+       * Read-only: what the Mail list shows of one conversation, from headers
+       * only: { id, subject, snippet, senders, addresses, lastAt, count, unread,
+       * starred, labels }. `senders` reads like Gmail's list ("me, Dana Sample");
+       * `addresses` are all From/To/Cc addresses, lower case. null when the
+       * conversation is gone from the mailbox.
+       */
+      async threadMeta(tokens, id) {
+        const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc`, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (res.status === 404) return null;
+        if (!res.ok) throw gmailRefused(res.status);
+        const t = await res.json();
+        const all = t.messages ?? [];
+        if (all.length === 0) return null;
+        const last = all[all.length - 1];
+        const has = (label) => all.some((m) => (m.labelIds ?? []).includes(label));
+        const name = (m) => { const from = gmailHeader(m, 'from').trim(); return (from.match(/^"?([^"<]*?)"?\s*<[^>]*>$/)?.[1] || from.replace(/[<>]/g, '')).trim(); };
+        const names = [...new Set(all.map((m) => ((m.labelIds ?? []).includes('SENT') ? 'me' : name(m))).filter(Boolean))];
+        const addresses = [...new Set(all.flatMap((m) => ['from', 'to', 'cc'].flatMap((h) => gmailHeader(m, h).match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g) ?? [])).map((a) => a.toLowerCase()))];
+        return {
+          id: String(t.id),
+          subject: gmailHeader(all[0], 'subject'),
+          snippet: String(last.snippet ?? ''),
+          senders: names.slice(0, 3).join(', '),
+          addresses: addresses.slice(0, 50),
+          lastAt: gmailWhen(last),
+          count: all.length,
+          unread: has('UNREAD'),
+          starred: has('STARRED'),
+          labels: [...new Set(all.flatMap((m) => m.labelIds ?? []))].map(String).slice(0, 50),
+        };
+      },
+      /**
+       * Read-only: which conversations changed since a history marker, oldest
+       * change first, stopping once `max` conversations are collected, as
+       * { ids, historyId } where historyId is the marker to continue from.
+       * null when Gmail no longer keeps history that far back (the caller
+       * starts over).
+       */
+      async history(tokens, startHistoryId, max) {
+        const ids = [];
+        let marker = String(startHistoryId);
+        let pageToken = null;
+        for (let page = 0; page < 5; page += 1) {
+          const query = new URLSearchParams({ startHistoryId: String(startHistoryId), maxResults: '100' });
+          if (pageToken) query.set('pageToken', pageToken);
+          const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/history?${query}`, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+          if (res.status === 404) return null;
+          if (!res.ok) throw gmailRefused(res.status);
+          const body = await res.json();
+          for (const record of body.history ?? []) {
+            const touched = [...(record.messages ?? []), ...(record.messagesAdded ?? []).map((x) => x.message), ...(record.messagesDeleted ?? []).map((x) => x.message), ...(record.labelsAdded ?? []).map((x) => x.message), ...(record.labelsRemoved ?? []).map((x) => x.message)]
+              .map((m) => m?.threadId).filter(Boolean).map(String);
+            const fresh = [...new Set(touched)].filter((id) => !ids.includes(id));
+            // A record is taken whole or not at all, so the marker never skips a change.
+            if (ids.length + fresh.length > max && ids.length > 0) return { ids, historyId: marker };
+            ids.push(...fresh);
+            marker = String(record.id);
+          }
+          pageToken = body.nextPageToken ?? null;
+          if (!pageToken) return { ids, historyId: String(body.historyId ?? marker) };
+        }
+        return { ids, historyId: marker };
+      },
+      /**
+       * Changes a conversation's labels (mark read: remove UNREAD; star: add
+       * STARRED; archive: remove INBOX) or moves it to or out of Trash. Nothing
+       * is ever deleted for good. A mailbox connected before this permission
+       * was added answers 403: the caller asks the person to connect again.
+       */
+      async modify(tokens, id, { add = [], remove = [], trash = null }) {
+        const base = `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(id)}`;
+        const res = trash === null
+          ? await fetchFn(`${base}/modify`, { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ addLabelIds: add, removeLabelIds: remove }) })
+          : await fetchFn(`${base}/${trash ? 'trash' : 'untrash'}`, { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (res.status === 403) throw new HttpError(409, 'mail_reconnect', 'Connect Gmail again to allow this.');
+        if (res.status === 404) throw new HttpError(404, 'mail_not_found');
+        if (!res.ok) throw gmailRefused(res.status);
       },
       /**
        * Read-only: one conversation in full, oldest message first, as
@@ -539,6 +636,11 @@ export async function disconnect(sys, ctx, provider, connectors) {
     [ctx.companyId, provider, p.personal ? ctx.userId : null],
   );
   if (rows.length === 0) throw new HttpError(409, 'not_connected', `${p.label} is not connected.`);
+  // The Mail section's index of this mailbox (0040) goes with the connection.
+  if (provider === 'gmail') {
+    await sys.query('DELETE FROM mail_threads WHERE company_id = $1 AND user_id = $2', [ctx.companyId, ctx.userId]);
+    await sys.query('DELETE FROM mail_sync WHERE company_id = $1 AND user_id = $2', [ctx.companyId, ctx.userId]);
+  }
   await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'connection.disconnected', target: p.label });
   return async () => {
     const app = connectors.app(provider);

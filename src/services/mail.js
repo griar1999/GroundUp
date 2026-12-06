@@ -55,6 +55,8 @@ const plainAddresses = (list) => [...new Set((list ?? []).map((a) => lower(a).tr
  */
 async function scopeOf(db, ctx, kind, id) {
   return withTenant(db, ctx, async (tx) => {
+    // The Mail section: the person's whole own mailbox, tied to any open job by its subject.
+    if (kind === 'mailbox') return { all: true, to: [], jobs: (await tx.query('SELECT id, name FROM projects WHERE archived_at IS NULL')).rows };
     if (kind === 'coordinator') {
       const who = (await tx.query('SELECT email FROM coordinators WHERE id = $1', [id])).rows[0];
       if (!who) throw new HttpError(404, 'coordinator_not_found');
@@ -93,6 +95,7 @@ function searchFor(scope) {
 /** Whether a conversation (its messages) belongs to this screen. */
 function belongs(scope, messages) {
   if (messages.length === 0) return false;
+  if (scope.all) return true;
   if (scope.addresses) return messages.some((m) => [m.from, m.to, m.cc].flatMap(addressesIn).some((a) => scope.addresses.includes(a)));
   return messages.some((m) => lower(m.subject).includes(lower(scope.jobName)));
 }
@@ -102,7 +105,7 @@ function belongs(scope, messages) {
  * The system path has no row-level security, so the company and the person
  * are named in the query.
  */
-async function mailbox({ db, connectors }, ctx) {
+export async function mailbox({ db, connectors }, ctx) {
   const app = connectors.app('gmail');
   if (!app) return null;
   const row = (await withSystem(db, (sys) => sys.query(
@@ -164,6 +167,7 @@ export async function readMail(deps, ctx, kind, id, threadId) {
   return {
     id: threadId,
     subject: String(messages[0].subject ?? '').slice(0, 300),
+    hasAttachment: messages.some((m) => m.attachments.length > 0),
     replyTo,
     messages: messages.map((m) => ({ id: m.id, from: fromName(m.from), sent: m.sent, at: m.at, text: m.text, attachments: m.attachments })),
   };

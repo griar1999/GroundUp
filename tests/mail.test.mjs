@@ -63,8 +63,8 @@ test('conversations are listed from the person’s own Gmail and tied to jobs', 
   const url = await connect('alice');
   assert.match(url.searchParams.get('scope'), /gmail\.readonly/);
   assert.match(url.searchParams.get('scope'), /gmail\.send/);
-  // Nothing that could change or delete mail is asked for.
-  assert.doesNotMatch(url.searchParams.get('scope'), /gmail\.(modify|compose|insert|settings)|mail\.google\.com/);
+  // The full-mailbox permission, which could delete mail for good, is never asked for.
+  assert.doesNotMatch(url.searchParams.get('scope'), /gmail\.(insert|settings)|mail\.google\.com/);
 
   const got = (await call('alice', 'GET', pc)).body;
   assert.deepEqual(got, { connected: true, to: ['eddie@example.com'], threads: [{ id: 't1', subject: 'UPS 6626 floor schedule', from: 'Eddie Sample', sent: false, on: '2026-12-04', count: 2, projectId: job.id, jobName: 'UPS 6626' }] });

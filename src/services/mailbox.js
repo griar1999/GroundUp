@@ -1,0 +1,225 @@
+// src/services/mailbox.js
+// The Mail section: a person's own Gmail mailbox as a list inside Metivo.
+// Keeps an index of conversations (mail_threads, 0040) in step with Gmail,
+// answers the list by folder, counts unread mail, searches, opens a
+// conversation (which marks it read) and changes its flags. Serves /api/mail
+// in src/app.js; shown by mailScreen in public/app.js. Reading and sending
+// themselves are in src/services/mail.js; Gmail's calls are the `gmail`
+// connector in src/services/connections.js.
+// Reads/writes: mail_threads, mail_sync (the caller's own rows only, through
+// row-level security). Reads: projects (to file mail under a job by its
+// subject), connections (the caller's own Gmail tokens, via mail.js).
+//
+// Rules:
+//   * A mailbox is personal: every query here runs as the signed-in person,
+//     and row-level security shows them only their own rows.
+//   * The index holds headers, Gmail's preview line and flags. Message text
+//     and attachments are never stored.
+//   * Gmail is the source of truth. A sync is done in small pieces (BUDGET
+//     conversations a call) because a request may only make a limited number
+//     of calls to Gmail; the screen asks again while there is more.
+//   * Nothing is deleted for good: "delete" moves a conversation to Trash.
+
+import { HttpError } from '../errors.js';
+import { withTenant } from '../db/tenant.js';
+import { mailbox, readMail } from './mail.js';
+
+// Conversations read from Gmail per call (each is one request to Gmail).
+const BUDGET = 30;
+const PAGE = 50;
+// How far back the first read of a mailbox goes.
+const BACKFILL = 'newer_than:1y';
+const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The list's folders: what a conversation's Gmail labels must hold. */
+const FOLDERS = {
+  inbox: `'INBOX' = ANY(labels) AND NOT 'TRASH' = ANY(labels)`,
+  starred: `starred AND NOT 'TRASH' = ANY(labels)`,
+  sent: `'SENT' = ANY(labels) AND NOT 'TRASH' = ANY(labels)`,
+  drafts: `'DRAFT' = ANY(labels) AND NOT 'TRASH' = ANY(labels)`,
+  all: `NOT 'TRASH' = ANY(labels) AND NOT 'SPAM' = ANY(labels)`,
+  trash: `'TRASH' = ANY(labels)`,
+};
+
+const ROW = `t.gmail_thread_id AS id, t.subject, t.snippet, t.senders, t.last_at AS at, t.message_count AS count, t.unread, t.starred,
+  t.has_attachment AS "hasAttachment", t.labels, t.project_id AS "projectId", (SELECT p.name FROM projects p WHERE p.id = t.project_id) AS "jobName"`;
+
+/** Writes one conversation into the index (or takes it out when Gmail no longer has it). */
+async function store(tx, ctx, jobs, id, meta) {
+  if (!meta || !meta.lastAt) {
+    await tx.query('DELETE FROM mail_threads WHERE gmail_thread_id = $1', [id]);
+    return;
+  }
+  // Filed under the job its subject names; longest names first so "UPS 66260" is not taken for "UPS 6626".
+  const subject = String(meta.subject ?? '').slice(0, 300);
+  const job = jobs.find((j) => j.name.length >= 3 && subject.toLowerCase().includes(j.name.toLowerCase()));
+  await tx.query(
+    `INSERT INTO mail_threads (company_id, user_id, gmail_thread_id, subject, snippet, senders, addresses, last_at, message_count, unread, starred, labels, project_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     ON CONFLICT (company_id, user_id, gmail_thread_id) DO UPDATE SET
+       subject = EXCLUDED.subject, snippet = EXCLUDED.snippet, senders = EXCLUDED.senders, addresses = EXCLUDED.addresses, last_at = EXCLUDED.last_at,
+       message_count = EXCLUDED.message_count, unread = EXCLUDED.unread, starred = EXCLUDED.starred, labels = EXCLUDED.labels,
+       -- A job chosen by the person stays; otherwise the subject decides.
+       project_id = CASE WHEN mail_threads.filed THEN mail_threads.project_id ELSE EXCLUDED.project_id END,
+       updated_at = now()`,
+    [ctx.companyId, ctx.userId, id, subject, String(meta.snippet ?? '').slice(0, 300), String(meta.senders ?? '').slice(0, 300), meta.addresses ?? [], meta.lastAt, meta.count ?? 1, Boolean(meta.unread), Boolean(meta.starred), meta.labels ?? [], job?.id ?? null],
+  );
+}
+
+/**
+ * Brings the index a step closer to Gmail: first what changed since the last
+ * sync, then (until it is done) the next piece of older mail.
+ * @returns {{ connected: boolean, more: boolean }} more: call again, there is still mail to read.
+ */
+export async function syncMailbox(deps, ctx) {
+  const box = await mailbox(deps, ctx);
+  if (!box) return { connected: false, more: false };
+  const { app, tokens } = box;
+  const tenant = (fn) => withTenant(deps.db, ctx, fn);
+  let state = (await tenant((tx) => tx.query('SELECT history_id, backfill_token, backfill_done, attachment_token, attachment_done FROM mail_sync'))).rows[0];
+  const jobs = (await tenant((tx) => tx.query('SELECT id, name FROM projects WHERE archived_at IS NULL ORDER BY length(name) DESC'))).rows;
+  let left = BUDGET;
+
+  // The first sync notes where "now" is before reading anything, so nothing that arrives meanwhile is missed.
+  if (!state || !state.history_id) {
+    const { historyId } = await app.profile(tokens);
+    await tenant((tx) => tx.query(
+      `INSERT INTO mail_sync (company_id, user_id, history_id) VALUES ($1, $2, $3)
+       ON CONFLICT (company_id, user_id) DO UPDATE SET history_id = EXCLUDED.history_id, backfill_token = NULL, backfill_done = false, attachment_token = NULL, attachment_done = false`,
+      [ctx.companyId, ctx.userId, historyId],
+    ));
+    state = { history_id: historyId, backfill_token: null, backfill_done: false, attachment_token: null, attachment_done: false };
+  } else {
+    const changed = await app.history(tokens, state.history_id, left);
+    if (changed === null) {
+      // Gmail no longer keeps changes that far back: read the mailbox afresh next time.
+      await tenant((tx) => tx.query('UPDATE mail_sync SET history_id = NULL'));
+      return { connected: true, more: true };
+    }
+    const metas = await Promise.all(changed.ids.map((id) => app.threadMeta(tokens, id)));
+    await tenant(async (tx) => {
+      for (const [i, id] of changed.ids.entries()) await store(tx, ctx, jobs, id, metas[i]);
+      await tx.query('UPDATE mail_sync SET history_id = $1, synced_at = now()', [changed.historyId]);
+    });
+    left -= changed.ids.length;
+    // New mail may carry attachments: one cheap search marks the recent ones.
+    if (changed.ids.length > 0) {
+      const recent = await app.threadIds(tokens, { q: 'has:attachment newer_than:3d', max: 50 });
+      if (recent.ids.length > 0) await tenant((tx) => tx.query('UPDATE mail_threads SET has_attachment = true WHERE gmail_thread_id = ANY($1)', [recent.ids]));
+    }
+  }
+
+  // Older mail, a piece at a time.
+  if (!state.backfill_done && left > 0) {
+    const page = await app.threadIds(tokens, { q: BACKFILL, pageToken: state.backfill_token, max: left });
+    const metas = await Promise.all(page.ids.map((id) => app.threadMeta(tokens, id)));
+    await tenant(async (tx) => {
+      for (const [i, id] of page.ids.entries()) await store(tx, ctx, jobs, id, metas[i]);
+      await tx.query('UPDATE mail_sync SET backfill_token = $1, backfill_done = $2, synced_at = now()', [page.next, page.next === null]);
+    });
+    state.backfill_done = page.next === null;
+  }
+  // Which of those carry attachments (the headers alone do not say): pages of ids, one call each.
+  if (!state.attachment_done) {
+    const page = await app.threadIds(tokens, { q: `has:attachment ${BACKFILL}`, pageToken: state.attachment_token, max: 100 });
+    await tenant(async (tx) => {
+      if (page.ids.length > 0) await tx.query('UPDATE mail_threads SET has_attachment = true WHERE gmail_thread_id = ANY($1)', [page.ids]);
+      // Only finished once the mail itself is all read, so late pieces are still marked.
+      await tx.query('UPDATE mail_sync SET attachment_token = $1, attachment_done = $2', [state.backfill_done ? page.next : null, state.backfill_done && page.next === null]);
+    });
+    state.attachment_done = state.backfill_done && page.next === null;
+  }
+  return { connected: true, more: !state.backfill_done || !state.attachment_done };
+}
+
+/** Unread conversations in the Inbox, for the menu's badge. Reads the index only. */
+export async function unreadCount(tx) {
+  return { unread: (await tx.query(`SELECT count(*)::int AS n FROM mail_threads WHERE unread AND ${FOLDERS.inbox}`)).rows[0].n };
+}
+
+/**
+ * One page of a folder, newest first, with the counts the folder chips show.
+ * `before` (an ISO time) continues an earlier page. With `q` the search is
+ * Gmail's own (the whole mailbox, same words as in Gmail); what it finds is
+ * indexed on the way so it shows like any other row.
+ */
+export async function listMailbox(deps, ctx, { folder = 'inbox', before = null, q = '' } = {}) {
+  const where = FOLDERS[folder];
+  if (!where) throw new HttpError(400, 'invalid_mail', 'There is no such folder.');
+  const tenant = (fn) => withTenant(deps.db, ctx, fn);
+  const connected = Boolean(await mailbox(deps, ctx));
+  const counts = async (tx) => (await tx.query(`SELECT count(*) FILTER (WHERE unread AND ${FOLDERS.inbox})::int AS inbox, count(*) FILTER (WHERE ${FOLDERS.drafts})::int AS drafts FROM mail_threads`)).rows[0];
+  const words = String(q ?? '').trim().slice(0, 200);
+  if (words && connected) {
+    const { app, tokens } = await mailbox(deps, ctx);
+    const found = await app.threadIds(tokens, { q: words, max: BUDGET });
+    const metas = await Promise.all(found.ids.map((id) => app.threadMeta(tokens, id)));
+    return tenant(async (tx) => {
+      const jobs = (await tx.query('SELECT id, name FROM projects WHERE archived_at IS NULL ORDER BY length(name) DESC')).rows;
+      for (const [i, id] of found.ids.entries()) await store(tx, ctx, jobs, id, metas[i]);
+      const { rows } = await tx.query(`SELECT ${ROW} FROM mail_threads t WHERE t.gmail_thread_id = ANY($1) ORDER BY t.last_at DESC`, [found.ids]);
+      return { connected, threads: rows, more: false, counts: await counts(tx) };
+    });
+  }
+  const at = before && !Number.isNaN(Date.parse(before)) ? new Date(before).toISOString() : null;
+  return tenant(async (tx) => {
+    const { rows } = await tx.query(`SELECT ${ROW} FROM mail_threads t WHERE ${where} AND ($1::timestamptz IS NULL OR t.last_at < $1) ORDER BY t.last_at DESC LIMIT ${PAGE + 1}`, [at]);
+    return { connected, threads: rows.slice(0, PAGE), more: rows.length > PAGE, counts: await counts(tx) };
+  });
+}
+
+/** Opens a conversation of the person's own mailbox and marks it read, in Gmail and in the index. */
+export async function openThread(deps, ctx, threadId) {
+  const thread = await readMail(deps, ctx, 'mailbox', null, threadId);
+  const box = await mailbox(deps, ctx);
+  // Marking read needs the newer permission; a mailbox connected before it still opens the mail.
+  await box.app.modify(box.tokens, threadId, { remove: ['UNREAD'] }).catch((err) => { if (!(err instanceof HttpError)) throw err; });
+  // `row` is the conversation as the list holds it (flags, labels, job); null when it is not indexed yet.
+  const row = await withTenant(deps.db, ctx, async (tx) => {
+    await tx.query('UPDATE mail_threads SET unread = false, has_attachment = has_attachment OR $2 WHERE gmail_thread_id = $1', [threadId, thread.hasAttachment]);
+    return (await tx.query(`SELECT ${ROW} FROM mail_threads t WHERE t.gmail_thread_id = $1`, [threadId])).rows[0] ?? null;
+  });
+  return { ...thread, row };
+}
+
+// What each action does to Gmail's labels, and to the index row meanwhile (the next sync confirms it).
+const ACTIONS = {
+  read: [{ remove: ['UNREAD'] }, 'unread = false'],
+  unread: [{ add: ['UNREAD'] }, 'unread = true'],
+  star: [{ add: ['STARRED'] }, 'starred = true'],
+  unstar: [{ remove: ['STARRED'] }, 'starred = false'],
+  archive: [{ remove: ['INBOX'] }, `labels = array_remove(labels, 'INBOX')`],
+  inbox: [{ add: ['INBOX'] }, `labels = array_append(array_remove(labels, 'INBOX'), 'INBOX')`],
+  trash: [{ trash: true }, `labels = array_append(array_remove(array_remove(labels, 'INBOX'), 'TRASH'), 'TRASH')`],
+  untrash: [{ trash: false }, `labels = array_remove(labels, 'TRASH')`],
+};
+
+/**
+ * Changes a conversation: read, unread, star, unstar, archive, inbox, trash,
+ * untrash, or files it under a job ({ projectId }, null to take it off).
+ * Only a conversation in the person's own index can be changed.
+ */
+export async function changeThread(deps, ctx, threadId, input) {
+  if (!THREAD_ID.test(String(threadId ?? ''))) throw new HttpError(404, 'mail_not_found');
+  const tenant = (fn) => withTenant(deps.db, ctx, fn);
+  if ((await tenant((tx) => tx.query('SELECT 1 FROM mail_threads WHERE gmail_thread_id = $1', [threadId]))).rows.length === 0) throw new HttpError(404, 'mail_not_found');
+  if (input.projectId !== undefined) {
+    const projectId = input.projectId || null;
+    if (projectId && !UUID.test(String(projectId))) throw new HttpError(404, 'project_not_found');
+    await tenant(async (tx) => {
+      // The job is looked up under row-level security, so only a job of this company can be chosen.
+      if (projectId && (await tx.query('SELECT 1 FROM projects WHERE id = $1', [String(projectId)])).rows.length === 0) throw new HttpError(404, 'project_not_found');
+      await tx.query('UPDATE mail_threads SET project_id = $2, filed = $3 WHERE gmail_thread_id = $1', [threadId, projectId, projectId !== null]);
+    });
+  }
+  if (input.action !== undefined) {
+    const action = ACTIONS[input.action];
+    if (!action) throw new HttpError(400, 'invalid_mail', 'There is no such action.');
+    const box = await mailbox(deps, ctx);
+    if (!box) throw new HttpError(409, 'mail_not_connected', 'Gmail is not connected.');
+    await box.app.modify(box.tokens, threadId, action[0]);
+    await tenant((tx) => tx.query(`UPDATE mail_threads SET ${action[1]} WHERE gmail_thread_id = $1`, [threadId]));
+  }
+  return (await tenant((tx) => tx.query(`SELECT ${ROW} FROM mail_threads t WHERE t.gmail_thread_id = $1`, [threadId]))).rows[0];
+}

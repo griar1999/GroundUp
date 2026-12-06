@@ -1305,3 +1305,34 @@ input[type="search"] { padding-left: 40px; background: var(--surface) url("data:
 .job-glance .jc-bar { width: 100%; }
 /* A heading with no count keeps the heading colour. */
 .jc-sec > span:only-child { color: var(--text); }
+
+/* --- The approved design, built as drawn (2026-12-06) ----------------------------------------
+   Header: the page's name alone on a phone. Period: the chosen one is a white pill. Job cards:
+   no coloured edge, the client in plain words, a red "N late" chip. Job: details in plain weight. */
+@media (max-width: 899px) {
+  .header .brand:has(+ .page-name) { display: none; }
+  .header { padding-top: calc(18px + env(safe-area-inset-top)); padding-bottom: 18px; padding-left: calc(20px + env(safe-area-inset-left)); }
+  .page-name { font-size: 22px; font-weight: 700; }
+  .card.job.jc::before { display: none; }
+}
+.db-seg[aria-pressed="true"], .db-seg[aria-current="page"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(10, 18, 48, .14); }
+.db-seg.pick-over::after { display: none; }
+.db-tile b { font-size: 24px; }
+.db-words { font-size: 13.5px; }
+.jc-title .jc-who, .jc-title .jc-who b { color: var(--muted); font-weight: 400; font-size: 14.5px; }
+.jc-head .name { font-size: 19px; }
+.jc-kv b, .jc-kv .jc-date { font-size: 16.5px; font-weight: 700; }
+.jc-meta { font-size: 13px; }
+.jc-flag.late { flex: none; }
+/* The status filter rides inside the search box, so the box runs the full width as drawn. */
+.search-wrap { position: relative; flex: 1 1 0; min-width: 0; display: block; }
+.search-wrap > input[type="search"] { width: 100%; padding-right: 44px; }
+.search-wrap > .icon-btn { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); border: 0; background: none; box-shadow: none; }
+.job-acts { gap: 4px; }
+.job-act { border: 0; cursor: pointer; font-family: inherit; }
+.job-act svg { width: 22px; height: 22px; }
+.job-act span { font-size: 12.5px; }
+.job-facts .jc-date, .job-facts .js-val { font-weight: 400; font-size: 16px; }
+.job-facts .js-name { font-size: 16px; }
+.job-glance b { font-size: 17px; }
+.job-glance { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }

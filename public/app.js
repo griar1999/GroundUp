@@ -600,7 +600,7 @@ function richEditor(label, startHtml = '') {
   let doc = null;
   let waiting = startHtml;
   const fit = () => { if (doc) frame.style.height = `${Math.min(Math.max(170, doc.documentElement.scrollHeight), 600)}px`; };
-  const run = (command, value = null) => { if (!doc) return; frame.contentWindow.focus(); doc.execCommand(command, false, value); fit(); };
+  const run = (command, value = null) => { if (!doc || !frame.contentWindow) return; frame.contentWindow.focus(); doc.execCommand(command, false, value); fit(); };
   frame.addEventListener('load', () => {
     doc = frame.contentDocument;
     doc.designMode = 'on';
@@ -627,7 +627,8 @@ function richEditor(label, startHtml = '') {
     html: () => (doc ? doc.body.innerHTML : waiting),
     text: () => (doc ? doc.body.innerText : '').replace(/\u00a0/g, ' ').trim(),
     set: (html) => { waiting = html; if (doc) { doc.body.innerHTML = html; fit(); } },
-    focus: () => { if (doc) { frame.contentWindow.focus(); doc.getSelection().collapse(doc.body, 0); } },
+    // The frame may already be off the page (the person moved on before a delayed focus ran).
+    focus: () => { if (doc && frame.contentWindow) { frame.contentWindow.focus(); doc.getSelection()?.collapse(doc.body, 0); } },
   };
 }
 
@@ -976,6 +977,8 @@ const ICONS = {
   right: 'M5 12h14M13 6l6 6-6 6',
   left: 'M19 12H5M11 6l-6 6 6 6',
   reply: 'M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1',
+  replyAll: 'M13 7l-5 5 5 5M8 12h7a5 5 0 0 1 5 5v2M7 7l-5 5 5 5',
+  forward: 'M15 7l5 5-5 5M20 12H10a6 6 0 0 0-6 6v1',
   star: 'M12 4l2.5 5.2 5.5.8-4 4 1 5.6-5-2.7-5 2.7 1-5.6-4-4 5.5-.8z',
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9h.01',
   link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
@@ -6393,46 +6396,104 @@ function mailCard(path, subject = '', opts = {}) {
   const home = () => (opts.onBack ? opts.onBack() : list());
   const fail = (err) => { card.replaceChildren(head(iconButton('left', 'Back to conversations', { onclick: home })), el('p', { class: 'meta' }, err.message)); };
 
-  // Writing: a new message, or an answer inside `thread` (then Gmail keeps it in that conversation).
-  const write = (to, startSubject, thread = null) => {
+  // Writing. `m` says what kind: { to, cc, bcc, subject } to start from; `thread` for an answer
+  // (Gmail keeps it in that conversation, and it quotes the message it answers); `forward`
+  // ({ threadId, messageId, files }) to pass a message on with its files; `html` and `draftId`
+  // to carry on with a draft. Files are read in the browser and sent with the message.
+  const write = (m = {}) => {
+    const thread = m.thread ?? null;
     const back = () => (thread ? open(thread.id) : home());
-    const input = (name, label, attrs) => el('label', {}, label, el('input', { name, autocomplete: 'off', ...attrs }));
+    const input = (name, label, attrs) => el('label', {}, label, el('input', { name, autocomplete: 'off', inputmode: name === 'subject' ? null : 'email', autocapitalize: name === 'subject' ? null : 'none', ...attrs }));
     // An answer carries the message it answers underneath, the way mail programs do.
-    const last = thread?.messages[thread.messages.length - 1];
+    const last = thread && !m.html ? [...thread.messages].reverse().find((x) => !x.draft) : null;
     const quoted = last ? `<br><div>On ${when(last.at)}, ${asHtml(last.sent ? 'you' : last.from)} wrote:</div><blockquote>${asHtml(last.text.slice(0, 5000))}</blockquote>` : '';
-    const blank = `<div><br></div>${quoted}`;
+    const blank = m.html ?? `<div><br></div>${quoted}`;
     const editor = richEditor('Message', blank);
+    let draftId = m.draftId ?? null;
+
+    // Files to send: chosen with the paper clip, shown as chips that can be taken off again.
+    const files = [];
+    const chips = el('div', { class: 'mail-files' });
+    const drawChips = () => chips.replaceChildren(
+      ...(m.forward?.files ?? []).map((f) => el('span', { class: 'mail-file' }, icon('clip'), el('span', {}, f.name))),
+      ...files.map((f) => el('span', { class: 'mail-file' }, icon('clip'), el('span', {}, f.name), iconButton('x', `Remove ${f.name}`, { class: 'mail-unclip', onclick: () => { files.splice(files.indexOf(f), 1); drawChips(); } }))),
+    );
+    const picker = el('input', { type: 'file', multiple: true, hidden: true, 'aria-label': 'Attach files', onchange: async () => {
+      for (const file of picker.files) {
+        // 18 MB together is what one e-mail can carry; the server checks again.
+        if (files.reduce((sum, f) => sum + f.size, 0) + file.size > 18 * 1024 * 1024) { toast('Those files are too large to send together (18 MB at most).'); break; }
+        const url = await new Promise((done, failed) => { const reader = new FileReader(); reader.onload = () => done(reader.result); reader.onerror = failed; reader.readAsDataURL(file); }).catch(() => null);
+        if (url) files.push({ name: file.name, mime: file.type, size: file.size, base64: String(url).split(',')[1] ?? '' });
+      }
+      picker.value = '';
+      drawChips();
+    } });
+    drawChips();
+
+    const body = () => ({ ...Object.fromEntries(new FormData(form)), text: editor.text(), html: editor.html(), threadId: thread?.id, draftId, files: files.map(({ name, mime, base64 }) => ({ name, mime, base64 })) });
+    const more = el('div', { class: 'mail-more-fields', hidden: !(m.cc || m.bcc) }, input('cc', 'Cc', { value: m.cc ?? '', maxlength: 600 }), input('bcc', 'Bcc', { value: m.bcc ?? '', maxlength: 600 }));
     const form = el(
       'form',
       {
         class: 'form',
-        'aria-label': thread ? 'Reply' : 'New e-mail',
+        'aria-label': m.forward ? 'Forward' : thread ? 'Reply' : 'New e-mail',
         onsubmit: (e) => {
           e.preventDefault();
           submitting(form, async () => {
-            const data = Object.fromEntries(new FormData(form));
-            const text = editor.text();
-            if (!text) { toast('Write a message.'); return; }
-            const sent = await api('POST', sendAt, { ...data, text, html: editor.html(), threadId: thread?.id });
+            const data = body();
+            if (!data.text) { toast('Write a message.'); return; }
+            const sent = await api('POST', sendAt, { ...data, forward: m.forward ? { threadId: m.forward.threadId, messageId: m.forward.messageId } : undefined });
             toast('Sent');
             await open(sent.threadId);
           });
         },
       },
-      input('to', 'To', { value: to.join(', '), required: true, maxlength: 600, inputmode: 'email', autocapitalize: 'none' }),
-      input('cc', 'Cc', { maxlength: 600, inputmode: 'email', autocapitalize: 'none' }),
-      input('subject', 'Subject', { value: startSubject, required: true, maxlength: 250 }),
+      el('div', { class: 'mail-to' }, input('to', 'To', { value: (m.to ?? []).join(', '), required: true, maxlength: 600 }), el('button', { type: 'button', class: 'mail-ccbcc', hidden: !more.hidden, onclick: (e) => { more.hidden = false; e.currentTarget.hidden = true; form.cc.focus(); } }, 'Cc Bcc')),
+      more,
+      input('subject', 'Subject', { value: m.subject ?? '', required: true, maxlength: 250 }),
       el('div', { class: 'mail-field' }, el('span', {}, 'Message'), editor.node),
-      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: back }, 'Cancel')),
+      chips,
+      el(
+        'div',
+        { class: 'row' },
+        el('button', { type: 'submit', class: 'primary' }, 'Send'),
+        el('button', { type: 'button', onclick: back }, 'Cancel'),
+        el('span', { class: 'spacer' }),
+        picker,
+        iconButton('clip', 'Attach files', { onclick: () => picker.click() }),
+        // Kept in Gmail's own Drafts, so it can be finished here or in Gmail. Files are not kept with a draft.
+        iconButton('file', 'Save as draft', { onclick: async () => {
+          try {
+            const { files: left, ...data } = body();
+            draftId = (await api('POST', '/api/mail/drafts', data)).draftId;
+            toast(left.length > 0 ? 'Draft saved without its files' : 'Draft saved');
+          } catch (err) {
+            toast(err.message);
+          }
+        } }),
+      ),
     );
     card.replaceChildren(form);
-    if (to.length === 0) form.to.focus(); else if (!startSubject) form.subject.focus(); else setTimeout(() => editor.focus(), 300);
-    // The person's signature goes at the foot, two lines down, with the cursor left at the top to write above it.
+    if (!(m.to ?? []).length) form.to.focus(); else if (!m.subject) form.subject.focus(); else setTimeout(() => editor.focus(), 300);
+    // The person's signature goes at the foot, two lines down, with the cursor left at the top to
+    // write above it. A draft being carried on already has whatever it was given.
+    if (m.html) return;
     mailSignature ??= api('GET', '/api/mail/signature').then((got) => got.signature, () => '');
     mailSignature.then((sig) => {
       // Only while nothing has been written yet.
       if (!sig || !form.isConnected || editor.html() !== blank) return;
       editor.set(`<div><br></div><div><br></div><div>${asHtml(sig)}</div>${quoted}`);
+    });
+  };
+  const re = (subject) => (/^re:/i.test(subject) ? subject : `Re: ${subject}`);
+  const reply = (thread, all) => write({ to: thread.replyTo, cc: all ? thread.replyAllCc.join(', ') : '', subject: re(thread.subject), thread });
+  // Passing a message on: its words underneath, its files sent along by the server.
+  const forward = (thread) => {
+    const last = [...thread.messages].reverse().find((x) => !x.draft) ?? thread.messages[thread.messages.length - 1];
+    write({
+      subject: /^fwd?:/i.test(thread.subject) ? thread.subject : `Fwd: ${thread.subject}`,
+      html: `<div><br></div><div>---------- Forwarded message ----------</div><div>From: ${asHtml(last.sent ? 'me' : last.from)}</div><div>Date: ${when(last.at)}</div><div>Subject: ${asHtml(thread.subject)}</div><br><blockquote>${asHtml(last.text.slice(0, 20000))}</blockquote>`,
+      forward: { threadId: thread.id, messageId: last.id, files: last.files },
     });
   };
 
@@ -6442,14 +6503,20 @@ function mailCard(path, subject = '', opts = {}) {
     let thread;
     try {
       thread = await api('GET', `${readAt}/${encodeURIComponent(threadId)}`);
-      opts.onOpen?.(thread, { reply: () => write(thread.replyTo, /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`, thread) });
+      opts.onOpen?.(thread, { reply: () => reply(thread, false) });
     } catch (err) {
       card.removeAttribute('aria-busy');
       return fail(err);
     }
-    const answer = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`;
     card.replaceChildren(
-      head(iconButton('left', 'Back to conversations', { onclick: home }), el('b', { class: 'mail-subject' }, thread.subject || 'No subject'), iconButton('reply', 'Reply', { onclick: () => write(thread.replyTo, answer, thread) })),
+      head(
+        iconButton('left', 'Back to conversations', { onclick: home }),
+        el('b', { class: 'mail-subject' }, thread.subject || 'No subject'),
+        iconButton('reply', 'Reply', { onclick: () => reply(thread, false) }),
+        // Reply all only when there is someone besides the sender to include.
+        thread.replyAllCc.length > 0 && iconButton('replyAll', 'Reply all', { onclick: () => reply(thread, true) }),
+        iconButton('forward', 'Forward', { onclick: () => forward(thread) }),
+      ),
       ...thread.messages.map((m) => {
         const at = `${readAt}/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(m.id)}`;
         // A formatted message is its own page in a frame (the server sends it with scripts and
@@ -6464,7 +6531,14 @@ function mailCard(path, subject = '', opts = {}) {
         return el(
           'article',
           { class: m.sent ? 'mail-msg me' : 'mail-msg' },
-          el('div', { class: 'mail-from' }, el('small', {}, [m.sent ? 'You' : m.from, when(m.at)].filter(Boolean).join(' · ')), pictures),
+          el(
+            'div',
+            { class: 'mail-from' },
+            el('small', {}, [m.draft ? 'Draft' : m.sent ? 'You' : m.from, when(m.at)].filter(Boolean).join(' · ')),
+            pictures,
+            // An unsent message opens in the writing form again, to be finished and sent.
+            m.draft?.id && iconButton('pencil', 'Edit draft', { onclick: () => write({ to: m.to ? m.to.split(', ') : [], cc: m.cc, bcc: m.draft.bcc, subject: m.draft.subject, html: m.draft.html || asHtml(m.text), thread: thread.messages.some((x) => !x.draft) ? thread : null, draftId: m.draft.id }) }),
+          ),
           frame || el('p', {}, m.text),
           m.files.length > 0 && el('div', { class: 'mail-files' }, m.files.map((f) => el('a', { class: 'mail-file', href: `${at}/files/${f.index}`, target: '_blank', rel: 'noopener' }, icon('clip'), el('span', {}, f.name)))),
         );
@@ -6486,7 +6560,7 @@ function mailCard(path, subject = '', opts = {}) {
     card.replaceChildren(...(!got.connected
       ? [el('a', { class: 'js-row rp-row', href: '#/settings/connections/gmail' }, el('span', { class: 'js-words' }, 'Connect Gmail'), icon('chevDown'))]
       : [
-        head(el('small', { class: 'jc-lab' }, 'E-mail'), el('span', { class: 'spacer' }), iconButton('plus', 'New e-mail', { onclick: () => write(got.to, subject) })),
+        head(el('small', { class: 'jc-lab' }, 'E-mail'), el('span', { class: 'spacer' }), iconButton('plus', 'New e-mail', { onclick: () => write({ to: got.to, subject }) })),
         got.threads.length === 0 && el('p', { class: 'meta' }, 'No e-mail yet.'),
         ...got.threads.map((t) => el(
           'button',
@@ -6497,7 +6571,7 @@ function mailCard(path, subject = '', opts = {}) {
       ].filter(Boolean)));
     card.removeAttribute('aria-busy');
   }
-  const start = () => (opts.thread ? open(opts.thread) : opts.compose ? (card.removeAttribute('aria-busy'), write([], subject)) : list());
+  const start = () => (opts.thread ? open(opts.thread) : opts.compose ? (card.removeAttribute('aria-busy'), write({ subject })) : list());
   const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); start(); } });
   seen.observe(card);
   return card;

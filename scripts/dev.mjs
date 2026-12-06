@@ -85,19 +85,14 @@ const devFetch = async (address, init) => {
     const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
     const message = (id, at, labels, subject, from, text, files = [], html = '') => ({ id, internalDate: String(Date.parse(at)), labelIds: labels, snippet: text.slice(0, 90), payload: { headers: [{ name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'To', value: 'dev@example.com' }, { name: 'Message-ID', value: `<${id}@example.com>` }], parts: [{ mimeType: 'text/plain', body: { data: b64url(text) } }, ...(html ? [{ mimeType: 'text/html', body: { data: b64url(html) } }] : []), ...files.map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } });
     if (url.includes('/attachments/')) return new Response(JSON.stringify({ data: b64url('%PDF-1.4 dev attachment') }), { status: 200 });
-    if (url.includes('/messages/send')) {
-      const body = JSON.parse(init.body);
-      const raw = Buffer.from(body.raw, 'base64url').toString('utf8');
-      // The plain-text part: the whole body of a plain message, or the first part of a formatted one.
-      const plain = raw.includes('multipart/alternative') ? raw.split('Content-Type: text/plain; charset=UTF-8')[1].split('\r\n\r\n')[1].split('\r\n--')[0] : raw.split('\r\n\r\n')[1];
-      const text = Buffer.from(plain.replace(/\r\n/g, ''), 'base64').toString('utf8');
-      const id = body.threadId ?? `dev${DEV_MAIL.size + 1}`;
-      const made = message(`s${Date.now()}`, new Date().toISOString(), ['SENT'], body.threadId ? `Re: ${DEV_MAIL.get(id)[0].payload.headers[0].value}` : 'UPS 6626 - sent from Metivo', 'dev@example.com', text);
-      made.payload.headers[2].value = 'eddie@example.com';
-      DEV_MAIL.set(id, [...(DEV_MAIL.get(id) ?? []), made]);
-      return new Response(JSON.stringify({ id: made.id, threadId: id }), { status: 200 });
+    // Drafts: the sample draft can be found, saved again and removed.
+    if (url.includes('/drafts')) {
+      if ((init?.method ?? 'GET') === 'GET') return new Response(JSON.stringify({ drafts: [{ id: 'draft1', message: { id: 'm6' } }] }), { status: 200 });
+      if (init.method === 'DELETE') { DEV_MAIL.delete('dev5'); return new Response('', { status: 200 }); }
+      return new Response(JSON.stringify({ id: 'draft1', message: { id: 'm6', threadId: 'dev5' } }), { status: 200 });
     }
-    if (DEV_MAIL.size === 0) {
+    if (!DEV_MAIL.seeded) {
+      DEV_MAIL.seeded = true;
       DEV_MAIL.set('dev1', [
         message('m1', '2026-12-03T17:12:00Z', ['INBOX'], 'UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Can you confirm the floor install date for store 6626? The franchisee is asking.'),
         message('m2', '2026-12-03T18:40:00Z', ['SENT'], 'Re: UPS 6626 floor schedule', 'dev@example.com', 'Floor is scheduled for Jan 7. I will send the updated schedule today.'),
@@ -107,6 +102,18 @@ const devFetch = async (address, init) => {
       DEV_MAIL.get('dev2')[0].payload.headers[2].value = 'eddie@example.com';
       DEV_MAIL.set('dev4', [message('m5', '2026-12-01T18:00:00Z', ['INBOX', 'UNREAD', 'STARRED'], 'Permit #24-1187 approved', 'City Permits <permits@example.com>', 'Your permit application has been approved. Attached is the stamped set.', ['permit.pdf'])]);
       DEV_MAIL.set('dev5', [message('m6', '2026-11-30T18:00:00Z', ['DRAFT'], 'Draft to the owner', 'dev@example.com', 'Hello, a quick note about')]);
+    }
+    if (url.includes('/messages/send')) {
+      const body = JSON.parse(init.body);
+      const raw = Buffer.from(body.raw, 'base64url').toString('utf8');
+      // The plain-text part: the whole body of a plain message, or the first part of a formatted one.
+      const plain = raw.includes('multipart/alternative') ? raw.split('Content-Type: text/plain; charset=UTF-8')[1].split('\r\n\r\n')[1].split('\r\n--')[0] : raw.split('\r\n\r\n')[1];
+      const text = Buffer.from(plain.replace(/\r\n/g, ''), 'base64').toString('utf8');
+      const id = body.threadId ?? `sent${Date.now()}`;
+      const made = message(`s${Date.now()}`, new Date().toISOString(), ['SENT'], body.threadId ? `Re: ${DEV_MAIL.get(id)[0].payload.headers[0].value}` : 'UPS 6626 - sent from Metivo', 'dev@example.com', text);
+      made.payload.headers[2].value = 'eddie@example.com';
+      DEV_MAIL.set(id, [...(DEV_MAIL.get(id) ?? []), made]);
+      return new Response(JSON.stringify({ id: made.id, threadId: id }), { status: 200 });
     }
     if (url.includes('/profile')) return new Response(JSON.stringify({ emailAddress: 'dev@example.com', historyId: '1' }), { status: 200 });
     // Every sync is told that everything may have changed: fine for a handful of sample conversations.

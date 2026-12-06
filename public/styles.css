@@ -1167,3 +1167,12 @@ a.db-seg { text-decoration: none; }
 .mail-letter.i { font-style: italic; }
 .mail-letter.u { text-decoration: underline; }
 .mail-editor { display: block; width: 100%; height: 170px; border: 0; background: #fff; }
+
+/* --- Writing a message: Cc/Bcc on request, file chips ------------------------------------- */
+.mail-to { position: relative; display: grid; min-width: 0; }
+.mail-ccbcc { position: absolute; top: -6px; right: 0; min-height: 28px; padding: 0 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.mail-more-fields { display: grid; gap: 10px; }
+.mail-more-fields[hidden] { display: none; }
+span.mail-file { cursor: default; }
+.mail-unclip { margin: 0 -10px 0 -4px; }
+.mail-files:empty { display: none; }

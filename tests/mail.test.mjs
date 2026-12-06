@@ -15,6 +15,7 @@ const msg = (id, when, labels, headers, parts) => ({ id, threadId: 'x', internal
 async function setup() {
   const asked = [];
   const sentRaw = [];
+  const drafts = [];
   const threads = {
     t1: { id: 't1', messages: [
       msg('m1', Date.UTC(2026, 11, 3, 17), ['INBOX'], { Subject: 'UPS 6626 floor schedule', From: 'Eddie Sample <eddie@example.com>', To: 'alice@example.com', 'Message-ID': '<one@example.com>' }, [{ mimeType: 'text/plain', body: { data: b64url('Can you confirm the floor date?') } }]),
@@ -28,6 +29,12 @@ async function setup() {
   const fakeGoogle = async (url, init) => {
     const u = String(url);
     asked.push(u);
+    if (u.includes('/drafts')) {
+      const method = init?.method ?? 'GET';
+      if (method === 'GET') return new Response(JSON.stringify({ drafts: [{ id: 'd9', message: { id: 'm4' } }] }), { status: 200 });
+      drafts.push([method, u.split('/drafts')[1], init?.body ? JSON.parse(init.body) : null]);
+      return new Response(JSON.stringify({ id: 'd1', message: { id: 'dm1', threadId: 'dt1' } }), { status: 200 });
+    }
     if (u.includes('/attachments/')) return u.includes('/attachments/a1') ? new Response(JSON.stringify({ data: b64url('%PDF-1.4 schedule') }), { status: 200 }) : new Response('{}', { status: 404 });
     if (u.includes('/messages/send')) { sentRaw.push(JSON.parse(init.body)); return new Response(JSON.stringify({ id: 'new1', threadId: JSON.parse(init.body).threadId ?? 'tnew' }), { status: 200 }); }
     if (u.includes('/threads?')) return new Response(JSON.stringify({ threads: [{ id: 't1' }] }), { status: 200 });
@@ -51,7 +58,7 @@ async function setup() {
   };
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626', coordinatorName: 'Eddie Sample', clientName: 'Sample Client', clientEmail: 'owner@example.com' })).body;
   await call('alice', 'PATCH', `/api/coordinators/${job.coordinatorId}`, { email: 'Eddie@Example.com' });
-  return { db, call, connect, job, asked, sentRaw };
+  return { db, call, connect, job, asked, sentRaw, drafts };
 }
 
 test('conversations are listed from the person’s own Gmail and tied to jobs', async () => {
@@ -243,4 +250,56 @@ test('a formatted message is allow-listed before it is sent; a signature before 
   assert.match(editor.headers.get('content-security-policy'), /default-src 'none'.*sandbox allow-same-origin;/);
   assert.doesNotMatch(editor.headers.get('content-security-policy'), /allow-scripts|script-src/);
   assert.equal((await call('carl', 'GET', '/api/mail/editor')).status, 403);
+});
+
+test('files, Bcc, forwarding, reply all and drafts', async () => {
+  const { db, call, connect, job, sentRaw, drafts } = await setup();
+  await connect('alice');
+  const pc = `/api/coordinators/${job.coordinatorId}/mail`;
+  const decode = (raw) => Buffer.from(raw, 'base64url').toString('utf8');
+  const pdf = Buffer.from('%PDF-1.4 plans').toString('base64');
+
+  // Files and Bcc travel with the message; the file name cannot break out of its header.
+  assert.equal((await call('alice', 'POST', pc, { to: ['eddie@example.com'], bcc: 'boss@example.com', subject: 'Plans', text: 'Attached.', files: [{ name: 'plans "v2"\r\nX-Evil: 1.pdf', mime: 'application/pdf', base64: pdf }] })).status, 200);
+  const first = decode(sentRaw[0].raw);
+  assert.match(first, /^To: eddie@example\.com\r\nBcc: boss@example\.com\r\nSubject: /);
+  assert.match(first, /Content-Type: multipart\/mixed; boundary="metivo-/);
+  assert.match(first, /Content-Type: application\/pdf; name="=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?="\r\nContent-Disposition: attachment; filename="=\?UTF-8\?B\?/);
+  assert.doesNotMatch(first, /^X-Evil/m);
+  assert.ok(first.includes(pdf));
+  // Bad files and too many recipients are refused before anything is sent.
+  for (const bad of [{ files: [{ name: 'x.pdf', base64: 'not base64!' }] }, { files: [{ name: '', base64: pdf }] }, { files: Array.from({ length: 11 }, (_, i) => ({ name: `f${i}.pdf`, base64: pdf })) }, { bcc: ['not an address'] }]) {
+    assert.equal((await call('alice', 'POST', pc, { to: ['eddie@example.com'], subject: 'Hi', text: 'x', ...bad })).status, 400);
+  }
+  assert.equal(sentRaw.length, 1);
+
+  // Forwarding sends the message's files along, and only from a conversation of this screen.
+  assert.equal((await call('alice', 'POST', pc, { to: ['owner@example.com'], subject: 'Fwd: UPS 6626 floor schedule', text: 'FYI', forward: { threadId: 't1', messageId: 'm2' } })).status, 200);
+  const fwd = decode(sentRaw[1].raw);
+  assert.match(fwd, /Content-Type: application\/pdf; name=/);
+  assert.ok(fwd.includes(Buffer.from('%PDF-1.4 schedule').toString('base64')));
+  assert.equal(sentRaw[1].threadId, undefined);
+  assert.equal((await call('alice', 'POST', pc, { to: ['owner@example.com'], subject: 'Fwd', text: 'FYI', forward: { threadId: 't2', messageId: 'm3' } })).status, 404);
+
+  // Reply all offers everyone else on the last message, never this mailbox itself.
+  const read = (await call('alice', 'GET', `${pc}/t1`)).body;
+  assert.deepEqual([read.replyTo, read.replyAllCc], [['eddie@example.com'], []]);
+
+  // A draft may be unfinished; saving again updates it; sending from it removes it.
+  const made = (await call('alice', 'POST', '/api/mail/drafts', { subject: '', text: '' })).body;
+  assert.deepEqual(made, { draftId: 'd1', threadId: 'dt1' });
+  assert.equal((await call('alice', 'POST', '/api/mail/drafts', { to: 'eddie@example.com', subject: 'Later', text: 'Half', draftId: 'd1' })).status, 200);
+  assert.deepEqual(drafts.map((d) => [d[0], d[1]]), [['POST', ''], ['PUT', '/d1']]);
+  assert.match(decode(drafts[1][2].message.raw), /^To: eddie@example\.com\r\nSubject: /);
+  assert.equal((await call('alice', 'POST', '/api/mail/drafts', { to: 'nope', subject: 'x' })).status, 400);
+  assert.equal(sentRaw.length, 2);
+  assert.equal((await call('alice', 'POST', '/api/mail/send', { to: 'eddie@example.com', subject: 'Later', text: 'Done', draftId: 'd1' })).status, 200);
+  assert.deepEqual(drafts[2].slice(0, 2), ['DELETE', '/d1']);
+  // Drafts are personal too.
+  assert.equal((await call('pam', 'POST', '/api/mail/drafts', { subject: 'x' })).status, 409);
+  assert.equal((await call('carl', 'POST', '/api/mail/drafts', { subject: 'x' })).status, 403);
+
+  // The audit log counts files, never names them.
+  const log = (await withSystem(db, (tx) => tx.query(`SELECT detail FROM audit_log WHERE action = 'mail.sent' ORDER BY created_at`))).rows;
+  assert.deepEqual(log.map((r) => [r.detail.recipients, r.detail.files]), [[2, 1], [1, 1], [1, 0]]);
 });

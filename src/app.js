@@ -697,6 +697,12 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     return ctx;
   };
+  // What a message being written may carry, named field by field (nothing else from the request is passed on).
+  const mailInput = (body) => ({
+    to: body.to, cc: body.cc, bcc: body.bcc, subject: body.subject, text: body.text, html: body.html, threadId: body.threadId, draftId: body.draftId,
+    files: Array.isArray(body.files) ? body.files.map((f) => ({ name: f?.name, mime: f?.mime, base64: f?.base64 })) : [],
+    forward: body.forward && typeof body.forward === 'object' ? { threadId: body.forward.threadId, messageId: body.forward.messageId } : null,
+  });
   // The Mail section (src/services/mailbox.js): the person's own mailbox, from their own index.
   // sync brings the index a step closer to Gmail; the screen calls it again while `more` is true.
   app.post('/api/mail/sync', async (c) => c.json(await mailbox.syncMailbox({ db, connectors }, await mailPerson(c))));
@@ -709,10 +715,15 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const body = await jsonBody(c);
     return c.json(await mailbox.changeThread({ db, connectors }, ctx, c.req.param('threadId'), { action: body.action, projectId: body.projectId }));
   });
+  // An unfinished message is kept in the person's own Gmail Drafts; nothing is sent.
+  app.post('/api/mail/drafts', async (c) => {
+    const ctx = await mailPerson(c);
+    return c.json(await mail.saveDraft({ db, connectors }, ctx, 'mailbox', null, mailInput(await jsonBody(c))));
+  });
   app.post('/api/mail/send', async (c) => {
     const ctx = await mailPerson(c);
     const body = await jsonBody(c);
-    return c.json(await mail.sendMail({ db, connectors }, ctx, 'mailbox', null, { to: body.to, cc: body.cc, subject: body.subject, text: body.text, html: body.html, threadId: body.threadId }));
+    return c.json(await mail.sendMail({ db, connectors }, ctx, 'mailbox', null, mailInput(body)));
   });
   // A message's formatted text and its files, for the Mail section and for the E-mail tabs.
   // The HTML of an e-mail is someone else's page, so it is sent under its own strict rules:
@@ -776,7 +787,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     app.post(`/api/${path}/:id/mail`, async (c) => {
       const ctx = await mailPerson(c);
       const body = await jsonBody(c);
-      return c.json(await mail.sendMail({ db, connectors }, ctx, kind, idParam(c, missing), { to: body.to, cc: body.cc, subject: body.subject, text: body.text, html: body.html, threadId: body.threadId }));
+      return c.json(await mail.sendMail({ db, connectors }, ctx, kind, idParam(c, missing), mailInput(body)));
     });
   }
 

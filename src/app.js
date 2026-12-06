@@ -697,6 +697,46 @@ export function createApp({ db, resolveSession, auth, mailer = createMailer(), f
     const body = await jsonBody(c);
     return c.json(await mail.sendMail({ db, connectors }, ctx, 'mailbox', null, { to: body.to, cc: body.cc, subject: body.subject, text: body.text, threadId: body.threadId }));
   });
+  // A message's formatted text and its files, for the Mail section and for the E-mail tabs.
+  // The HTML of an e-mail is someone else's page, so it is sent under its own strict rules:
+  // no scripts (none are allowed to load and the page is sandboxed without them), no forms,
+  // nothing fetched except pictures the message carries (and, only when the person asked with
+  // ?images=1, pictures from the internet). It keeps the app's own origin only so the screen
+  // can measure its height; with scripts off it cannot use that. A file is a download unless
+  // it is a picture or a PDF, and is never served as a web page.
+  const mailParts = (base, lookup) => {
+    app.get(`${base}/:threadId/messages/:messageId/html`, async (c) => {
+      const ctx = await mailPerson(c);
+      const [kind, id] = lookup(c);
+      const files = `${new URL(c.req.url).pathname.replace(/\/html$/, '')}/files`;
+      const html = await mail.messageHtml({ db, connectors }, ctx, kind, id, c.req.param('threadId'), c.req.param('messageId'), files);
+      return new Response(html, {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; img-src data: ${originOf(c)}${files}/${c.req.query('images') === '1' ? ' https:' : ''}; sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; frame-ancestors 'self'; form-action 'none'; base-uri 'none'`,
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
+          'Cache-Control': 'private, no-store',
+        },
+      });
+    });
+    app.get(`${base}/:threadId/messages/:messageId/files/:index`, async (c) => {
+      const ctx = await mailPerson(c);
+      const [kind, id] = lookup(c);
+      const file = await mail.messageFile({ db, connectors }, ctx, kind, id, c.req.param('threadId'), c.req.param('messageId'), c.req.param('index'));
+      return new Response(file.bytes, {
+        headers: {
+          'Content-Type': file.mime,
+          'Content-Disposition': `${file.inline ? 'inline' : 'attachment'}; filename="${file.name.replace(/[^\w. -]/g, '_')}"`,
+          // nosniff keeps the browser to the type given: only a picture or a PDF is ever shown, anything else downloads.
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, no-store',
+        },
+      });
+    });
+  };
+  mailParts('/api/mail/threads', () => ['mailbox', null]);
+  for (const [path, kind, missing] of [['projects', 'project', 'project_not_found'], ['coordinators', 'coordinator', 'coordinator_not_found'], ['clients', 'client', 'client_not_found']]) mailParts(`/api/${path}/:id/mail`, (c) => [kind, idParam(c, missing)]);
   // The same three routes for a job, a coordinator and a client: the list, one conversation,
   // and sending (a new message, or an answer when the body names a conversation).
   for (const [path, kind, missing] of [['projects', 'project', 'project_not_found'], ['coordinators', 'coordinator', 'coordinator_not_found'], ['clients', 'client', 'client_not_found']]) {

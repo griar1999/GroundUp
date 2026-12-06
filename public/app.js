@@ -923,6 +923,7 @@ const ICONS = {
   left: 'M19 12H5M11 6l-6 6 6 6',
   reply: 'M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1',
   star: 'M12 4l2.5 5.2 5.5.8-4 4 1 5.6-5-2.7-5 2.7 1-5.6-4-4 5.5-.8z',
+  image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9h.01',
   tag: 'M4 4h8l8 8-8 8-8-8zM8.5 8.5h.01',
   pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
@@ -6371,13 +6372,25 @@ function mailCard(path, subject = '', opts = {}) {
     const answer = /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`;
     card.replaceChildren(
       head(iconButton('left', 'Back to conversations', { onclick: home }), el('b', { class: 'mail-subject' }, thread.subject || 'No subject'), iconButton('reply', 'Reply', { onclick: () => write(thread.replyTo, answer, thread) })),
-      ...thread.messages.map((m) => el(
-        'article',
-        { class: m.sent ? 'mail-msg me' : 'mail-msg' },
-        el('small', {}, [m.sent ? 'You' : m.from, when(m.at)].filter(Boolean).join(' · ')),
-        el('p', {}, m.text),
-        m.attachments.length > 0 && el('small', { class: 'mail-files' }, icon('clip'), m.attachments.join(', ')),
-      )),
+      ...thread.messages.map((m) => {
+        const at = `${readAt}/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(m.id)}`;
+        // A formatted message is its own page in a frame (the server sends it with scripts and
+        // loading forbidden); the frame is made as tall as the message so the page scrolls, not the frame.
+        const frame = m.formatted && el('iframe', { class: 'mail-frame', title: `Message from ${m.sent ? 'you' : m.from}`, src: `${at}/html`, sandbox: 'allow-same-origin allow-popups allow-popups-to-escape-sandbox' });
+        if (frame) {
+          const fit = () => { try { frame.style.height = `${Math.max(40, frame.contentDocument.documentElement.scrollHeight)}px`; } catch { /* left at its starting height */ } };
+          frame.addEventListener('load', () => { fit(); setTimeout(fit, 400); setTimeout(fit, 1500); });
+        }
+        // Pictures from the internet stay off until asked for: loading them tells the sender the mail was opened.
+        const pictures = frame && m.remoteImages && iconButton('image', 'Show pictures', { onclick: () => { frame.src = `${at}/html?images=1`; pictures.hidden = true; } });
+        return el(
+          'article',
+          { class: m.sent ? 'mail-msg me' : 'mail-msg' },
+          el('div', { class: 'mail-from' }, el('small', {}, [m.sent ? 'You' : m.from, when(m.at)].filter(Boolean).join(' · ')), pictures),
+          frame || el('p', {}, m.text),
+          m.files.length > 0 && el('div', { class: 'mail-files' }, m.files.map((f) => el('a', { class: 'mail-file', href: `${at}/files/${f.index}`, target: '_blank', rel: 'noopener' }, icon('clip'), el('span', {}, f.name)))),
+        );
+      }),
     );
     card.removeAttribute('aria-busy');
   };

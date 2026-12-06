@@ -7,22 +7,24 @@
    and only widens on larger screens. */
 
 :root {
-  /* Brand: deep navy with a clear blue for the one main action on a screen,
-     the two colors of the logo. The action color always carries white text. */
+  /* Brand: midnight blue with orange for the one main action on a screen, the two colours of
+     the logo. Orange always carries midnight text (white on orange is too faint to read), and
+     where orange would be text or a thin icon on white, the deeper --action-ink is used. */
   --bg: #f4f6fa;
   --surface: #ffffff;
   --border: #dde3ec;
-  --text: #0b1b36;
+  --text: #0a1230;
   --muted: #566379;
-  --accent: #0a1f44;
+  --accent: #0a1230;
   --accent-text: #ffffff;
-  --action: #1668e3;
-  --action-text: #ffffff;
+  --action: #f97316;
+  --action-text: #0a1230;
+  --action-ink: #c2410c;
   /* A light wash of the action color, for "next" and "selected" backgrounds. */
-  --wash: #e5effd;
-  --wash-text: #0b4aa8;
+  --wash: #fff1e6;
+  --wash-text: #9a3412;
   --danger: #a4262c;
-  --focus: #0b57d0;
+  --focus: #c2410c;
 }
 
 * { box-sizing: border-box; }
@@ -56,7 +58,7 @@ body {
   color: var(--accent-text);
 }
 /* The blue focus ring disappears on charcoal, so the header uses amber. */
-.header :focus-visible { outline-color: #9cc5ff; }
+.header :focus-visible { outline-color: #ffd0a8; }
 .brand { font-weight: 700; }
 .page-name { font-weight: 600; margin: 0; font-size: 16px; }
 .header .spacer { flex: 1 1 0; min-width: 0; }
@@ -442,7 +444,7 @@ a.back { margin: -10px 0 -8px; }
 .line .title { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .line .title b, .line .title input { min-width: 0; }
 .clip { color: #9aa0a6; border-color: transparent; background: transparent; margin: -8px 0; }
-.clip.has { color: var(--action); }
+.clip.has { color: var(--action-ink); }
 .clip.has svg { stroke-width: 2.6; }
 /* The number of files folded behind the paperclip. */
 .clip.has { width: auto; min-width: 40px; flex: 0 0 auto; padding: 0 6px; gap: 2px; display: inline-flex; align-items: center; justify-content: center; }
@@ -487,7 +489,7 @@ a.chip { text-decoration: none; color: var(--text); }
 /* Settings: where the check register is kept. */
 .opt { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .opt > div { display: grid; gap: 2px; min-width: 0; }
-.opt.on { border-color: var(--action); background: #f3f8ff; }
+.opt.on { border-color: var(--action); background: #fff7f0; }
 .opt:not(.on) { opacity: 0.6; }
 .radio { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #b9c0c4; flex: 0 0 auto; margin-top: 2px; }
 .opt.on .radio { border-color: var(--action); background: radial-gradient(var(--action) 45%, #fff 50%); }
@@ -556,7 +558,7 @@ button.wide { width: 100%; }
 .menu-item { flex: 1 1 0; min-width: 0; min-height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; color: var(--muted); font-size: 12px; font-weight: 600; text-decoration: none; border-radius: 10px; }
 .menu-item span { white-space: nowrap; }
 .menu-item[aria-current="page"] { color: var(--text); }
-.menu-item[aria-current="page"] svg { color: var(--action); }
+.menu-item[aria-current="page"] svg { color: var(--action-ink); }
 /* Room for the fixed menu under the last card. */
 body:has(.menu) .main { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
 @media (max-width: 899px) { .wide-only { display: none !important; } }
@@ -713,7 +715,7 @@ button.jc-undate svg { width: 13px; height: 13px; stroke-width: 2.6; }
 .jc-next { flex: 1 1 auto; min-width: 0; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jc-next b { color: var(--text); font-weight: 600; }
 .jc-next.late, .jc-next.late b { color: var(--danger); }
-.jc .icon-btn { border-color: transparent; background: transparent; color: var(--action); flex: none; }
+.jc .icon-btn { border-color: transparent; background: transparent; color: var(--action-ink); flex: none; }
 .jc-foot .icon-btn[aria-expanded], .jc-end .icon-btn { color: var(--muted); }
 .jc-body { cursor: default; display: grid; gap: 0; margin: 0 -8px -6px -16px; padding: 0 8px 6px 16px; border-top: 1px solid var(--border); background: var(--bg); border-radius: 0 0 12px 12px; }
 .jc-bid { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 8px 10px 0; border-bottom: 1px solid var(--border); }
@@ -738,7 +740,7 @@ button.jc-tick::after { content: ""; position: absolute; inset: -10px; }
 .jc-nextpay .jc-step { border-bottom: 0; }
 .jc-nextpay .jc-step.later { border-top: 1px dashed var(--border); color: var(--muted); min-height: 40px; }
 .jc-nextpay .jc-step.later .jc-tick { border-style: dashed; }
-.jc-more { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px 0 2px; border: 0; background: transparent; color: var(--action); font-size: 12.5px; font-weight: 600; cursor: pointer; justify-self: start; }
+.jc-more { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px 0 2px; border: 0; background: transparent; color: var(--action-ink); font-size: 12.5px; font-weight: 600; cursor: pointer; justify-self: start; }
 .jc-more svg { width: 16px; height: 16px; }
 .jc-end { display: flex; align-items: center; gap: 8px; min-height: 48px; }
 .jc-end .icon-btn { margin-left: auto; }
@@ -776,7 +778,7 @@ table.jb { width: 100%; border-collapse: collapse; }
 .jb .job-cell .name { font-size: 15px; font-weight: 700; color: inherit; text-decoration: none; }
 .jb .job-cell .name:hover { text-decoration: underline; }
 .jb .cnt { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--bg); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
-.jb .icon-btn { border-color: transparent; background: transparent; color: var(--action); flex: none; }
+.jb .icon-btn { border-color: transparent; background: transparent; color: var(--action-ink); flex: none; }
 .jb .job-cell .icon-btn, .jb .acts .icon-btn[href^="#"] { color: var(--muted); }
 .jb td.fill { padding: 0; text-align: center; font-size: 13px; font-weight: 600; }
 .jb td.fill > span { display: block; padding: 0 8px; }
@@ -991,9 +993,9 @@ tr.grid-edit .jc-edit .when { flex: 3 1 0; }
 /* Group separators on the job board (Construction, Planned, …): a band that
    fades from light to the header's navy, the owner's pick. The name sits on
    the light end in navy, the count on the dark end in white. */
-.jc-sec { align-items: center; min-height: 30px; margin: 6px 0 0; padding: 0 12px; border-radius: 9px; color: #0b1f44; background: linear-gradient(90deg, #dfe6f3, #0b1f44); }
+.jc-sec { align-items: center; min-height: 30px; margin: 6px 0 0; padding: 0 12px; border-radius: 9px; color: #0a1230; background: linear-gradient(90deg, #dfe6f3, #0a1230); }
 .jc-sec > span:last-child { color: #fff; }
-.jb-title { background: linear-gradient(90deg, #dfe6f3 30%, #0b1f44); border-radius: 11px 11px 0 0; color: #0b1f44; }
+.jb-title { background: linear-gradient(90deg, #dfe6f3 30%, #0a1230); border-radius: 11px 11px 0 0; color: #0a1230; }
 .jb-title .count { color: #33415c; }
 
 /* The Job tab (jobSummary): rows of 40px with the words left and icons right. */
@@ -1037,7 +1039,7 @@ button.js-jump > svg { flex: none; width: 20px; height: 20px; transform: rotate(
 .est-head label.sf input { width: 76px; text-align: right; }
 .est-head label.due { margin-left: auto; }
 .est-head label.due input { width: auto; }
-.est-sf b { color: var(--text, #0b1f44); }
+.est-sf b { color: var(--text, #0a1230); }
 .est-total { font-size: 22px; }
 .card[aria-label="Amount"] .pay { flex-wrap: wrap; }
 
@@ -1048,13 +1050,13 @@ button.js-jump > svg { flex: none; width: 20px; height: 20px; transform: rotate(
 .db-tile small { color: var(--muted); font-size: 12.5px; }
 .db-sub { display: flex; justify-content: space-between; gap: 6px; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
 .db-sub > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.db-sub > :last-child { flex: none; color: #0b1f44; font-weight: 600; }
+.db-sub > :last-child { flex: none; color: #0a1230; font-weight: 600; }
 .db-tile.ok b { color: #12805c; }
 .db-tile.bad b, .rp-amt.bad { color: var(--danger, #b3261e); }
 .db-period { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
 .db-seg { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 40px; padding: 0 8px; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .db-seg + .db-seg { border-left: 1px solid var(--border); }
-.db-seg[aria-pressed="true"] { background: #0b1f44; color: #fff; }
+.db-seg[aria-pressed="true"] { background: #0a1230; color: #fff; }
 .db-seg.pick-over { gap: 6px; }
 .db-seg.pick-over::after { content: ""; width: 0; height: 0; border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; }
 .db-seg.pick-over:focus-within, .db-seg:focus-visible { outline-offset: -3px; }
@@ -1108,7 +1110,7 @@ textarea.inplace { padding-top: 4px; padding-bottom: 4px; }
 /* --- Clients | Coordinators switch at the top of both lists (peopleSwitch) ------------------ */
 .db-period.two { grid-template-columns: 1fr 1fr; }
 a.db-seg { text-decoration: none; }
-.db-seg[aria-current="page"] { background: #0b1f44; color: #fff; }
+.db-seg[aria-current="page"] { background: #0a1230; color: #fff; }
 /* A long tab strip (six or more): each tab as wide as its word, the strip slides sideways. */
 .subtabs.many { overflow-x: auto; scrollbar-width: none; }
 .subtabs.many::-webkit-scrollbar { display: none; }
@@ -1123,7 +1125,7 @@ a.db-seg { text-decoration: none; }
 .mail-msg small { color: var(--muted); font-size: 12.5px; }
 .mail-msg p { margin: 0; font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* What this mailbox sent. */
-.mail-msg.me { margin: 6px 0; padding: 10px; border-bottom: 0; border-radius: 10px; background: #eef4ff; }
+.mail-msg.me { margin: 6px 0; padding: 10px; border-bottom: 0; border-radius: 10px; background: #f1f3fa; }
 .mail-from { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
 .mail-from .icon-btn { margin: -9px -8px -9px 0; }
 /* A formatted message is a page of its own in a frame, sized to the message by mailCard. */
@@ -1135,12 +1137,12 @@ a.db-seg { text-decoration: none; }
 
 /* --- Mail section (mailScreen): folders, the list, a conversation's actions ----------------- */
 .menu-item { position: relative; }
-.menu-badge { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--action); color: #fff; font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; }
+.menu-badge { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--action); color: var(--action-text); font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; }
 @media (min-width: 900px) { .menu-badge { position: static; margin-left: auto; } }
 .mail-folders { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; }
 .mail-folders::-webkit-scrollbar { display: none; }
 .mail-folder { flex: none; min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.mail-folder[aria-pressed="true"] { background: #0b1f44; border-color: #0b1f44; color: #fff; }
+.mail-folder[aria-pressed="true"] { background: #0a1230; border-color: #0a1230; color: #fff; }
 .mail-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; padding: 9px 0; min-height: 40px; border-bottom: 1px solid var(--border); color: inherit; text-decoration: none; font-size: 14.5px; }
 .mail-list > .mail-row:last-child { border-bottom: 0; }
 .mail-who, .mail-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1149,9 +1151,9 @@ a.db-seg { text-decoration: none; }
 .mail-when { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .mail-marks { display: flex; gap: 4px; justify-content: flex-end; color: var(--muted); }
 .mail-marks svg { width: 15px; height: 15px; }
-.mail-star, .icon-btn.on { color: #c98a00; }
+.mail-star, .icon-btn.on { color: var(--action-ink); }
 .mail-snip { grid-column: 1 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
-.mail-job { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #e7f0ff; color: #1d4fb8; font-size: 11.5px; font-weight: 600; text-decoration: none; vertical-align: 1px; }
+.mail-job { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #e6e9f5; color: #1b2a6b; font-size: 11.5px; font-weight: 600; text-decoration: none; vertical-align: 1px; }
 .mail-more { justify-self: center; margin: 4px auto; }
 .mail-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; min-height: 40px; }
 .mail-actions .mail-job { margin-left: 4px; }

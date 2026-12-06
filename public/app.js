@@ -1452,10 +1452,11 @@ function gridEdit(tr, makeBox) {
 function recountSteps(job, tasks) {
   job.taskCount = tasks.length;
   job.doneCount = tasks.filter((t) => t.isDone).length;
-  const next = tasks.filter((t) => !t.isDone && t.dueDate).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1))[0];
+  // Only a 'due' date is a date to act on; a 'noted' one records when something happened.
+  const next = tasks.filter((t) => !t.isDone && t.dueDate && t.dateKind !== 'noted').sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1))[0];
   job.nextDue = next?.dueDate ?? null;
   job.nextTitle = next?.title ?? null;
-  job.lateCount = tasks.filter((t) => !t.isDone && t.dueDate && t.dueDate < today()).length;
+  job.lateCount = tasks.filter((t) => !t.isDone && t.dueDate && t.dateKind !== 'noted' && t.dueDate < today()).length;
 }
 
 /**
@@ -3092,8 +3093,12 @@ function schedule(job, canEdit, reload, files) {
 
   const item = (task) => {
     const filed = clipFor(clips, 'task', task.id, task.title, canEdit);
-    const late = !task.isDone && task.dueDate && task.dueDate < today();
-    const word = task.isDone ? 'Done' : late ? 'Late' : task.dueDate === today() ? 'Today' : task.dueDate ? 'Scheduled' : 'Not scheduled';
+    // A step's date is either due (a reminder: it can be late) or noted (when something happened: never late).
+    const noted = task.dateKind === 'noted' && Boolean(task.dueDate);
+    const late = !task.isDone && !noted && task.dueDate && task.dueDate < today();
+    const word = task.isDone ? 'Done' : noted ? 'Noted' : late ? 'Late' : task.dueDate === today() ? 'Today' : task.dueDate ? 'Scheduled' : 'Not scheduled';
+    // One tap switches the kind; the date itself still opens its picker.
+    const kind = canEdit && !task.isDone && task.dueDate && el('button', { type: 'button', class: noted ? 'kind-chip' : 'kind-chip due', 'aria-label': `${task.title}: the date is ${noted ? 'noted' : 'due'}. Switch to ${noted ? 'due' : 'noted'}.`, onclick: () => patch(task, { dateKind: noted ? 'due' : 'noted' }) }, el('span', {}, noted ? 'Noted' : 'Due'));
     const state = task.dueTime && !task.isDone ? `${word} · ${clock(task.dueTime)}` : word;
     // Clicked, a step's name opens as a box; sliding it right deletes it.
     const rowKey = `task:${task.id}`;
@@ -3108,6 +3113,7 @@ function schedule(job, canEdit, reload, files) {
           canEdit && (() => patch(task, { isDone: !task.isDone })),
         ),
         el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: late ? 'flag' : '' }, state)),
+        kind,
         canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
         !task.isDone && iconButton('mail', `E-mail about ${task.title}`, { href: mailAbout(job, task.title) }),
       ], () => act(() => api('DELETE', `/api/tasks/${task.id}`))),

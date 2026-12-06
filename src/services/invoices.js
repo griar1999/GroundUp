@@ -253,7 +253,7 @@ export async function runReminders({ db, mailer, today = pacificToday() }) {
        JOIN projects pr ON pr.id = p.project_id AND pr.archived_at IS NULL
        JOIN companies c ON c.id = p.company_id
        JOIN plans pl ON pl.id = c.plan_id
-       JOIN project_tasks t ON t.project_id = p.project_id AND lower(t.title) = lower(p.invoice_step) AND NOT t.is_done AND t.due_date IS NOT NULL
+       JOIN project_tasks t ON t.project_id = p.project_id AND lower(t.title) = lower(p.invoice_step) AND NOT t.is_done AND t.due_date IS NOT NULL AND t.date_kind = 'due'
       WHERE p.invoice_step <> '' AND p.billed_on IS NULL AND p.amount_cents > 0 AND c.reminder_days > 0
         AND t.due_date BETWEEN $1::date AND $1::date + c.reminder_days
         AND p.reminded_for IS DISTINCT FROM t.due_date

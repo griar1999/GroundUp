@@ -209,7 +209,7 @@ export async function runDailyTexts({ db, texter, today = pacificDay() }) {
     sent += await notify(deps, p.companyId, 'construction_start', { projectId: p.id, occasion: today });
   }
   const tomorrow = plusDays(today, 1);
-  for (const t of await q(`SELECT t.id, t.title, t.project_id AS "projectId", t.company_id AS "companyId" FROM project_tasks t JOIN projects p ON p.id = t.project_id AND p.archived_at IS NULL WHERE NOT t.is_done AND t.due_date = $1::date`, [tomorrow])) {
+  for (const t of await q(`SELECT t.id, t.title, t.project_id AS "projectId", t.company_id AS "companyId" FROM project_tasks t JOIN projects p ON p.id = t.project_id AND p.archived_at IS NULL WHERE NOT t.is_done AND t.date_kind = 'due' AND t.due_date = $1::date`, [tomorrow])) {
     if (isDelivery(t.title)) sent += await notify(deps, t.companyId, 'delivery_tomorrow', { projectId: t.projectId, values: { step: t.title, date: shortDay(tomorrow) }, occasion: `${t.id}:${tomorrow}` });
   }
   // An invoice sent a week ago with nothing received against its payment line yet.

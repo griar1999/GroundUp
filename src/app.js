@@ -434,7 +434,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const { task, step } = await withTenant(db, ctx, async (tx) => {
       // A delivered order ticks its step too, so it counts as a tick here.
       const before = (body.isDone === true || body.orderStatus === 'delivered') && ctx.modules.includes('invoicing') ? await invoices.stepOfTask(tx, id) : null;
-      const task = await projects.updateTask(tx, id, { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime, orderStatus: body.orderStatus });
+      const task = await projects.updateTask(tx, id, { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime, orderStatus: body.orderStatus, dateKind: body.dateKind });
       // A delivery given a date (or a new date): the client is told, once per date.
       const delivery = body.dueDate && task.dueDate && !task.isDone && sms.isDelivery(task.title) ? (await tx.query('SELECT project_id AS "projectId" FROM project_tasks WHERE id = $1', [id])).rows[0] : null;
       return { task, step: before && !before.wasDone ? before : null, delivery };

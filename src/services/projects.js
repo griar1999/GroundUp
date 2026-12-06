@@ -70,7 +70,9 @@ const PROJECT_COLUMNS = `
 // "tracksOrder": the step is an order or a delivery (floor, fixtures, "Order
 // graphics"), told from its title so imported and typed steps behave alike;
 // "Change Order" is not one. Such a step carries an order status on the board.
-const TASK_COLUMNS = `id, title, is_done AS "isDone", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", to_char(due_time, 'HH24:MI') AS "dueTime", sort_order AS "sortOrder",
+// "dateKind": what the step's date means (0043). 'due' is a reminder or deadline (it can be late and
+// shows on the Dashboard); 'noted' only records when something happened and is never late.
+const TASK_COLUMNS = `id, title, is_done AS "isDone", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", to_char(due_time, 'HH24:MI') AS "dueTime", date_kind AS "dateKind", sort_order AS "sortOrder",
   order_status AS "orderStatus", (title ~* '(floor|fixture|deliver)' OR title ~* '^order') AS "tracksOrder"`;
 const ORDER_STATUSES = ['paid', 'ordered', 'in_transit', 'delivered'];
 
@@ -179,7 +181,7 @@ export async function listProjects(tx, { archived = false } = {}) {
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS "taskCount",
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND t.is_done) AS "doneCount",
             -- Steps whose day has passed without being done. The company works on Pacific time, so "today" is the Pacific day.
-            (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND NOT t.is_done
+            (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND NOT t.is_done AND t.date_kind = 'due'
                 AND t.due_date < (now() AT TIME ZONE 'America/Los_Angeles')::date) AS "lateCount",
             n.title AS "nextTitle", to_char(n.due_date, 'YYYY-MM-DD') AS "nextDue", to_char(n.due_time, 'HH24:MI') AS "nextTime"
        FROM projects p
@@ -187,7 +189,7 @@ export async function listProjects(tx, { archived = false } = {}) {
        -- "Late" line when that day has passed (the screen compares with today).
        LEFT JOIN LATERAL (
          SELECT t.title, t.due_date, t.due_time FROM project_tasks t
-          WHERE t.project_id = p.id AND NOT t.is_done AND t.due_date IS NOT NULL
+          WHERE t.project_id = p.id AND NOT t.is_done AND t.due_date IS NOT NULL AND t.date_kind = 'due'
           ORDER BY t.due_date, t.due_time NULLS LAST, t.sort_order LIMIT 1) n ON true
       WHERE (p.archived_at IS NOT NULL) = $1
       -- The queue people set by dragging (0035), then construction date for jobs never placed.
@@ -221,7 +223,7 @@ export async function listSchedule(tx) {
             p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone",
             EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine
        FROM project_tasks t JOIN projects p ON p.id = t.project_id
-      WHERE NOT t.is_done AND t.due_date IS NOT NULL AND p.archived_at IS NULL
+      WHERE NOT t.is_done AND t.due_date IS NOT NULL AND t.date_kind = 'due' AND p.archived_at IS NULL
       ORDER BY t.due_date, t.due_time NULLS LAST, lower(p.name), t.sort_order`,
   );
   return rows;
@@ -311,7 +313,8 @@ export async function addTask(tx, ctx, projectId, { title, dueDate, dueTime }) {
   return rows[0];
 }
 
-export async function updateTask(tx, id, { title, isDone, dueDate, dueTime, orderStatus }) {
+export async function updateTask(tx, id, { title, isDone, dueDate, dueTime, orderStatus, dateKind }) {
+  if (dateKind !== undefined && !['due', 'noted'].includes(dateKind)) throw new HttpError(400, 'invalid_task', 'A date is either due or noted.');
   if (isDone !== undefined && typeof isDone !== 'boolean') throw new HttpError(400, 'invalid_task', 'Done must be true or false.');
   if (orderStatus !== undefined && orderStatus !== null && !ORDER_STATUSES.includes(orderStatus)) throw new HttpError(400, 'invalid_task', 'Choose paid, ordered, in transit or delivered.');
   const when = cleanWhen(dueDate, dueTime);
@@ -322,9 +325,11 @@ export async function updateTask(tx, id, { title, isDone, dueDate, dueTime, orde
         title = COALESCE($2, title), is_done = COALESCE($3, is_done),
         due_date = CASE WHEN $4 THEN $5::date ELSE due_date END,
         due_time = CASE WHEN $4 THEN $6::time ELSE due_time END,
+        -- A date someone picks is a reminder ('due') unless the same request says otherwise; the kind alone can be switched too.
+        date_kind = COALESCE($9, CASE WHEN $4 THEN 'due' ELSE date_kind END),
         order_status = CASE WHEN $7 THEN $8 ELSE order_status END
       WHERE id = $1 RETURNING ${TASK_COLUMNS}`,
-    [id, title === undefined ? null : cleanTitle(title), done, when !== undefined, when?.date ?? null, when?.time ?? null, orderStatus !== undefined, orderStatus ?? null],
+    [id, title === undefined ? null : cleanTitle(title), done, when !== undefined, when?.date ?? null, when?.time ?? null, orderStatus !== undefined, orderStatus ?? null, dateKind ?? null],
   );
   if (rows.length === 0) throw new HttpError(404, 'task_not_found');
   return rows[0];

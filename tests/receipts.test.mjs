@@ -12,8 +12,8 @@ const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1
 const READ = { supplier: 'Home Depot', date: '2026-12-05', total: 530, tax: 38.04, lines: [{ description: 'Thinset mortar 50 lb', quantity: 6, unit_price: 24.98 }, { description: '  ', quantity: 1, unit_price: 1 }, { description: 'Grout, charcoal 25 lb', quantity: 0, unit_price: 32.5 }] };
 
 test('what the reader says becomes a draft in cents; odd values become blanks', () => {
-  assert.deepEqual(draftFrom(READ), { supplier: 'Home Depot', date: '2026-12-05', totalCents: 53000, taxCents: 3804, lines: [{ description: 'Thinset mortar 50 lb', qty: 6, unitCents: 2498 }, { description: 'Grout, charcoal 25 lb', qty: 1, unitCents: 3250 }] });
-  assert.deepEqual(draftFrom({ date: 'yesterday', total: 'x' }), { supplier: '', date: '', totalCents: 0, taxCents: 0, lines: [] });
+  assert.deepEqual(draftFrom({ ...READ, job: ' Yuma ' }), { supplier: 'Home Depot', date: '2026-12-05', job: 'Yuma', totalCents: 53000, taxCents: 3804, lines: [{ description: 'Thinset mortar 50 lb', qty: 6, unitCents: 2498 }, { description: 'Grout, charcoal 25 lb', qty: 1, unitCents: 3250 }] });
+  assert.deepEqual(draftFrom({ date: 'yesterday', total: 'x' }), { supplier: '', date: '', job: '', totalCents: 0, taxCents: 0, lines: [] });
 });
 
 test('the reader sends the picture to the Messages API and reads the JSON it answers with', async () => {
@@ -67,7 +67,7 @@ test('a checked receipt is saved with its lines; items and suppliers build from 
   await call('carl', 'POST', '/api/invitations/accept', { token: inv.token });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'Little Caesars - 0004' })).body;
   const scan = (who) => app.request('/api/supplier-receipts/scan', { method: 'POST', headers: { 'x-test-user': who, 'content-type': 'application/octet-stream' }, body: JPEG });
-  assert.equal((await scan('carl')).status, 403);
+  assert.equal((await scan('carl')).status, 200, 'crew may send a receipt in to be read');
   const draft = await (await scan('alice')).json();
   assert.equal(draft.supplier, 'Home Depot');
 
@@ -89,10 +89,30 @@ test('a checked receipt is saved with its lines; items and suppliers build from 
   assert.deepEqual([mine.receipts.length, mine.lines.length, mine.lines.every((l) => l.paymentId === null)], [2, 3, true]);
 
   assert.equal((await call('carl', 'GET', '/api/items')).status, 403, 'crew never see receipts');
+
+  // Crew send a receipt in for a job they can see: it goes onto the job, marked for review, tagged as a reimbursement,
+  // and the cost says they paid. They get no amounts back and still cannot read costs or receipts.
+  const before = (await call('alice', 'GET', `/api/projects/${job.id}/costs`)).body.length;
+  const sent = await call('carl', 'POST', '/api/supplier-receipts', { ...draft, projectId: job.id, newCost: { paidBy: 'someone else' }, reimbursement: true, fileName: 'r.jpg', fileBase64: Buffer.from(JPEG).toString('base64') });
+  assert.deepEqual([sent.status, sent.body], [200, { saved: true, needsReview: true }]);
+  assert.equal((await call('carl', 'POST', '/api/supplier-receipts', { ...draft, costId: saved.costId })).status, 403, 'crew cannot attach a receipt to an existing cost');
+  assert.equal((await call('carl', 'POST', '/api/supplier-receipts', { ...draft, projectId: '00000000-0000-4000-8000-000000000000', newCost: {} })).status, 404);
+  assert.equal((await call('carl', 'GET', `/api/projects/${job.id}/costs`)).status, 403);
+  assert.equal((await call('carl', 'GET', '/api/supplier-receipts/review')).status, 403);
+  const costsNow = (await call('alice', 'GET', `/api/projects/${job.id}/costs`)).body;
+  assert.equal(costsNow.length, before + 1);
+  // The cost names the sender (from their own account), never whatever name the request carried.
+  assert.ok(costsNow.at(-1).paidBy && costsNow.at(-1).paidBy !== 'someone else', 'the cost says the sender paid');
+  const queue = (await call('alice', 'GET', '/api/supplier-receipts/review')).body;
+  assert.deepEqual(queue.map((r) => [r.supplier, r.jobName, r.reimbursement, r.needsReview]), [['Home Depot', 'Little Caesars - 0004', true, true]]);
+  assert.equal((await call('carl', 'POST', `/api/supplier-receipts/${queue[0].id}/reviewed`)).status, 403);
+  assert.equal((await call('alice', 'POST', `/api/supplier-receipts/${queue[0].id}/reviewed`)).status, 204);
+  assert.deepEqual((await call('alice', 'GET', '/api/supplier-receipts/review')).body, []);
+  assert.deepEqual((await call('bob', 'GET', '/api/supplier-receipts/review')).body, []);
   assert.deepEqual((await call('bob', 'GET', '/api/items')).body, { items: [], suppliers: [] });
   assert.equal((await call('bob', 'DELETE', `/api/supplier-receipts/${saved.id}`)).status, 404);
   assert.equal((await call('alice', 'DELETE', `/api/supplier-receipts/${saved.id}`)).status, 204);
-  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/costs`)).body.length, 1, 'removing a receipt leaves its cost');
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/costs`)).body.length, 2, 'removing a receipt leaves its cost');
 });
 
 test('receipt items go on a change order at cost plus the markup; the client sees item prices, never the markup', async () => {

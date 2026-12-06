@@ -2193,13 +2193,18 @@ async function jobsScreen(me, message) {
   const may = { edit: canEdit, money: me.current.permissions.includes('financials.view') && has('payments'), moneyEdit: me.current.permissions.includes('financials.edit') };
   // What opened cards loaded is asked for again each time the board is opened, so it is never stale.
   jobsView.detail.clear();
-  const [jobs, labels, moneyRows, estimateRows] = await Promise.all([
+  const [jobs, labels, moneyRows, estimateRows, toReview] = await Promise.all([
     api('GET', `/api/projects${jobsView.archived ? '?archived=1' : ''}`),
     api('GET', '/api/settings/statuses'),
     me.current.permissions.includes('financials.view') && has('payments') ? api('GET', '/api/project-money') : [],
     // A bid has no contract yet, so its card shows the estimate instead (owners only: it is money).
     me.current.permissions.includes('financials.view') ? api('GET', '/api/estimates') : [],
+    // Receipts crew sent in that nobody has looked over yet (people who see money only).
+    me.current.permissions.includes('financials.view') ? api('GET', '/api/supplier-receipts/review').catch(() => []) : [],
   ]);
+  // Receipts from this screen: anyone on a job may photograph one; it is read and put on the job it names.
+  const rx = receiptsFromJobs(jobs, me, () => route());
+  const reviewChip = toReview.length > 0 && el('button', { type: 'button', class: 'review-chip', onclick: () => reviewSheet(toReview, may.moneyEdit, () => { reviewChip.firstChild.textContent = `${toReview.length} to review`; if (toReview.length === 0) reviewChip.remove(); }) }, el('span', {}, `${toReview.length} to review`));
   const boardGroups = ofKind(labels, 'group');
   const moneyByJob = new Map(moneyRows.map((m) => [m.projectId, m]));
   const estimateByJob = new Map(estimateRows.map((e) => [e.projectId, e]));
@@ -2333,7 +2338,12 @@ async function jobsScreen(me, message) {
         { class: 'toolbar' },
         el('span', { class: 'search-wrap' }, search, filterWrap),
         // On a phone this floats at the bottom right, within reach of the thumb.
-        canEdit && !jobsView.archived && iconButton('plus', 'New job', { href: '#/jobs/new', class: 'primary fab' }),
+        reviewChip,
+        rx.picker,
+        // The plus opens two ways: a new job, or a receipt. People who cannot add jobs get the receipt camera alone.
+        !jobsView.archived && (canEdit
+          ? iconButton('plus', 'Add', { class: 'primary fab', onclick: () => addSheet(rx.open) })
+          : iconButton('camera', 'Receipt', { class: 'primary fab', onclick: rx.open })),
       ),
       showing,
       board,
@@ -3740,6 +3750,16 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
     const mine = jobRx.lines.filter((l) => jobRx.receipts.some((r) => r.costId === c.id && r.id === l.receiptId));
     const waiting = mine.filter((l) => !l.paymentId);
     const itemWords = mine.length > 0 && `${mine.length === 1 ? '1 item' : `${mine.length} items`}${waiting.length === 0 ? ' · on a change order' : ''}`;
+    const sent = jobRx.receipts.find((r) => r.costId === c.id && (r.needsReview || r.reimbursement));
+    const reviewed = canEdit && sent?.needsReview && iconButton('check', `Mark ${c.description} reviewed`, { onclick: async () => {
+      try {
+        await api('POST', `/api/supplier-receipts/${sent.id}/reviewed`);
+        await reload();
+      } catch (err) {
+        problem.replaceChildren(notice(err.message, 'error'));
+      }
+    } });
+    const sentTags = sent && [sent.needsReview && el('span', { class: 'db-tag late' }, 'To review'), sent.reimbursement && el('span', { class: 'db-tag' }, 'Reimbursement')];
     const toChange = canEdit && waiting.length > 0 && iconButton('list', `Change order from ${c.description}`, { onclick: () => itemsPicker(job, { ...jobRx, lines: waiting }, reload, `Materials - ${c.description}`) });
     const removeCost = async () => {
       if (!confirm(`Remove the cost "${c.description}"?`)) return;
@@ -3755,8 +3775,9 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
       'li',
       { class: 'line' },
       lineSwipe(canEdit, c.description, [
-        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, c.description), filed.clip, toChange), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate), itemWords].filter(Boolean).join(' · '))),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, c.description), filed.clip, toChange), sentTags && el('div', { class: 'cost-tags' }, sentTags), el('span', {}, [c.paidBy && `Paid by ${c.paidBy}`, c.costDate && day(c.costDate), itemWords].filter(Boolean).join(' · '))),
         el('span', { class: 'when' }, dollars(c.amountCents)),
+        reviewed,
       ], removeCost),
       filed.list,
       isEditing &&
@@ -4602,7 +4623,7 @@ async function readReceipt(path, photo = null) {
  * quantity and price, all editable. A tag says whether the items plus tax add up to the receipt's total, so a
  * misread stands out. Save stores it (and, with newCost, adds the cost and attaches the photo).
  */
-function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost, onSaved, markupPercent = 10, title = 'Receipt' }) {
+function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost, onSaved, markupPercent = 10, title = 'Receipt', jobs = null, crew = false }) {
   // Resolves when the sheet closes: true if the receipt was saved, false if it was cancelled.
   let done;
   const closed = new Promise((resolve) => { done = resolve; });
@@ -4613,12 +4634,19 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
   const total = field('Receipt total ($)', { name: 'total', required: true, inputmode: 'decimal', value: dollarsIn(draft.totalCents) });
   const tax = field('Tax ($)', { name: 'tax', inputmode: 'decimal', value: dollarsIn(draft.taxCents) });
   const paidBy = newCost && field('Paid by', { name: 'paidBy', maxlength: 60 });
+  // From the Jobs screen the receipt is not on a job yet. The job read off the receipt (its PO or job name) is
+  // chosen already when exactly one job fits; otherwise the box is empty and must be filled before Save.
+  const guess = jobs && jobFromHint(jobs, draft.job);
+  const jobPick = jobs && el('label', {}, 'Job', el('select', { name: 'projectId', required: true }, el('option', { value: '' }, ''), jobs.map((j) => el('option', { value: j.id, selected: j.id === guess }, j.name))));
+  // "Reimburse me": the person paid out of their own pocket. The receipt is tagged and its cost names them as the payer.
+  const mine = el('input', { type: 'checkbox', name: 'reimbursement', 'aria-label': 'Reimburse me', onchange: () => { paidBy.hidden = mine.checked; } });
+  const mineRow = newCost && el('label', { class: 'who-row rx-mine' }, mine, el('span', {}, el('b', {}, 'Reimburse me')));
   // "Change order": on a job, the receipt's items can go straight onto a change order when it is saved, at cost
   // plus the markup (the company's usual figure, changeable here). The client sees the marked-up prices only.
   const isChange = el('input', { type: 'checkbox', name: 'isChange', 'aria-label': 'Change order' });
   const markup = el('input', { name: 'markup', inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Markup (%)', value: String(markupPercent) });
   const billed = el('b', {});
-  const changeRow = link.projectId && el(
+  const changeRow = (link.projectId || jobs) && !crew && el(
     'div',
     { class: 'rx-change' },
     el('label', { class: 'who-row' }, isChange, el('span', {}, el('b', {}, 'Change order'))),
@@ -4667,6 +4695,7 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
     el('b', {}, title),
     picture,
     problem,
+    jobPick,
     supplier,
     el('div', { class: 'grid-2' }, date, total),
     el('div', { class: 'rx-head' }, el('small', { class: 'jc-lab' }, 'Item'), el('small', { class: 'jc-lab' }, 'Qty'), el('small', { class: 'jc-lab' }, 'Price')),
@@ -4674,6 +4703,7 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
     el('div', { class: 'row' }, iconButton('plus', 'Add an item', { onclick: () => { addRow(); check(); } }), el('span', { class: 'spacer' })),
     el('div', { class: 'grid-2' }, tax, paidBy || el('span', {})),
     el('div', { class: 'row rx-sum' }, el('span', {}, 'Items + tax '), sum, el('span', { class: 'spacer' }), tag),
+    mineRow,
     changeRow,
     el('div', { class: 'row' }, el('button', { type: 'submit', value: 'save', class: 'primary' }, 'Save'), el('button', { type: 'submit', value: 'cancel', formnovalidate: true }, 'Cancel')),
   );
@@ -4685,17 +4715,19 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
       const lines = read().filter((l) => l.description);
       if (lines.some((l) => l.unitCents == null)) throw new Error('Enter a price for every item.');
       const body = { supplier: supplier.querySelector('input').value, date: date.querySelector('input').value, totalCents: parseDollars(total.querySelector('input').value) ?? 0, taxCents: parseDollars(tax.querySelector('input').value) ?? 0, lines, ...link };
-      if (newCost) Object.assign(body, { newCost: { paidBy: paidBy.querySelector('input').value }, fileName: photo?.name, fileBase64: photo ? await fileBase64(photo) : undefined });
+      if (jobPick) body.projectId = jobPick.querySelector('select').value;
+      if (newCost) Object.assign(body, { reimbursement: mine.checked, newCost: { paidBy: mine.checked ? '' : paidBy.querySelector('input').value }, fileName: photo?.name, fileBase64: photo ? await fileBase64(photo) : undefined });
       const wantsChange = Boolean(changeRow) && isChange.checked;
       const m = Number(markup.value);
       if (wantsChange && !(markup.value.trim() !== '' && m >= 0 && m <= 500)) throw new Error('Enter the markup as a percentage, for example 10.');
       const saved = await api('POST', '/api/supplier-receipts', body);
       sheet.close('saved');
-      let said = `Receipt saved: ${lines.length === 1 ? '1 item' : `${lines.length} items`}`;
+      // Crew get no figures back: their receipt is on the job and waits for the owner or the office to look it over.
+      let said = saved.needsReview ? 'Receipt sent for review' : `Receipt saved: ${lines.length === 1 ? '1 item' : `${lines.length} items`}`;
       if (wantsChange) {
         // The receipt is saved either way; if the change order cannot be made (no contract amount yet, say) its items wait on the Money tab.
         try {
-          await api('POST', `/api/projects/${link.projectId}/payments`, { title: `Materials - ${body.supplier}`.slice(0, 120), changeOrder: true, receiptLineIds: saved.lines.map((l) => l.id), markupPercent: m });
+          await api('POST', `/api/projects/${body.projectId}/payments`, { title: `Materials - ${body.supplier}`.slice(0, 120), changeOrder: true, receiptLineIds: saved.lines.map((l) => l.id), markupPercent: m });
           said = 'Receipt saved and change order added';
         } catch (err) {
           said = `Receipt saved. Change order not added: ${err.message}`;
@@ -4712,6 +4744,98 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
   sheet.showModal();
   check();
   return closed;
+}
+
+/**
+ * Which job a receipt is for, from the PO or job name read off it. Only a single clear answer counts: the hint
+ * holds the job's name or number (or the name holds the hint), or a number of three digits or more on the
+ * receipt is in exactly one job's name. Two jobs fitting, or none, gives null and the person is asked.
+ */
+function jobFromHint(jobs, hint) {
+  const flat = (v) => ` ${String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  const text = flat(hint);
+  if (text.trim() === '') return null;
+  const numbers = text.match(/\d{3,}/g) ?? [];
+  const hits = jobs.filter((j) => {
+    const name = flat(j.name);
+    const number = flat(j.jobNumber);
+    if (name.trim() && (text.includes(name) || name.includes(text))) return true;
+    if (number.trim() && text.includes(number)) return true;
+    return numbers.some((n) => name.includes(` ${n} `));
+  });
+  return hits.length === 1 ? hits[0].id : null;
+}
+
+/**
+ * Receipts from the Jobs screen (the plus button, or the crew's camera button): choose or photograph up to ten,
+ * each is read and then checked on its sheet with the job filled in or asked for. Returns the hidden file box
+ * to put on the page and `open()` to start. People who may not change money (crew) get the shorter sheet.
+ */
+function receiptsFromJobs(jobs, me, onDone) {
+  const crew = !me.current.permissions.includes('financials.edit');
+  const picker = el('input', {
+    type: 'file', accept: 'image/*,application/pdf', multiple: true, hidden: true, 'aria-label': 'Receipt photo',
+    onchange: async () => {
+      const chosen = [...picker.files].slice(0, 10);
+      if (picker.files.length > 10) toast('Reading the first 10. Choose the rest afterwards.');
+      picker.value = '';
+      if (chosen.length === 0) return;
+      const usual = api('GET', '/api/supplier-receipts/reader').then((r) => r.markupPercent ?? 10).catch(() => 10);
+      const queue = chosen.map(async (file) => { const photo = await shrinkPhoto(file); return { photo, draft: await readReceipt('/api/supplier-receipts/scan', photo) }; });
+      let saved = 0;
+      for (let i = 0; i < queue.length; i += 1) {
+        const { photo, draft } = await queue[i];
+        if (await receiptSheet({ draft, photo, link: {}, newCost: true, jobs, crew, markupPercent: await usual, title: queue.length > 1 ? `Receipt ${i + 1} of ${queue.length}` : 'Receipt' })) saved += 1;
+      }
+      if (saved > 0) await onDone?.();
+    },
+  });
+  return { picker, open: () => picker.click() };
+}
+
+/** The Jobs plus button's two ways: a new job, or a receipt. */
+function addSheet(openReceipt) {
+  const sheet = el('dialog', { class: 'who-sheet add-sheet', 'aria-label': 'Add' });
+  sheet.append(el(
+    'div',
+    { class: 'two-way' },
+    el('a', { class: 'way', href: '#/jobs/new', onclick: () => sheet.close() }, icon('plus'), el('b', {}, 'New job')),
+    el('button', { type: 'button', class: 'way', onclick: () => { sheet.close(); openReceipt(); } }, icon('camera'), el('b', {}, 'Receipt')),
+  ));
+  // A tap outside the two choices closes it.
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
+/** Receipts sent in by crew, waiting to be looked over: each opens its job; the tick marks it reviewed. */
+function reviewSheet(list, canMark, onChange) {
+  const sheet = el('dialog', { class: 'who-sheet review-sheet', 'aria-label': 'Receipts to review' });
+  const rows = el('ul', { class: 'lines' });
+  const draw = () => {
+    rows.replaceChildren(...list.map((r) => el(
+      'li',
+      { class: 'line rv-row' },
+      el('a', { class: 'what', href: `#/jobs/${r.projectId}`, onclick: () => sheet.close() },
+        el('div', { class: 'title' }, el('b', {}, r.supplier), r.reimbursement && el('span', { class: 'db-tag' }, 'Reimbursement')),
+        el('span', {}, [r.jobName, r.sentBy, day(r.date)].filter(Boolean).join(' · '))),
+      el('span', { class: 'when' }, dollars(r.totalCents)),
+      canMark && iconButton('check', `Mark ${r.supplier} reviewed`, { onclick: async () => {
+        try {
+          await api('POST', `/api/supplier-receipts/${r.id}/reviewed`);
+          list.splice(list.indexOf(r), 1);
+          if (list.length === 0) sheet.close(); else draw();
+          await onChange?.();
+        } catch (err) { toast(err.message); }
+      } }),
+    )));
+  };
+  draw();
+  sheet.append(el('div', { class: 'form' }, el('b', {}, 'Receipts to review'), rows, el('div', { class: 'row' }, el('button', { type: 'button', class: 'primary', onclick: () => sheet.close() }, 'Done'))));
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
 }
 
 /** A file behind sign-in, as an address an <img> can show. */

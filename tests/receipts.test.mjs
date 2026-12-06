@@ -42,6 +42,14 @@ test('the reader sends the picture to the Messages API and reads the JSON it ans
   };
   assert.equal((await createReader({ ANTHROPIC_API_KEY: 'test-key' }, picky).read(JPEG, 'image/jpeg')).supplier, 'Home Depot');
   assert.deepEqual(calls, [true, false]);
+  // A key not tied to a workspace: the workspace id from the Worker variable goes along as a header.
+  const seen = [];
+  const ok = async (url, init) => { seen.push(new Headers(init.headers).get('anthropic-workspace-id')); return new Response(JSON.stringify({ id: 'msg_3', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(READ) }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  await createReader({ ANTHROPIC_API_KEY: 'test-key', ANTHROPIC_WORKSPACE_ID: ' wrkspc_01Sample ' }, ok).read(JPEG, 'image/jpeg');
+  await createReader({ ANTHROPIC_API_KEY: 'test-key' }, ok).read(JPEG, 'image/jpeg');
+  assert.deepEqual(seen, ['wrkspc_01Sample', null]);
+  const unscoped = async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+  await assert.rejects(createReader({ ANTHROPIC_API_KEY: 'test-key' }, unscoped).read(JPEG, 'image/jpeg'), /ANTHROPIC_WORKSPACE_ID/);
   const broke = async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } }), { status: 400, headers: { 'content-type': 'application/json' } });
   await assert.rejects(createReader({ ANTHROPIC_API_KEY: 'test-key' }, broke).read(JPEG, 'image/jpeg'), /no credit yet/);
   // A PDF invoice goes as a document, not as an image.

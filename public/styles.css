@@ -1437,4 +1437,3 @@ div.db-tile { cursor: default; }
 .amt-part b { font-size: 16px; font-variant-numeric: tabular-nums; }
 .amt-part > b { min-height: 40px; display: inline-flex; align-items: center; }
 .amt-edit { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-.amt-edit svg { width: 16px; height: 16px; color: var(--action-ink); }

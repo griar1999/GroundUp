@@ -3515,12 +3515,12 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const head = cardHead('Amount', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract)), sendAll]);
   // Clicking the total opens the contract amount.
   if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { words: '.amount.total' });
-  // What the total is made of: the contract (tap it, or its pencil, to change it) and the change orders.
+  // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };
   const parts = contract !== null && !isEditing && el(
     'div',
     { class: 'amt-parts', 'aria-label': 'Contract and change orders' },
-    el('div', { class: 'amt-part' }, el('small', { class: 'jc-lab' }, 'Contract'), canEdit ? el('button', { type: 'button', class: 'amt-edit', 'aria-label': 'Edit contract amount', onclick: openContract }, el('b', {}, dollars(baseCents)), icon('pencil')) : el('b', {}, dollars(baseCents))),
+    el('div', { class: 'amt-part' }, el('small', { class: 'jc-lab' }, 'Contract'), canEdit ? el('button', { type: 'button', class: 'amt-edit', 'aria-label': 'Edit contract amount', onclick: openContract }, el('b', {}, dollars(baseCents))) : el('b', {}, dollars(baseCents))),
     changeCents > 0 && el('div', { class: 'amt-part' }, el('small', { class: 'jc-lab' }, 'Change orders'), el('b', {}, dollars(changeCents))),
   );
   // The contract and how much of it has come in: a small card of its own above the lines.

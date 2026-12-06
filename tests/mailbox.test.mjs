@@ -217,9 +217,9 @@ test('an index is private to its person; crew and other companies get nothing; d
 test('a signature is the person’s own', async () => {
   const { call } = await setup();
   assert.deepEqual((await call('alice', 'GET', '/api/mail/signature')).body, { signature: '' });
-  assert.equal((await call('alice', 'PUT', '/api/connections/gmail', { signature: '  G. Sample\r\nElite Construction\r\n661-555-0100  ', showOnJobs: false })).status, 204);
-  assert.deepEqual((await call('alice', 'GET', '/api/mail/signature')).body, { signature: 'G. Sample\nElite Construction\n661-555-0100' });
-  assert.equal((await call('alice', 'PUT', '/api/connections/gmail', { signature: 'x'.repeat(1001) })).status, 400);
+  assert.equal((await call('alice', 'PUT', '/api/connections/gmail', { signature: '  <b>G. Sample</b><br>Elite Construction  ', showOnJobs: false })).status, 204);
+  assert.deepEqual((await call('alice', 'GET', '/api/mail/signature')).body, { signature: '<b>G. Sample</b><br>Elite Construction' });
+  assert.equal((await call('alice', 'PUT', '/api/connections/gmail', { signature: 'x'.repeat(20001) })).status, 400);
   // Pam's is her own; crew have none.
   assert.deepEqual((await call('pam', 'GET', '/api/mail/signature')).body, { signature: '' });
   assert.equal((await call('carl', 'GET', '/api/mail/signature')).status, 403);

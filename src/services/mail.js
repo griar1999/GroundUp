@@ -125,6 +125,43 @@ export function cleanHtml(html, fileUrl = () => null) {
   return `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14.5px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#0b1f44;margin:0;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:8px 0;padding-left:8px;border-left:3px solid #cfd6e2;color:#5b6679}</style></head><body>${out}</body></html>`;
 }
 
+// What a person may put into a signature or a message they write: ordinary formatting only.
+const SAFE_TAGS = new Set(['a', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'br', 'p', 'div', 'span', 'font', 'ul', 'ol', 'li', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'hr', 'img', 'small', 'big', 'sub', 'sup', 'pre', 'center']);
+const SAFE_ATTRS = new Set(['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'valign', 'border', 'cellpadding', 'cellspacing', 'color', 'face', 'size', 'style', 'colspan', 'rowspan', 'bgcolor', 'dir']);
+
+/**
+ * HTML written in Metivo (a signature, an outgoing message), reduced to an
+ * allow-list: formatting tags and a few attributes; links only to http(s),
+ * mailto and tel; pictures only from https or small embedded images; styles
+ * without anything that loads or repositions. Everything else is dropped, and
+ * a stray "<" becomes text. Unlike cleanHtml (which only has to survive a
+ * locked frame) this output is sent to other people and kept in settings.
+ */
+export function safeHtml(html, max = 200000) {
+  const src = String(html ?? '').slice(0, max)
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|iframe|object|embed|svg|math|template|noscript|title|head|form|select|textarea|button)\b[\s\S]*?<\/\1\s*>/gi, '');
+  return src.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>|</g, (all, slash, tag, attrs) => {
+    if (all === '<') return '&lt;';
+    const name = tag.toLowerCase();
+    if (!SAFE_TAGS.has(name)) return '';
+    if (slash) return `</${name}>`;
+    let kept = '';
+    attrs.replace(/([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g, (m, key, dq, sq, bare) => {
+      const k = key.toLowerCase();
+      const v = (dq ?? sq ?? bare ?? '').trim();
+      if (!SAFE_ATTRS.has(k)) return '';
+      if (k === 'href' && !/^(https?:|mailto:|tel:)/i.test(v)) return '';
+      if (k === 'src' && !/^(https:\/\/|data:image\/(png|jpeg|gif|webp);base64,)/i.test(v)) return '';
+      if (k === 'style' && /url\s*\(|expression|@import|position\s*:|behavior|javascript|-moz-binding/i.test(v)) return '';
+      kept += ` ${k}="${v.replace(/&(?!#?\w+;)/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`;
+      return '';
+    });
+    if (name === 'a') kept += ' target="_blank" rel="noopener noreferrer"';
+    return `<${name}${kept}>`;
+  });
+}
+
 /** Whether a conversation (its messages) belongs to this screen. */
 function belongs(scope, messages) {
   if (messages.length === 0) return false;
@@ -274,6 +311,8 @@ export async function sendMail(deps, ctx, kind, id, input) {
   const text = typeof input.text === 'string' ? input.text.replace(/\r\n/g, '\n').trim() : '';
   if (!text) throw invalid('Write a message.');
   if (text.length > 20000) throw invalid('The message can be up to 20,000 characters.');
+  // The formatted version, when the screen sent one (bold, colours, links, the signature): allow-listed before it leaves.
+  const html = typeof input.html === 'string' && input.html.trim() ? safeHtml(input.html) : '';
 
   const scope = await scopeOf(deps.db, ctx, kind, id);
   const box = await mailbox(deps, ctx);
@@ -288,7 +327,7 @@ export async function sendMail(deps, ctx, kind, id, input) {
     const oneLine = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 2000);
     reply = { threadId: String(input.threadId), inReplyTo: oneLine(last.messageId), references: oneLine(last.references) };
   }
-  const sent = await box.app.send(box.tokens, { to, cc, subject, text, ...reply });
+  const sent = await box.app.send(box.tokens, { to, cc, subject, text, html, ...reply });
   await withTenant(deps.db, ctx, (tx) => recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'mail.sent', target: subject.slice(0, 200), detail: { recipients: to.length + cc.length, reply: Boolean(reply.threadId) } }));
   return { threadId: sent.threadId };
 }

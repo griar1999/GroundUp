@@ -88,7 +88,9 @@ const devFetch = async (address, init) => {
     if (url.includes('/messages/send')) {
       const body = JSON.parse(init.body);
       const raw = Buffer.from(body.raw, 'base64url').toString('utf8');
-      const text = Buffer.from(raw.split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8');
+      // The plain-text part: the whole body of a plain message, or the first part of a formatted one.
+      const plain = raw.includes('multipart/alternative') ? raw.split('Content-Type: text/plain; charset=UTF-8')[1].split('\r\n\r\n')[1].split('\r\n--')[0] : raw.split('\r\n\r\n')[1];
+      const text = Buffer.from(plain.replace(/\r\n/g, ''), 'base64').toString('utf8');
       const id = body.threadId ?? `dev${DEV_MAIL.size + 1}`;
       const made = message(`s${Date.now()}`, new Date().toISOString(), ['SENT'], body.threadId ? `Re: ${DEV_MAIL.get(id)[0].payload.headers[0].value}` : 'UPS 6626 - sent from Metivo', 'dev@example.com', text);
       made.payload.headers[2].value = 'eddie@example.com';

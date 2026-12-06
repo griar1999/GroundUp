@@ -221,3 +221,26 @@ test('cleanHtml removes what could act, keeps what formats', async () => {
   // A picture from the internet stays in the HTML; whether it loads is decided by the frame's headers.
   assert.match(body, /tracker\.example/);
 });
+
+test('a formatted message is allow-listed before it is sent; a signature before it is kept', async () => {
+  const { call, connect, job, sentRaw } = await setup();
+  await connect('alice');
+  const { safeHtml } = await import('../src/services/mail.js');
+  assert.equal(safeHtml('<div style="color:red" onclick="x()"><b>ATTN</b> <a href="mailto:a@b.com" target=_top>a</a><a href="javascript:1">x</a><script>alert(1)</script><img src="http://x/y.png" onerror="z"><font color="#ff0000">hi</font> 1 < 2 <span style="background:url(x)">u</span><iframe src=x></iframe></div>'),
+    '<div style="color:red"><b>ATTN</b> <a href="mailto:a@b.com" target="_blank" rel="noopener noreferrer">a</a><a target="_blank" rel="noopener noreferrer">x</a><img><font color="#ff0000">hi</font> 1 &lt; 2 <span>u</span></div>');
+
+  const pc = `/api/coordinators/${job.coordinatorId}/mail`;
+  assert.equal((await call('alice', 'POST', pc, { to: ['eddie@example.com'], subject: 'Hi', text: 'Bold news', html: '<b>Bold</b> news<script>steal()</script><img src=x onerror=steal()>' })).status, 200);
+  const raw = Buffer.from(sentRaw[0].raw, 'base64url').toString('utf8');
+  assert.match(raw, /Content-Type: multipart\/alternative/);
+  const htmlPart = Buffer.from(raw.split('Content-Type: text/html; charset=UTF-8')[1].split('\r\n\r\n')[1].split('\r\n--')[0].replace(/\r\n/g, ''), 'base64').toString('utf8');
+  assert.equal(htmlPart, '<b>Bold</b> news<img>');
+
+  await call('alice', 'PUT', '/api/connections/gmail', { signature: '<div><b style="color:#f00">ATTN</b><script>x()</script></div><a href="javascript:alert(1)" onclick="y()">Elite</a>' });
+  assert.equal((await call('alice', 'GET', '/api/mail/signature')).body.signature, '<div><b style="color:#f00">ATTN</b></div><a target="_blank" rel="noopener noreferrer">Elite</a>');
+  // The page the screens write in can run nothing.
+  const editor = await call('alice', 'GET', '/api/mail/editor');
+  assert.match(editor.headers.get('content-security-policy'), /default-src 'none'.*sandbox allow-same-origin;/);
+  assert.doesNotMatch(editor.headers.get('content-security-policy'), /allow-scripts|script-src/);
+  assert.equal((await call('carl', 'GET', '/api/mail/editor')).status, 403);
+});

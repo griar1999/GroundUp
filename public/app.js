@@ -3682,13 +3682,22 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
   // The camera: photograph a receipt, check what was read, and it becomes a cost with its items and the photo attached.
   const receiptPicker = el('input', {
     // No `capture`: the phone then offers its camera, its photo library and its files, so a receipt already saved (or a PDF invoice) can be chosen too.
-    type: 'file', accept: 'image/*,application/pdf', hidden: true, 'aria-label': 'Receipt photo',
+    type: 'file', accept: 'image/*,application/pdf', multiple: true, hidden: true, 'aria-label': 'Receipt photo',
     onchange: async () => {
-      const chosen = receiptPicker.files[0];
-      if (!chosen) return;
-      const photo = await shrinkPhoto(chosen);
+      // Several receipts can be chosen at once (ten at most, so nobody waits on a long queue). They are all sent to
+      // be read straight away, then checked one after another: Save or Cancel on one brings up the next.
+      const chosen = [...receiptPicker.files].slice(0, 10);
+      if (receiptPicker.files.length > 10) toast('Reading the first 10. Choose the rest afterwards.');
       receiptPicker.value = '';
-      receiptSheet({ draft: await readReceipt('/api/supplier-receipts/scan', photo), photo, link: { projectId: job.id }, newCost: true, onSaved: reload, markupPercent: jobRx.markupPercent ?? 10 });
+      if (chosen.length === 0) return;
+      const queue = chosen.map(async (file) => { const photo = await shrinkPhoto(file); return { photo, draft: await readReceipt('/api/supplier-receipts/scan', photo) }; });
+      let saved = 0;
+      for (let i = 0; i < queue.length; i += 1) {
+        const { photo, draft } = await queue[i];
+        if (await receiptSheet({ draft, photo, link: { projectId: job.id }, newCost: true, markupPercent: jobRx.markupPercent ?? 10, title: queue.length > 1 ? `Receipt ${i + 1} of ${queue.length}` : 'Receipt' })) saved += 1;
+      }
+      // One redraw at the end, so the page does not jump under the sheets.
+      if (saved > 0) await reload();
     },
   });
   const fromReceipt = canEdit && iconButton('camera', 'Add a cost from a receipt', { onclick: () => receiptPicker.click() });
@@ -4558,7 +4567,10 @@ async function readReceipt(path, photo = null) {
  * quantity and price, all editable. A tag says whether the items plus tax add up to the receipt's total, so a
  * misread stands out. Save stores it (and, with newCost, adds the cost and attaches the photo).
  */
-function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost, onSaved, markupPercent = 10 }) {
+function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost, onSaved, markupPercent = 10, title = 'Receipt' }) {
+  // Resolves when the sheet closes: true if the receipt was saved, false if it was cancelled.
+  let done;
+  const closed = new Promise((resolve) => { done = resolve; });
   const dollarsIn = (centsValue) => (centsValue ? (centsValue / 100).toFixed(2) : '');
   const field = (label, attrs) => el('label', {}, label, el('input', { autocomplete: 'off', ...attrs }));
   const supplier = field('Supplier', { name: 'supplier', required: true, maxlength: 120, value: draft.supplier });
@@ -4617,7 +4629,7 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
   const form = el(
     'form',
     { method: 'dialog', class: 'form', oninput: check },
-    el('b', {}, 'Receipt'),
+    el('b', {}, title),
     picture,
     problem,
     supplier,
@@ -4660,10 +4672,11 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
       problem.replaceChildren(notice(err.message, 'error'));
     }
   });
-  sheet.addEventListener('close', () => sheet.remove());
+  sheet.addEventListener('close', () => { sheet.remove(); done(sheet.returnValue === 'saved'); });
   document.body.append(sheet);
   sheet.showModal();
   check();
+  return closed;
 }
 
 /** A file behind sign-in, as an address an <img> can show. */

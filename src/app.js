@@ -56,6 +56,7 @@ import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
 import * as reports from './services/reports.js';
 import * as ledger from './services/ledger.js';
+import * as receipts from './services/receipts.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -84,7 +85,7 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter() }) {
+export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader() }) {
   // Text alerts (src/services/sms.js). text() never throws and never holds up what caused it for long:
   // the thing that happened is already saved when it is called.
   const text = (companyId, kind, about) => sms.notify({ db, texter }, companyId, kind, about);
@@ -374,6 +375,38 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // separate call so people without financials.view never receive it.
   app.get('/api/reports/work', tenant('projects.view', (c, tx) => reports.workData(tx)));
   app.get('/api/reports/money', tenant('financials.view', (c, tx) => reports.moneyData(tx)));
+  // --- Receipts and the items on them (src/services/receipts.js) ---------------------
+  // Money, like checks: financials.view to read, financials.edit to read a photo or save a receipt.
+  // A picture's kind is told from its own first bytes, never from a name or a declared type.
+  const pictureKind = (b) => (b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0x47 && b[1] === 0x49 ? 'image/gif' : b[0] === 0x52 && b[8] === 0x57 ? 'image/webp' : '');
+  app.get('/api/supplier-receipts/reader', tenant('financials.view', () => ({ configured: reader.configured })));
+  // Reads a new photo (the picture's raw bytes). Nothing is stored: the answer is a draft for the person to check.
+  app.post('/api/supplier-receipts/scan', tenant('financials.edit', async (c) => {
+    if (Number(c.req.header('content-length') ?? 0) > receipts.MAX_RECEIPT_BYTES) throw new HttpError(400, 'invalid_receipt', 'The picture can be up to 5 MB.');
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    return reader.read(bytes, pictureKind(bytes));
+  }));
+  // Reads a photo already attached to a cost or a check.
+  app.post('/api/attachments/:id/scan', tenant('financials.edit', async (c, tx) => {
+    const file = await attachments.getAttachmentFile(tx, idParam(c, 'attachment_not_found'), files);
+    return reader.read(file.bytes, pictureKind(file.bytes));
+  }));
+  // Saves a checked receipt. With newCost (a receipt photographed from the Costs card) the cost is added first and the photo attached to it.
+  app.post('/api/supplier-receipts', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    const link = { projectId: body.projectId ?? null, costId: body.costId ?? null, checkId: body.checkId ?? null, attachmentId: body.attachmentId ?? null };
+    if (body.newCost && link.projectId) {
+      const cost = await money.addCost(tx, ctx, link.projectId, { description: body.supplier, amountCents: body.totalCents, paidBy: body.newCost.paidBy, costDate: body.date });
+      link.costId = cost.id;
+      if (body.fileBase64) link.attachmentId = (await attachments.addAttachment(tx, ctx, link.projectId, { ownerKind: 'cost', ownerId: cost.id, fileName: body.fileName, fileBase64: body.fileBase64 }, files)).id;
+    }
+    return receipts.saveReceipt(tx, ctx, { supplier: body.supplier, date: body.date, totalCents: body.totalCents, taxCents: body.taxCents, lines: body.lines }, link);
+  }));
+  app.delete('/api/supplier-receipts/:id', tenant('financials.edit', async (c, tx, ctx) => { await receipts.deleteReceipt(tx, ctx, idParam(c, 'receipt_not_found')); }));
+  app.get('/api/projects/:id/receipt-items', tenant('financials.view', (c, tx) => receipts.jobReceipts(tx, idParam(c, 'project_not_found'))));
+  // The Items directory and the Suppliers list, built from the receipts (and the card ledger's merchants).
+  app.get('/api/items', tenant('financials.view', (c, tx) => receipts.directory(tx)));
+
   // All money out, each payment counted once (src/services/ledger.js): the Money out screen.
   app.get('/api/reports/money-out', tenant('financials.view', (c, tx) => ledger.moneyOut(tx)));
 

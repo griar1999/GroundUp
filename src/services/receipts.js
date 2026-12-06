@@ -1,0 +1,224 @@
+// src/services/receipts.js
+// Receipts read from their photos, and what grows out of them: the Items
+// directory, the Suppliers list, and the receipt lines a job has not billed
+// yet (for change orders). Serves /api/supplier-receipts, /api/items, /api/suppliers
+// and /api/projects/:id/receipt-items in src/app.js; shown by receiptSheet,
+// itemsScreen and the change-order picker in public/app.js.
+// Reads/writes: receipts, receipt_lines (0048). Reads: card_charges (the
+// spreadsheet's card ledger, for the Suppliers list), projects.
+//
+// Business rules:
+//   * Reading a photo is a suggestion, never a record: the AI service returns
+//     what it sees and the person checks it on screen. Only what they save is
+//     stored. A company with no reader set up types the lines by hand.
+//   * The photo is sent to Anthropic's API to be read (the owner agreed,
+//     2026-12-06). Nothing else about the job goes with it.
+//   * The Items directory is the receipt lines grouped by item name (letters
+//     and digits only, so "Thinset Mortar 50 lb" and "thinset mortar 50lb"
+//     are one item): the latest price, who sold it, when, and how often.
+//   * Suppliers are the stores on receipts plus the merchants of the card
+//     ledger, brought to one spelling where their names agree.
+//   * Amounts are whole US cents. A line's total is quantity x unit price,
+//     rounded to the cent. Days are calendar days.
+//
+// Security: receipts are money (financials.view / financials.edit, checked by
+// the routes and again by row-level security). The reader's key stays on the
+// server; an unreadable or refused photo is an ordinary "could not read it".
+
+import Anthropic from '@anthropic-ai/sdk';
+import { HttpError } from '../errors.js';
+import { recordAudit } from './audit.js';
+import { merchantOf } from './ledger.js';
+
+const invalid = (message) => new HttpError(400, 'invalid_receipt', message);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
+const READABLE = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+
+// What the reader must answer with. Money as decimal dollars (as printed); it is turned into cents here.
+const RECEIPT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['supplier', 'date', 'total', 'tax', 'lines'],
+  properties: {
+    supplier: { type: 'string', description: 'The store or supplier name as a person would say it, e.g. "Home Depot".' },
+    date: { type: 'string', description: 'The purchase date as YYYY-MM-DD, or an empty string if it cannot be read.' },
+    total: { type: 'number', description: 'The amount paid, in dollars.' },
+    tax: { type: 'number', description: 'Sales tax in dollars, 0 if none is shown.' },
+    lines: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['description', 'quantity', 'unit_price'],
+        properties: {
+          description: { type: 'string', description: 'The item, in plain words, with its size if printed.' },
+          quantity: { type: 'number' },
+          unit_price: { type: 'number', description: 'Price of one, in dollars, before tax.' },
+        },
+      },
+    },
+  },
+};
+
+const cents = (dollars) => Math.max(0, Math.round(Number(dollars) * 100)) || 0;
+
+/** What the reader said, as the shape the screen edits. Anything odd becomes blank, never an error. */
+export function draftFrom(read) {
+  const date = DAY.test(String(read?.date ?? '')) ? read.date : '';
+  const lines = (Array.isArray(read?.lines) ? read.lines : []).slice(0, 200)
+    .map((l) => ({ description: String(l?.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), qty: Number(l?.quantity) > 0 ? Math.round(Number(l.quantity) * 1000) / 1000 : 1, unitCents: cents(l?.unit_price) }))
+    .filter((l) => l.description);
+  return { supplier: String(read?.supplier ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), date, totalCents: cents(read?.total), taxCents: cents(read?.tax), lines };
+}
+
+/**
+ * The receipt reader. `configured` is false until the company adds its Anthropic API key (Worker secret
+ * ANTHROPIC_API_KEY); the screens then offer the form to type the lines by hand.
+ * @param fetchFn only for tests: stands in for the network
+ */
+export function createReader(env = {}, fetchFn = undefined) {
+  const key = env.ANTHROPIC_API_KEY;
+  return {
+    configured: Boolean(key),
+    /** @returns the draft receipt read from one picture (see draftFrom) */
+    async read(bytes, mime) {
+      if (!key) throw new HttpError(409, 'reader_off', 'Reading receipts is not set up yet.');
+      if (!READABLE.includes(mime)) throw invalid('Only a picture of the receipt can be read.');
+      if (bytes.length > MAX_RECEIPT_BYTES) throw invalid('The picture can be up to 5 MB.');
+      const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), maxRetries: 1, timeout: 60_000 });
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      let response;
+      try {
+        response = await client.beta.messages.create({
+          model: 'claude-opus-5-5',
+          max_tokens: 8000,
+          // If the model declines a picture, the API tries its own fallback instead of handing back a refusal.
+          betas: ['server-side-fallback-2026-07-01'],
+          fallbacks: 'default',
+          output_config: { effort: 'low', format: { type: 'json_schema', schema: RECEIPT_SCHEMA } },
+          system: 'You read photographed store receipts and invoices for a construction company. Report only what is printed. Do not invent lines; leave out discounts, subtotals, tax and payment lines from the item list. If a value cannot be read, use an empty string or 0.',
+          messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: 'Read this receipt.' }] }],
+        });
+      } catch (err) {
+        // The typed errors say which kind of failure it was; none of them carries the picture or the key.
+        if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) throw new HttpError(502, 'reader_failed', 'The receipt reader’s key was not accepted. Check it in Cloudflare.');
+        if (err instanceof Anthropic.RateLimitError) throw new HttpError(502, 'reader_failed', 'The receipt reader is busy. Try again in a minute.');
+        throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.');
+      }
+      if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.');
+      const text = response.content.find((block) => block.type === 'text')?.text ?? '';
+      try { return draftFrom(JSON.parse(text)); } catch { throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.'); }
+    },
+  };
+}
+
+/** Checks what the person saved. @returns the clean receipt */
+function cleanReceipt(input) {
+  const supplier = String(input?.supplier ?? '').replace(/\s+/g, ' ').trim();
+  if (supplier.length < 1 || supplier.length > 120) throw invalid('Enter the supplier.');
+  if (!DAY.test(String(input?.date ?? ''))) throw invalid('Enter the receipt’s date.');
+  const money = (value, what) => { if (!Number.isSafeInteger(value) || value < 0 || value > 100_000_000_000) throw invalid(`Enter ${what} as an amount.`); return value; };
+  const lines = (Array.isArray(input?.lines) ? input.lines : []).map((l) => {
+    const description = String(l?.description ?? '').replace(/\s+/g, ' ').trim();
+    const qty = Number(l?.qty);
+    if (description.length < 1 || description.length > 200) throw invalid('Every item needs a name.');
+    if (!(qty > 0) || qty > 100000) throw invalid(`Enter how many of “${description}”.`);
+    return { description, qty: Math.round(qty * 1000) / 1000, unitCents: money(l?.unitCents, `the price of “${description}”`) };
+  });
+  if (lines.length < 1 || lines.length > 200) throw invalid('A receipt needs 1 to 200 items.');
+  return { supplier, date: input.date, totalCents: money(input?.totalCents, 'the receipt total'), taxCents: money(input?.taxCents ?? 0, 'the tax'), lines };
+}
+
+const RECEIPT_COLUMNS = `r.id, r.project_id AS "projectId", r.cost_id AS "costId", r.check_id AS "checkId", r.attachment_id AS "attachmentId", r.supplier,
+  to_char(r.receipt_date, 'YYYY-MM-DD') AS date, r.total_cents::float8 AS "totalCents", r.tax_cents::float8 AS "taxCents"`;
+const LINE_COLUMNS = `l.id, l.receipt_id AS "receiptId", l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents", l.payment_id AS "paymentId"`;
+
+/**
+ * Saves a checked receipt with its lines. `link` says what it belongs to: { projectId, costId, checkId, attachmentId },
+ * each optional and each checked against what this person can see (row-level security hides the rest).
+ */
+export async function saveReceipt(tx, ctx, input, link = {}) {
+  const r = cleanReceipt(input);
+  const owned = async (table, id) => { if (id == null) return null; if (!UUID.test(String(id)) || (await tx.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id])).rows.length === 0) throw invalid('That receipt’s job, cost or photo was not found.'); return id; };
+  const projectId = await owned('projects', link.projectId);
+  const costId = await owned('project_costs', link.costId);
+  const checkId = await owned('checks', link.checkId);
+  const attachmentId = await owned('attachments', link.attachmentId);
+  const { rows } = await tx.query(
+    `INSERT INTO receipts (company_id, project_id, cost_id, check_id, attachment_id, supplier, receipt_date, total_cents, tax_cents, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+    [ctx.companyId, projectId, costId, checkId, attachmentId, r.supplier, r.date, r.totalCents, r.taxCents, ctx.userId],
+  );
+  let order = 0;
+  for (const l of r.lines) {
+    await tx.query('INSERT INTO receipt_lines (company_id, receipt_id, description, qty, unit_cents, sort_order) VALUES ($1, $2, $3, $4, $5, $6)', [ctx.companyId, rows[0].id, l.description, l.qty, l.unitCents, order]);
+    order += 1;
+  }
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'receipt.saved', target: `${r.supplier} ${r.date}`.slice(0, 200), detail: { lines: r.lines.length } });
+  return getReceipt(tx, rows[0].id);
+}
+
+export async function getReceipt(tx, id) {
+  const receipt = (await tx.query(`SELECT ${RECEIPT_COLUMNS} FROM receipts r WHERE r.id = $1`, [id])).rows[0];
+  if (!receipt) throw new HttpError(404, 'receipt_not_found');
+  receipt.lines = (await tx.query(`SELECT ${LINE_COLUMNS} FROM receipt_lines l WHERE l.receipt_id = $1 ORDER BY l.sort_order`, [id])).rows;
+  return receipt;
+}
+
+/** Removes a receipt and its lines (not the cost, the check or the photo). Items already on a change order stay on it. */
+export async function deleteReceipt(tx, ctx, id) {
+  const { rows } = await tx.query('DELETE FROM receipts WHERE id = $1 RETURNING supplier', [id]);
+  if (rows.length === 0) throw new HttpError(404, 'receipt_not_found');
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'receipt.removed', target: rows[0].supplier });
+}
+
+/** A job's receipts (which cost or photo already has one), and its lines not yet on a change order. */
+export async function jobReceipts(tx, projectId) {
+  if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0) throw new HttpError(404, 'project_not_found');
+  const receipts = (await tx.query(`SELECT ${RECEIPT_COLUMNS} FROM receipts r WHERE r.project_id = $1 ORDER BY r.receipt_date, r.created_at`, [projectId])).rows;
+  const lines = (await tx.query(
+    `SELECT ${LINE_COLUMNS}, r.supplier, to_char(r.receipt_date, 'YYYY-MM-DD') AS date
+       FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id WHERE r.project_id = $1 ORDER BY r.receipt_date, r.created_at, l.sort_order`,
+    [projectId],
+  )).rows;
+  return { receipts, lines };
+}
+
+/** A name reduced to letters and digits, so small differences in typing do not make two items (or two suppliers). */
+const keyOf = (text) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** The Items directory and the Suppliers list (see the rules at the top). */
+export async function directory(tx) {
+  const lines = (await tx.query(
+    `SELECT l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents", r.supplier, to_char(r.receipt_date, 'YYYY-MM-DD') AS date
+       FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id ORDER BY r.receipt_date, r.created_at, l.sort_order`,
+  )).rows;
+  const items = new Map();
+  const suppliers = new Map();
+  const supplier = (name) => { const k = keyOf(name); if (!suppliers.has(k)) suppliers.set(k, { name, receipts: 0, items: new Set(), spentCents: 0, lastDate: '', cardCharges: 0 }); return suppliers.get(k); };
+  for (const l of lines) {
+    // Lines come oldest first, so the last one seen for an item is its latest price.
+    const k = keyOf(l.description);
+    const item = items.get(k) ?? { name: l.description, times: 0 };
+    items.set(k, { ...item, name: l.description, times: item.times + 1, lastCents: l.unitCents, lastSupplier: l.supplier, lastDate: l.date });
+    const s = supplier(l.supplier);
+    s.items.add(k);
+    s.spentCents += Math.round(l.qty * l.unitCents);
+    if (l.date > s.lastDate) s.lastDate = l.date;
+  }
+  for (const r of (await tx.query(`SELECT supplier, count(*)::int AS n FROM receipts GROUP BY supplier`)).rows) supplier(r.supplier).receipts += r.n;
+  // The card ledger knows where money was spent even when no receipt was photographed.
+  for (const c of (await tx.query(`SELECT description, amount_cents::float8 AS cents, to_char(charge_date, 'YYYY-MM-DD') AS date FROM card_charges`)).rows) {
+    const s = supplier(merchantOf(c.description).replace(/\w\S*/g, (w) => w[0] + w.slice(1).toLowerCase()));
+    s.cardCharges += 1;
+    if (s.receipts === 0) s.spentCents += c.cents;
+    if (c.date > s.lastDate) s.lastDate = c.date;
+  }
+  return {
+    items: [...items.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    suppliers: [...suppliers.values()].map(({ items: bought, ...s }) => ({ ...s, items: bought.size })).sort((a, b) => b.spentCents - a.spentCents),
+  };
+}

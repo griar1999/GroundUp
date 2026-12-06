@@ -164,7 +164,9 @@ const texter = createTexter({ TWILIO_ACCOUNT_SID: 'ACdev', TWILIO_AUTH_TOKEN: 'd
   DEV_TEXTS.push({ to: form.get('To'), body: form.get('Body') });
   return new Response('{}', { status: 201 });
 });
-const app = createApp({ db, resolveSession: auth.resolveSession, auth, connectors, texter });
+// Stand-in receipt reader: answers every picture with the same small Home Depot receipt, so the screens can be tried without an API key.
+const reader = { configured: true, read: async () => ({ supplier: 'Home Depot', date: new Date().toISOString().slice(0, 10), totalCents: 53000, taxCents: 2776, lines: [{ description: 'Thinset mortar 50 lb', qty: 6, unitCents: 2498 }, { description: 'Tile spacers 1/8 in', qty: 4, unitCents: 647 }, { description: 'Grout, charcoal 25 lb', qty: 5, unitCents: 3250 }, { description: 'Corner trim 8 ft', qty: 9, unitCents: 1822 }] }) };
+const app = createApp({ db, resolveSession: auth.resolveSession, auth, connectors, texter, reader });
 app.get('/dev/texts', (c) => c.json(DEV_TEXTS));
 
 app.get('/dev/sign-in', (c) => {

@@ -378,7 +378,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // --- Receipts and the items on them (src/services/receipts.js) ---------------------
   // Money, like checks: financials.view to read, financials.edit to read a photo or save a receipt.
   // A picture's kind is told from its own first bytes, never from a name or a declared type.
-  const pictureKind = (b) => (b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0x47 && b[1] === 0x49 ? 'image/gif' : b[0] === 0x52 && b[8] === 0x57 ? 'image/webp' : '');
+  const pictureKind = (b) => (b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0x47 && b[1] === 0x49 ? 'image/gif' : b[0] === 0x52 && b[8] === 0x57 ? 'image/webp' : b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 ? 'application/pdf' : '');
   app.get('/api/supplier-receipts/reader', tenant('financials.view', () => ({ configured: reader.configured })));
   // Reads a new photo (the picture's raw bytes). Nothing is stored: the answer is a draft for the person to check.
   app.post('/api/supplier-receipts/scan', tenant('financials.edit', async (c) => {

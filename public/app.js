@@ -954,6 +954,7 @@ const ICONS = {
   shield: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4',
   plus: 'M12 5v14M5 12h14',
   filter: 'M4 6h16M7 12h10M10 18h4',
+  camera: 'M4 8h3l1.5-2h7L17 8h3v11H4zM12 16.5a3 3 0 100-6 3 3 0 000 6z',
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
   up: 'M12 19V5M6 11l6-6 6 6',
   down: 'M12 5v14M6 13l6 6 6-6',
@@ -1151,14 +1152,15 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
     redraw();
   };
   const place = [job.city, job.state].filter(Boolean).join(', ');
-  const who = job.clientPm ? [el('small', {}, 'PM'), el('b', {}, job.clientPm)] : job.clientName ? [el('b', {}, job.clientName)] : [];
+  // The client's name, as designed; the client's PM is on the job's own screen.
+  const who = job.clientName ? [job.clientName] : job.clientPm ? [job.clientPm] : [];
   // --- The card's face (the refreshed layout): every figure carries its label. -----------------
   // Phase: a chip in words at the top right; people who may edit tap it to choose another.
   const phaseChip = (phase || status || may.edit) && stat(el('span', { class: phase || status ? 'jc-chip' : 'jc-chip none' }, el('span', {}, phase?.label ?? status?.label ?? 'Set phase')), 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'));
   if (phaseChip && phase && PHASE_COLOR.test(phase.color ?? '')) phaseChip.style.background = `${phase.color}33`;
   const started = Boolean(job.startDate) && job.startDate <= today();
   // On the card's face whole dollars are written without ".00"; the job's own screens keep the cents.
-  const round = (cents) => (cents % 100 === 0 ? dollars(cents).replace(/\.00$/, '') : dollars(cents));
+  const round = (cents) => dollars(Math.round(cents / 100) * 100).replace(/\.00$/, '');
   // The amount that matters: the contract, or the bid until there is one.
   const amount = may.money ? (contract !== null ? ['Contract', contract] : estimate ? [estimate.kind === 'firm' ? 'Firm bid' : 'Budget bid', estimate.totalCents] : null) : null;
   // Schedule: steps done out of all, then what is next, or what is late.
@@ -1170,16 +1172,15 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       'div',
       { class: 'jc-meta' },
       el('span', {}, `Schedule · ${job.doneCount} of ${job.taskCount} steps`),
-      late ? el('span', { class: 'jc-flag late' }, `Late: ${job.nextTitle}`) : job.nextTitle && el('span', { class: 'jc-nextup' }, `Next: ${job.nextTitle}${job.nextDue ? `, ${day(job.nextDue)}` : ''}`),
+      late ? el('span', { class: 'jc-flag late', title: `Late: ${job.nextTitle}` }, `${Math.max(job.lateCount ?? 1, 1)} late`) : job.nextTitle && el('span', { class: 'jc-nextup' }, `Next: ${job.nextTitle}${job.nextDue ? `, ${day(job.nextDue)}` : ''}`),
     ),
   );
   // Money (only for people who see it): the bar, then paid out of the contract and what is billed and waiting.
-  // The bar is measured against the contract: green for what is received, amber for what is billed and waiting.
+  // The bar is measured against the contract and shows what is received; what is billed is said in words beside it.
   const share = (cents) => `${Math.min(100, Math.max(0, contract > 0 ? (cents / contract) * 100 : 0))}%`;
   const paidBar = contract > 0 && (() => {
-    const bar = el('span', { class: 'jc-bar two', 'aria-hidden': 'true' }, el('i', { class: 'on' }), el('i', { class: 'bill' }));
+    const bar = el('span', { class: 'jc-bar two', 'aria-hidden': 'true' }, el('i', { class: 'on' }));
     bar.children[0].style.width = share(money.receivedCents);
-    bar.children[1].style.width = share(money.waitingCents);
     return bar;
   })();
   const paid = track && el(
@@ -1190,7 +1191,8 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       'div',
       { class: 'jc-meta' },
       el('span', {}, contract !== null ? `Paid · ${round(money.receivedCents)} of ${round(contract)}` : `Paid · ${round(money.receivedCents)}`),
-      money.waitingCents > 0 ? el('span', {}, `${round(money.waitingCents)} billed`) : money.receivedCents === 0 && el('span', {}, 'Not billed'),
+      // Billed = everything invoiced so far, paid or not. Nothing waiting means every bill is paid.
+      money.waitingCents > 0 ? el('span', {}, `${round(money.receivedCents + money.waitingCents)} billed`) : el('span', {}, money.receivedCents > 0 ? 'All billed is paid' : 'Not billed'),
     ),
   );
   // In the opened part: the contract's signature, the payment status and the board status, each named.
@@ -1450,6 +1452,7 @@ function recountSteps(job, tasks) {
   const next = tasks.filter((t) => !t.isDone && t.dueDate).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1))[0];
   job.nextDue = next?.dueDate ?? null;
   job.nextTitle = next?.title ?? null;
+  job.lateCount = tasks.filter((t) => !t.isDone && t.dueDate && t.dueDate < today()).length;
 }
 
 /**
@@ -2297,8 +2300,7 @@ async function jobsScreen(me, message) {
       el(
         'div',
         { class: 'toolbar' },
-        search,
-        filterWrap,
+        el('span', { class: 'search-wrap' }, search, filterWrap),
         // On a phone this floats at the bottom right, within reach of the thumb.
         canEdit && !jobsView.archived && iconButton('plus', 'New job', { href: '#/jobs/new', class: 'primary fab' }),
       ),
@@ -2601,8 +2603,8 @@ function jobSummary(job, labels, canEdit, reload, glance) {
       tasks.length > 0 && bar('', [['', (done / tasks.length) * 100]]),
       next && el('small', {}, `Next: ${next.title}${next.dueDate ? `, ${day(next.dueDate)}` : ''}`),
     ]),
-    money && jump('money', 'Money', contract === null ? 'No amount yet' : `${dollars(money.receivedCents).replace(/\.00$/, '')} of ${dollars(contract).replace(/\.00$/, '')}`, [
-      contract > 0 && bar('two', [['on', (money.receivedCents / contract) * 100], ['bill', (money.waitingCents / contract) * 100]]),
+    money && jump('money', 'Money', contract === null ? 'No amount yet' : `${dollars(Math.round(money.receivedCents / 100) * 100).replace(/\.00$/, '')} of ${dollars(Math.round(contract / 100) * 100).replace(/\.00$/, '')}`, [
+      contract > 0 && bar('two', [['on', (money.receivedCents / contract) * 100]]),
     ]),
   );
 
@@ -2663,10 +2665,43 @@ function jobSummary(job, labels, canEdit, reload, glance) {
     job.clientPhone && act('phone', 'Call client', { href: telHref(job.clientPhone) }),
     (job.clientEmail || job.clientPmEmail || job.coordinatorEmail) && act('mail', 'E-mail', { href: mailAbout(job) }),
     place && act('pin', 'Directions', { href: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener' }),
+    // Photo opens the phone's camera (or its pictures) and saves straight into the job's Site photos.
+    glance.photo && photoAct(job, reload),
     job.coordinatorPhone && act('person', 'Call coordinator', { href: telHref(job.coordinatorPhone) }),
   ].filter(Boolean);
   const actions = acts.length > 0 && el('nav', { class: 'job-acts', 'aria-label': 'Quick actions' }, acts);
   return [actions, details, glanceCard, updates, more].filter(Boolean);
+}
+
+/**
+ * The Photo quick action on a job: one tap opens the camera, and each picture
+ * taken is shrunk and saved to the job's "Site photos" folder
+ * (POST /api/projects/:id/files, the same route the Files tab uses).
+ * Anyone who can see the job may add site photos, crew included.
+ */
+function photoAct(job, reload) {
+  const picker = el('input', {
+    type: 'file',
+    accept: 'image/*',
+    capture: 'environment',
+    multiple: true,
+    hidden: true,
+    'aria-label': 'Photo',
+    onchange: async () => {
+      try {
+        for (const chosen of picker.files) {
+          const file = await shrinkPhoto(chosen);
+          if (file.size > FOLDER_FILE_BYTES) throw new Error(`${file.name} is over 25 MB.`);
+          await uploadFile(`/api/projects/${job.id}/files`, 'photos', file);
+        }
+        toast('Saved to Site photos');
+        await reload();
+      } catch (err) {
+        toast(err.message);
+      }
+    },
+  });
+  return el('button', { type: 'button', class: 'job-act', onclick: () => picker.click() }, icon('camera'), el('span', {}, 'Photo'), picker);
 }
 
 // Which cards are open for editing, as "<job id>:<card>". Kept while the job
@@ -3694,12 +3729,12 @@ async function jobScreen(me, id, message) {
         // The board's own totals (received and waiting, QuickBooks included), so this line always agrees with the job's card.
         money: money && boardMoney ? { ...money, ...boardMoney } : null,
         fileCount: files.length + folderFiles.length,
+        photo: !job.archived,
         openTab: async (key) => { pageTab[tabKey] = key; await jobScreen(me, id); window.scrollTo(0, 0); },
       }),
       crewCard(job, crew, canEdit, reload),
       canEdit && textsSentCard(job.id),
     ]],
-    estimate && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
     ['schedule', 'Schedule', [schedule(job, canEdit, reload, files)]],
     (money || documents) && ['money', 'Money', [
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0) : []),
@@ -3711,6 +3746,8 @@ async function jobScreen(me, id, message) {
     ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, reload)]],
     // E-mail whose subject names this job, from the person's own Gmail; a new message starts with the job's name.
     canEdit && ['mail', 'E-mail', [mailCard(`/api/projects/${id}/mail`, `${job.name} - `)]],
+    // The estimate comes after the five tabs of the approved design.
+    estimate && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
   ].filter(Boolean));
 
   show(
@@ -4903,8 +4940,12 @@ async function dashboardScreen(me, message, loaded) {
   const live = work.jobs.filter((j) => !j.archived && (!mineOnly || j.mine));
   const liveIds = new Set(live.map((j) => j.id));
   const open = work.tasks.filter((t) => !t.isDone && t.dueDate && liveIds.has(t.projectId));
-  const dueToday = open.filter((t) => t.dueDate === now);
+  // Today's list starts with what is overdue (tagged Late), oldest first, then today's steps by time of day.
   const late = open.filter((t) => t.dueDate < now && !isOver(jobs.get(t.projectId)));
+  const byTime = (a, b) => (a.dueDate + (a.dueTime ?? '99')).localeCompare(b.dueDate + (b.dueTime ?? '99'));
+  const dueToday = [...late, ...open.filter((t) => t.dueDate === now)].sort(byTime);
+  // The time of day now, as HH:MM, to tell when one of today's timed steps has passed.
+  const clockNow = `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
   const week = open.filter((t) => t.dueDate > now && t.dueDate <= addDays(now, 7));
   const place = (j) => [j.city, j.state].filter(Boolean).join(', ');
 
@@ -4918,19 +4959,16 @@ async function dashboardScreen(me, message, loaded) {
         : el('span', { class: 'jc-tick' }),
       el('a', { class: 'js-words', href: `#/jobs/${t.projectId}` }, t.title, el('small', {}, [j.name, when ?? (t.dueTime ? clock(t.dueTime) : place(j))].filter(Boolean).join(' · '))),
       // What makes a step stand out, in words: it is overdue, or it is a delivery (the same test the schedule uses).
-      t.dueDate && t.dueDate < today() ? el('span', { class: 'db-tag late' }, 'Late') : /(floor|fixture|deliver)/i.test(t.title) && el('span', { class: 'db-tag' }, 'Delivery'),
+      t.dueDate && (t.dueDate < now || (t.dueDate === now && t.dueTime && t.dueTime < clockNow)) ? el('span', { class: 'db-tag late' }, 'Late') : /(floor|fixture|deliver)/i.test(t.title) && el('span', { class: 'db-tag' }, 'Delivery'),
     );
   };
   const section = (title, count, body) => count > 0 && [el('h2', { class: 'jc-sec' }, el('span', {}, title), el('span', {}, String(count))), el('section', { class: 'card job-sum', 'aria-label': title }, body)];
-  // A tile's smaller second line: words on the left, a figure on the right.
-  const sub = (words, figure) => el('span', { class: 'db-sub' }, el('span', {}, words), el('span', {}, figure));
   const tile = (value, label, to, tone = '', under = []) => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('small', {}, label), el('b', {}, value), ...under);
   // One plain line under a figure.
   const words = (text) => el('span', { class: 'db-words' }, text);
   const pct = (part, of) => (of > 0 ? `${Math.round((part / of) * 100)}%` : '0%');
   // Whole dollars from cents, for the narrow category lines.
   const whole = (cents) => `$${Math.round(cents / 100).toLocaleString()}`;
-  const lateBy = sumBy(late, (t) => t.projectId, () => 1);
   // Money tiles for the chosen period. Received = money that came in during it; Cost = every cost dated in it. Amounts are cents.
   const thisMonth = now.slice(0, 7);
   const ym = dashView.month ?? thisMonth;
@@ -4939,18 +4977,9 @@ async function dashboardScreen(me, message, loaded) {
   const inPeriod = (d) => Boolean(d) && d >= from && d <= to;
   let revenue = 0;
   let received = 0;
-  let spent = 0;
   let billed = 0;
   let owed = 0;
-  let topCats = [];
-  // " · 60%", or nothing when there is nothing to take a share of. Billed and Received are shares of Revenue, Cost of Received.
-  const share = (part, whole) => (whole > 0 ? ` · ${Math.round((part / whole) * 100)}%` : '');
   if (money) {
-    // Every cost dated in the period, overhead (no job) included. Costs typed on a job carry
-    // no category yet, so they show as one "Job" line beside check and QuickBooks categories.
-    const costs = money.costs.filter((r) => inPeriod(r.date));
-    spent = costs.reduce((s, r) => s + r.amountCents, 0);
-    topCats = [...sumBy(costs, (r) => oneWord(r.category || (r.source === 'cost' ? 'Job' : 'Other')))].slice(0, 4);
     // Outstanding = everything billed and still unpaid today, whatever the period: it is what is owed now.
     owed = money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).reduce((s, l) => s + l.amountCents - l.paidCents, 0) + money.openInvoices.filter((l) => liveIds.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0);
     // Revenue = contract value (change orders are already inside the contract amount) of every job
@@ -4996,20 +5025,8 @@ async function dashboardScreen(me, message, loaded) {
         money && tile(whole(revenue), 'Revenue', '#/reports/contracts', '', [words(`${pct(billed, revenue)} billed`)]),
         money && tile(whole(received), 'Received', '#/reports/revenue-list', 'ok', [words(`${whole(owed)} outstanding`)]),
       ),
-      [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${weekday(now)}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t)))],
+      [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${new Date(...now.split('-').map((n, i) => (i === 1 ? n - 1 : Number(n)))).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t, t.dueDate < now ? weekday(t.dueDate) : undefined)))],
       section('This week', week.length, week.map((t) => step(t, weekday(t.dueDate)))),
-      section('Late', late.length, [...lateBy].map(([id, v]) => {
-        const j = jobs.get(id);
-        return el('a', { class: 'js-row rp-row', href: `#/jobs/${id}` }, el('span', { class: 'js-words' }, j.name, el('small', {}, [place(j), `${v.rows.slice(0, 2).map((t) => t.title).join(', ')}${v.count > 2 ? ` +${v.count - 2}` : ''}`].filter(Boolean).join(' · '))), el('b', { class: 'rp-amt bad' }, `${v.count} · ${day(v.rows[0].dueDate)}`), icon('chevDown'));
-      })),
-      // Costs sit below the day's work: what was spent in the period and where most of it went.
-      money && el('h2', { class: 'jc-sec' }, el('span', {}, 'Costs')),
-      money && el(
-        'div',
-        { class: 'db-tiles' },
-        tile(whole(spent), 'Total cost', '#/reports/costs-job', '', [words(`${pct(spent, received)} of received`)]),
-        el('a', { class: 'db-tile', href: '#/reports/costs-category', 'aria-label': 'Top cost categories' }, el('small', {}, 'Top costs'), topCats.map(([k, v]) => sub(k, whole(v.total)))),
-      ),
     ),
   );
 }

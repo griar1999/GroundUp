@@ -178,6 +178,9 @@ export async function listProjects(tx, { archived = false } = {}) {
     `SELECT ${PROJECT_COLUMNS},
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS "taskCount",
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND t.is_done) AS "doneCount",
+            -- Steps whose day has passed without being done. The company works on Pacific time, so "today" is the Pacific day.
+            (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND NOT t.is_done
+                AND t.due_date < (now() AT TIME ZONE 'America/Los_Angeles')::date) AS "lateCount",
             n.title AS "nextTitle", to_char(n.due_date, 'YYYY-MM-DD') AS "nextDue", to_char(n.due_time, 'HH24:MI') AS "nextTime"
        FROM projects p
        -- The earliest dated step not yet done: the card's "Next" line, or its

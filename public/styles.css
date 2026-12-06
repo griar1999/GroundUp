@@ -1336,3 +1336,14 @@ input[type="search"] { padding-left: 40px; background: var(--surface) url("data:
 .job-facts .js-name { font-size: 16px; }
 .job-glance b { font-size: 17px; }
 .job-glance { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
+/* Job details as drawn: label and value close together, even rows, the tab row spread across. */
+.job-facts { padding: 6px 18px; }
+.job-facts .js-fact { padding: 13px 0; gap: 2px; }
+.job-facts .jc-lab { font-size: 11.5px; font-weight: 600; letter-spacing: .05em; }
+.job-facts .js-fact .jc-date.pick-over { min-height: 24px; }
+.job-facts .jc-date, .job-facts .js-val, .job-facts .js-fact > .js-words { font-size: 17px; line-height: 1.3; }
+.job-facts .js-name { font-size: 17px; font-weight: 700; }
+.job-facts .js-sub { font-size: 15px; }
+/* Tabs as drawn on a phone: each as wide as its word, from the left. */
+@media (max-width: 899px) { .subtabs:not(.many) { padding: 0 12px; gap: 4px; } .subtabs:not(.many) button { flex: 0 1 auto; padding: 0 10px; font-size: 16px; } }
+.card:has(> .job-glance) { padding-left: 18px; padding-right: 18px; }

@@ -200,7 +200,7 @@ function brand() {
     otherwise, so screens must not ask for them. */
 const has = (key) => session?.current?.modules?.includes(key) === true;
 
-function header(pageName, me, back = null) {
+function header(pageName, me, back = null, tag = '') {
   const many = me && me.memberships.length > 1;
   return el(
     'header',
@@ -224,7 +224,8 @@ function header(pageName, me, back = null) {
         },
         me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current?.companyId }, m.companyName)),
       ),
-    me && me.current && el('span', { class: many ? 'who phone-only' : 'who', title: me.current.companyName }, me.current.companyName),
+    // Inside a job the right side says where the job is at (its phase); elsewhere, whose company this is.
+    tag ? el('span', { class: 'head-tag' }, tag) : me && me.current && el('span', { class: many ? 'who phone-only' : 'who', title: me.current.companyName }, me.current.companyName),
     // Only the Metivo admin has this; the server checks again on every admin route.
     me?.admin && el('a', { class: 'icon-btn wide-only', href: '#/admin', 'aria-label': 'Metivo admin', title: 'Metivo admin' }, icon('shield')),
     // The installed desktop app has no browser reload button, and a mouse cannot
@@ -2298,7 +2299,8 @@ async function jobsScreen(me, message) {
         { class: 'toolbar' },
         search,
         filterWrap,
-        canEdit && !jobsView.archived && iconButton('plus', 'New job', { href: '#/jobs/new', class: 'primary' }),
+        // On a phone this floats at the bottom right, within reach of the thumb.
+        canEdit && !jobsView.archived && iconButton('plus', 'New job', { href: '#/jobs/new', class: 'primary fab' }),
       ),
       showing,
       board,
@@ -3711,7 +3713,7 @@ async function jobScreen(me, id, message) {
   ].filter(Boolean));
 
   show(
-    header(job.name, me, { href: '#/jobs', label: 'All jobs' }),
+    header(job.name, me, { href: '#/jobs', label: 'All jobs' }, labelById(statuses, job.phaseId)?.label ?? ''),
     nav('jobs'),
     tabRow,
     el('main', { class: 'main' }, message, job.archived && notice('This job is archived.'), panels),
@@ -4921,7 +4923,10 @@ async function dashboardScreen(me, message, loaded) {
   const section = (title, count, body) => count > 0 && [el('h2', { class: 'jc-sec' }, el('span', {}, title), el('span', {}, String(count))), el('section', { class: 'card job-sum', 'aria-label': title }, body)];
   // A tile's smaller second line: words on the left, a figure on the right.
   const sub = (words, figure) => el('span', { class: 'db-sub' }, el('span', {}, words), el('span', {}, figure));
-  const tile = (value, label, to, tone = '', under = []) => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('b', {}, value), el('small', {}, label), ...under);
+  const tile = (value, label, to, tone = '', under = []) => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('small', {}, label), el('b', {}, value), ...under);
+  // One plain line under a figure.
+  const words = (text) => el('span', { class: 'db-words' }, text);
+  const pct = (part, of) => (of > 0 ? `${Math.round((part / of) * 100)}%` : '0%');
   // Whole dollars from cents, for the narrow category lines.
   const whole = (cents) => `$${Math.round(cents / 100).toLocaleString()}`;
   const lateBy = sumBy(late, (t) => t.projectId, () => 1);
@@ -4976,7 +4981,8 @@ async function dashboardScreen(me, message, loaded) {
     seg('ly', 'Last year', 'Last year'),
   );
   show(
-    header('Dashboard', me),
+    // A greeting by the time of day, as in the approved design; the menu still says which section this is.
+    header(new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening', me),
     nav('dashboard'),
     el(
       'main',
@@ -4986,10 +4992,10 @@ async function dashboardScreen(me, message, loaded) {
       el(
         'div',
         { class: 'db-tiles' },
-        money && tile(dollars(revenue), `Revenue${share(billed, revenue)}${revenue > 0 ? ' billed' : ''}`, '#/reports/contracts', '', [sub('Billed', dollars(billed))]),
-        money && tile(dollars(received), `Received${share(received, revenue)}`, '#/reports/revenue-list', 'ok', [sub('Outstanding', dollars(owed))]),
-        money && tile(dollars(spent), `Total cost${share(spent, received)}`, '#/reports/costs-job'),
-        money && el('a', { class: 'db-tile', href: '#/reports/costs-category', 'aria-label': 'Top cost categories' }, topCats.length === 0 ? el('small', {}, 'Categories') : topCats.map(([k, v]) => sub(k, whole(v.total)))),
+        money && tile(whole(revenue), 'Revenue', '#/reports/contracts', '', [words(`${pct(billed, revenue)} billed`)]),
+        money && tile(whole(received), 'Received', '#/reports/revenue-list', 'ok', [words(`${whole(owed)} outstanding`)]),
+        money && tile(whole(spent), 'Total cost', '#/reports/costs-job', '', [words(`${pct(spent, received)} of received`)]),
+        money && el('a', { class: 'db-tile', href: '#/reports/costs-category', 'aria-label': 'Top cost categories' }, el('small', {}, 'Top costs'), topCats.map(([k, v]) => sub(k, whole(v.total)))),
       ),
       [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${weekday(now)}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t)))],
       section('Late', late.length, [...lateBy].map(([id, v]) => {

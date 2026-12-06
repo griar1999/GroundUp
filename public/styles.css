@@ -1109,3 +1109,7 @@ textarea.inplace { padding-top: 4px; padding-bottom: 4px; }
 .db-period.two { grid-template-columns: 1fr 1fr; }
 a.db-seg { text-decoration: none; }
 .db-seg[aria-current="page"] { background: #0b1f44; color: #fff; }
+/* A long tab strip (six or more): each tab as wide as its word, the strip slides sideways. */
+.subtabs.many { overflow-x: auto; scrollbar-width: none; }
+.subtabs.many::-webkit-scrollbar { display: none; }
+.subtabs.many button { flex: 1 0 auto; padding: 0 10px; }

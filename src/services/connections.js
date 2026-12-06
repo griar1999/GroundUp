@@ -186,6 +186,63 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       },
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
     },
+    // Gmail, read-only (gmail.readonly), with the same Google sign-in app as Drive. Personal:
+    // each person connects their own mailbox (see PROVIDERS). Used by src/services/mail.js to
+    // list the messages to or from a coordinator's or client's addresses; no message body is read.
+    gmail: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && {
+      authorize: (state, redirect) =>
+        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+      async exchange(code, redirect) {
+        const res = await fetchFn('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ code, grant_type: 'authorization_code', redirect_uri: redirect, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Google did not accept the sign-in. Try again.');
+        const tokens = await res.json();
+        if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Metivo to stay connected. Try again.');
+        // The person may untick the mailbox on Google's screen; without it there is nothing to read.
+        if (!String(tokens.scope ?? '').includes('gmail.readonly')) throw new HttpError(502, 'connection_failed', 'Gmail was not allowed on Google’s screen. Try again and tick the box for e-mail.');
+        const who = await fetchFn('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tokens.access_token}` } });
+        const account = who.ok ? await who.json() : {};
+        return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token }, accountLabel: account.email || 'Gmail account' };
+      },
+      // A fresh one-hour access token; Google's refresh token stays the same.
+      async refresh(tokens) {
+        const res = await fetchFn('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET }),
+        });
+        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Gmail needs to be connected again.');
+        return { accessToken: (await res.json()).access_token, refreshToken: tokens.refreshToken };
+      },
+      /**
+       * Read-only: the newest messages to, from or copying any of these
+       * addresses (already checked to be plain addresses by the caller), as
+       * [{ id, threadId, subject, from, sent, on }]. Headers only
+       * (format=metadata): the body of a message is never fetched. `sent` is
+       * true for a message this mailbox sent; `on` is the day as YYYY-MM-DD (UTC).
+       */
+      async messages(tokens, addresses, max) {
+        const headers = { authorization: `Bearer ${tokens.accessToken}` };
+        // Braces mean "any of" in Gmail's search.
+        const q = `{${addresses.flatMap((a) => [`from:${a}`, `to:${a}`, `cc:${a}`]).join(' ')}}`;
+        const list = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/messages?${new URLSearchParams({ q, maxResults: String(max) })}`, { headers });
+        if (!list.ok) throw new HttpError(502, list.status === 401 || list.status === 403 ? 'connection_failed' : 'mail_failed', list.status === 401 || list.status === 403 ? 'Gmail needs to be connected again.' : 'Gmail could not be read. Try again.');
+        const ids = ((await list.json()).messages ?? []).slice(0, max);
+        const out = await Promise.all(ids.map(async ({ id }) => {
+          const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From`, { headers });
+          if (!res.ok) return null;
+          const m = await res.json();
+          const header = (name) => (m.payload?.headers ?? []).find((h) => String(h.name).toLowerCase() === name)?.value ?? '';
+          const when = Number(m.internalDate);
+          return { id: String(m.id), threadId: String(m.threadId ?? m.id), subject: header('subject'), from: header('from'), sent: (m.labelIds ?? []).includes('SENT'), on: Number.isFinite(when) && when > 0 ? new Date(when).toISOString().slice(0, 10) : null };
+        }));
+        return out.filter(Boolean);
+      },
+      revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
+    },
     // Monday.com, read-only (boards:read), to bring a company's jobs over
     // (src/services/monday.js). Monday's OAuth 2.1: PKCE is required on
     // sign-in, the code is exchanged at the oauth_ms token address (the older

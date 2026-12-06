@@ -1474,3 +1474,8 @@ div.db-tile { cursor: default; }
 .who-row .pick-amt { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
 .rx-sum input[name="markup"] { width: 84px; min-height: 40px; text-align: right; }
 .pick-total { font-size: 17px; font-weight: 700; border-top: 1px solid var(--border); padding-top: 8px; }
+
+/* Receipt sheet: the "Change order" tick and, once ticked, its markup and what the client would be charged. */
+.rx-change .who-row { border-bottom: 0; }
+.rx-markup { align-items: center; gap: 8px; }
+.rx-markup[hidden] { display: none; }

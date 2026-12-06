@@ -140,8 +140,15 @@ const devFetch = async (address, init) => {
     return DEV_MAIL.has(id) ? new Response(JSON.stringify({ id, messages: DEV_MAIL.get(id) }), { status: 200 }) : new Response('{}', { status: 404 });
   }
   // Stand-in Google: one spreadsheet with a Checks tab.
+  // The spreadsheet's two ledger tabs (labor and card), dated this month so the Money out screen has something to show.
+  if (url.includes('sheets.googleapis.com') && url.includes('/values/') && /Labor|AMEX/.test(decodeURIComponent(url))) {
+    const d = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+    const labor = [['Date', 'Pay Date', 'Name', 'Pay Rate', 'Days', 'Total', 'Paid Amount', 'Work hours/8.5', 'Location', 'Category'], [d(2), d(1), 'Sample Worker A', '$300.00', '5', '$1,500.00', '$1,500.00', '42.5', 'UPS2318', 'Labor'], [d(2), d(1), 'Sample Worker B', '$300.00', '4', '$1,200.00', '$1,200.00', '34', 'UPS2318', 'Labor'], [d(1), d(0), 'Sample Worker C', '$250.00', '5', '$1,250.00', '$1,250.00', '42.5', 'UPS9999', 'Labor'], [d(1), d(0), 'Sample Floor Co', '$3,600.00', '', '', '$3,600.00', '', 'UPS2318', 'Flooring']];
+    const cards = [['DATE', 'Description', '', 'Project #', 'Matched', 'Amount'], [d(3), 'THE HOME DEPOT #6612SANTA CLARITA CA', 'Material', 'UPS2318', 'N', '$412.10'], [d(3), 'THE HOME DEPOT 1064 BAKERSFIELD CA', 'Material', 'UPS2318', 'Y', '$1,981.48'], [d(2), 'SHELL OIL 574', '', '', 'N', '$86.00'], [d(2), 'ONLINE PAYMENT - THANK YOU', '', 'Payment', 'N', '($5,000.00)'], [d(1), 'DROPBOX*KXS3SAN FRANCISCO CA', '', 'Subscription', 'Subscription', '$119.88'], [d(1), 'HAMPTON INN SANTA CLARITA CA', 'Lodging', 'UPS2318', 'N', '$725.66']];
+    return new Response(JSON.stringify({ values: /Labor/.test(decodeURIComponent(url)) ? labor : cards }), { status: 200 });
+  }
   if (url.includes('sheets.googleapis.com') && url.includes('/values/')) return new Response(JSON.stringify({ values: [['Timestamp', 'Check #', 'Amount:', 'Category', 'Payable:', 'Description:', 'Invoice #', 'Project'], ['11/25/2026', '2291', '$7,600.00', 'Subcontractors', 'Sparks Electric', 'Rough-in', '881', 'UPS2318'], ['11/28/2026', '2292', '$950.00', 'Rent', 'Cardinal Capital', '', '', ''], ['', '', '', '', 'No amount', '', '', '']] }), { status: 200 });
-  if (url.includes('sheets.googleapis.com')) return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: 'Checks' } }] }), { status: 200 });
+  if (url.includes('sheets.googleapis.com')) return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: 'Checks' } }, { properties: { sheetId: 8, title: 'Labor Ledger' } }, { properties: { sheetId: 9, title: 'AMEX Ledger' } }] }), { status: 200 });
   if (url.includes('userinfo')) return new Response(JSON.stringify({ email: 'dev@example.com' }), { status: 200 });
   if (url.includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Dev Books, Inc' } }), { status: 200 });
   return new Response(JSON.stringify(url.includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify' }), { status: 200 });

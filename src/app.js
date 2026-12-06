@@ -55,6 +55,7 @@ import * as sheets from './services/sheets.js';
 import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
 import * as reports from './services/reports.js';
+import * as ledger from './services/ledger.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
@@ -365,6 +366,8 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // separate call so people without financials.view never receive it.
   app.get('/api/reports/work', tenant('projects.view', (c, tx) => reports.workData(tx)));
   app.get('/api/reports/money', tenant('financials.view', (c, tx) => reports.moneyData(tx)));
+  // All money out, each payment counted once (src/services/ledger.js): the Money out screen.
+  app.get('/api/reports/money-out', tenant('financials.view', (c, tx) => ledger.moneyOut(tx)));
 
   app.get('/api/projects/:id', tenant('projects.view', (c, tx) => projects.getProject(tx, idParam(c, 'project_not_found'))));
 

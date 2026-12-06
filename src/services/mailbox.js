@@ -133,6 +133,13 @@ export async function syncMailbox(deps, ctx) {
   return { connected: true, more: !state.backfill_done || !state.attachment_done };
 }
 
+/** The person's own signature (typed on their Gmail connection's screen), put at the foot of what they write. */
+export async function signature(tx) {
+  // Row-level security returns only this person's own Gmail connection.
+  const row = (await tx.query(`SELECT settings->>'signature' AS signature FROM connections WHERE provider = 'gmail' AND user_id = app_user_id()`)).rows[0];
+  return { signature: row?.signature ?? '' };
+}
+
 /** Unread conversations in the Inbox, for the menu's badge. Reads the index only. */
 export async function unreadCount(tx) {
   return { unread: (await tx.query(`SELECT count(*)::int AS n FROM mail_threads WHERE unread AND ${FOLDERS.inbox}`)).rows[0].n };

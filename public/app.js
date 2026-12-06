@@ -585,6 +585,8 @@ function nav(active) {
 // Unread mail in the Inbox, for the Mail item's badge. Read from the person's own index
 // (GET /api/mail/count), at most once a minute; the Mail screen sets it directly.
 const mailBadge = { unread: 0, at: 0 };
+// The person's signature, asked for once (a promise of its text) and again after it is changed.
+let mailSignature = null;
 function mailItem(active) {
   const badge = el('b', { class: 'menu-badge', hidden: mailBadge.unread === 0 }, String(mailBadge.unread));
   const show = () => { badge.textContent = String(mailBadge.unread); badge.hidden = mailBadge.unread === 0; };
@@ -5897,13 +5899,17 @@ async function connectionScreen(me, provider) {
         e.preventDefault();
         submitting(form, async () => {
           await api('PUT', `/api/connections/${provider}`, read());
+          // A changed signature is fetched afresh by the next message written.
+          mailSignature = null;
           toast('Saved');
         });
       },
     },
     c.options.map((o) => (o.kind === 'switch'
       ? el('label', { class: 'check' }, el('input', { type: 'checkbox', name: o.key, checked: o.value === true }), o.label)
-      : el('label', {}, o.label, el('input', { name: o.key, maxlength: 300, autocomplete: 'off', autocapitalize: 'none', value: o.value })))),
+      : o.kind === 'text'
+        ? el('label', {}, o.label, el('textarea', { name: o.key, rows: 5, maxlength: 1000 }, o.value))
+        : el('label', {}, o.label, el('input', { name: o.key, maxlength: 300, autocomplete: 'off', autocapitalize: 'none', value: o.value })))),
     el(
       'div',
       { class: 'row' },
@@ -6351,11 +6357,18 @@ function mailCard(path, subject = '', opts = {}) {
       input('to', 'To', { value: to.join(', '), required: true, maxlength: 600, inputmode: 'email', autocapitalize: 'none' }),
       input('cc', 'Cc', { maxlength: 600, inputmode: 'email', autocapitalize: 'none' }),
       input('subject', 'Subject', { value: startSubject, required: true, maxlength: 250 }),
-      el('label', {}, 'Message', el('textarea', { name: 'text', rows: 7, required: true, maxlength: 20000 })),
+      el('label', {}, 'Message', el('textarea', { name: 'text', rows: 9, required: true, maxlength: 20000 })),
       el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: back }, 'Cancel')),
     );
     card.replaceChildren(form);
     (to.length === 0 ? form.to : startSubject ? form.text : form.subject).focus();
+    // The person's signature goes at the foot, two lines down, with the cursor left at the top to write above it.
+    mailSignature ??= api('GET', '/api/mail/signature').then((got) => got.signature, () => '');
+    mailSignature.then((sig) => {
+      if (!sig || !form.isConnected || form.text.value) return;
+      form.text.value = `\n\n${sig}`;
+      form.text.setSelectionRange(0, 0);
+    });
   };
 
   // One conversation, oldest message first; what this mailbox sent is tinted.

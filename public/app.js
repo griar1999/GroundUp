@@ -3737,17 +3737,20 @@ async function jobScreen(me, id, message) {
     ]],
     ['schedule', 'Schedule', [schedule(job, canEdit, reload, files)]],
     (money || documents) && ['money', 'Money', [
+      // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
+      ...(estimate && !(money?.contractAmountCents > 0) ? estimateCards(job, estimate, canEditMoney, reload) : []),
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? []),
       ...(books ? quickbooksCards(books) : []),
       money && profitCard(money, costs, checks ?? [], books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0),
+      ...(estimate && money?.contractAmountCents > 0 ? estimateCards(job, estimate, canEditMoney, reload) : []),
     ]],
     ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, reload)]],
     // E-mail whose subject names this job, from the person's own Gmail; a new message starts with the job's name.
     canEdit && ['mail', 'E-mail', [mailCard(`/api/projects/${id}/mail`, `${job.name} - `)]],
-    // The estimate comes after the five tabs of the approved design.
-    estimate && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
+    // Without a Money tab (nobody here sees money yet the bid is shown) the estimate keeps a tab of its own.
+    estimate && !(money || documents) && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
   ].filter(Boolean));
 
   show(

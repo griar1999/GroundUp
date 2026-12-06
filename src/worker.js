@@ -42,6 +42,7 @@ import { poolDb } from './db/postgres.js';
 import { createConnectors } from './services/connections.js';
 import { copyAll } from './services/dropbox.js';
 import { importAll } from './services/sheets.js';
+import { runScheduleDrafts } from './services/schedulemail.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
 import { companyMailer } from './services/companymail.js';
@@ -73,6 +74,8 @@ export default {
       console.log(`Milestone reminders sent: ${reminded}`);
       // The calendar's text alerts (job starts, deliveries tomorrow, invoices still unpaid). A count only.
       console.log(`Text alerts sent: ${await runDailyTexts({ db, texter: createTexter(env) })}`);
+      // The construction-schedule e-mail, drafted (never sent) for jobs six weeks from their construction date. A count only.
+      console.log(`Schedule e-mails drafted: ${await runScheduleDrafts({ db, connectors: createConnectors(env) })}`);
       // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.
       // Job files still waiting for their Dropbox copy (turned on later, or Dropbox was unreachable).
       console.log(`Files copied to Dropbox: ${await copyAll({ db, connectors: createConnectors(env), files: r2Storage(env.FILES) })}`);

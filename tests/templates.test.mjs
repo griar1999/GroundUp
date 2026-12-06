@@ -40,10 +40,11 @@ test('a new company gets the starter templates; they are its own', async () => {
     ['message', 'Signature request', null, 'signature_request', true],
     ['message', 'Invoice', null, 'invoice', true],
     ['message', 'Milestone reminder', null, 'milestone_reminder', true],
+    ['message', 'Construction schedule', null, 'construction_schedule', true],
   ]);
   assert.match(list[1].body, /\{\{New contract total\}\}/);
   // Office staff manage settings; crew see nothing; other companies are separate.
-  assert.equal((await call('olga', 'GET', '/api/templates')).body.length, 5);
+  assert.equal((await call('olga', 'GET', '/api/templates')).body.length, 6);
   assert.equal((await call('carl', 'GET', '/api/templates')).status, 403);
   const changed = await call('alice', 'PATCH', `/api/templates/${list[0].id}`, { name: 'Our contract', docKind: 'contract', body: 'New words for {{Client}}' });
   assert.equal(changed.body.name, 'Our contract');
@@ -63,7 +64,7 @@ test('document templates are added, checked and removed; messages are fixed', as
   assert.equal((await call('alice', 'DELETE', `/api/templates/${message.id}`)).status, 404);
   assert.equal((await call('alice', 'PATCH', `/api/templates/${message.id}`, { name: 'Signature request', subject: '', body: 'x' })).status, 400);
   assert.equal((await call('alice', 'DELETE', `/api/templates/${made.body.id}`)).status, 204);
-  assert.equal((await call('alice', 'GET', '/api/templates')).body.length, 5);
+  assert.equal((await call('alice', 'GET', '/api/templates')).body.length, 6);
 });
 
 test('the signing email uses the company wording and always keeps the link', async () => {

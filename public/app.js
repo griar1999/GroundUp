@@ -5591,6 +5591,7 @@ const MESSAGE_FIELDS = {
   signature_request: ['Client', 'Company', 'Document'],
   invoice: ['Client', 'Company', 'Job name', 'Invoice number', 'Payment', 'Amount'],
   milestone_reminder: ['Client', 'Company', 'Job name', 'Step', 'Date', 'Payment', 'Amount'],
+  construction_schedule: ['Job name', 'Job number', 'Client', 'Coordinator', 'Company', 'Start', 'Start date', 'Start +1', 'Start +7', 'Floor delivery', 'Fixture delivery'],
 };
 const DOC_KIND_WORDS = { contract: 'Contract', change_order: 'Change order', other: 'Other document' };
 // One field in braces. Global, so always use it with replace/match, never test().
@@ -5706,7 +5707,7 @@ async function templatesScreen(me, which, message) {
         el(
           'a',
           { class: 'line', href: `#/settings/templates/${t.id}`, 'aria-label': `Edit template ${t.name}` },
-          el('div', { class: 'what' }, el('b', {}, t.name), el('span', {}, t.kind === 'message' ? (t.slot === 'milestone_reminder' ? 'To owner and client' : 'To client') : DOC_KIND_WORDS[t.docKind])),
+          el('div', { class: 'what' }, el('b', {}, t.name), el('span', {}, t.kind === 'message' ? (t.slot === 'milestone_reminder' ? 'To owner and client' : t.slot === 'construction_schedule' ? 'Draft, 6 weeks before construction' : 'To client') : DOC_KIND_WORDS[t.docKind])),
           t.isStarter && el('span', { class: 'chip' }, 'Starter'),
         ),
       ], async () => {

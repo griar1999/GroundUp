@@ -54,4 +54,6 @@ export const STARTER_TEMPLATES = [
   // Invoicing (db/migrations/0022_invoicing.sql holds the same wording).
   { kind: 'message', name: 'Invoice', docKind: null, slot: 'invoice', subject: 'Invoice {{Invoice number}} for {{Job name}}: {{Amount}}', body: "Hello {{Client}},\n\n{{Company}} sent you invoice {{Invoice number}} for {{Job name}}: {{Payment}}, {{Amount}}." },
   { kind: 'message', name: 'Milestone reminder', docKind: null, slot: 'milestone_reminder', subject: '{{Step}} for {{Job name}} is scheduled for {{Date}}', body: "Hello,\n\n{{Step}} for {{Job name}} is scheduled for {{Date}}. The {{Payment}} payment of {{Amount}} will be invoiced when it is complete.\n\nThis is only a reminder. Nothing is due yet." },
+  // The schedule e-mail drafted six weeks before construction (db/migrations/0047_construction_schedule_mail.sql holds the same wording).
+  { kind: 'message', name: 'Construction schedule', docKind: null, slot: 'construction_schedule', subject: '{{Job number}} - Construction Schedule - Date {{Start date}}', body: 'Hello Team,\n\nConstruction at {{Job name}} is scheduled to begin {{Start}}.\n\nDeliveries:\nFlooring: {{Floor delivery}}\nFixtures: {{Fixture delivery}}\n\nPlease acknowledge receipt of this email.\n\nThank you,\n{{Company}}' },
 ];

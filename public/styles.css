@@ -1261,3 +1261,13 @@ input[type="search"] { border-color: transparent; border-radius: 14px; box-shado
 /* Tags on the dashboard's steps: late, or a delivery. */
 .db-tag { flex: none; padding: 2px 9px; border-radius: 999px; background: var(--wash); color: var(--wash-text); font-size: 12px; font-weight: 700; }
 .db-tag.late { background: #fde8e8; color: #b42318; }
+
+/* --- The approved design's last details: tile wording, the job's phase in the header, the floating new-job button --- */
+.db-tile small { display: block; }
+.db-tile b { margin-top: 2px; }
+.db-words { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.head-tag { flex: 0 1 auto; min-width: 0; max-width: 45%; padding: 4px 10px; border-radius: 999px; background: rgba(255, 255, 255, .16); color: #fff; font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 899px) {
+  .icon-btn.fab { position: fixed; z-index: 15; right: calc(16px + env(safe-area-inset-right)); bottom: calc(76px + env(safe-area-inset-bottom)); width: 56px; height: 56px; border-radius: 18px; box-shadow: 0 6px 16px rgba(249, 115, 22, .45); }
+  .icon-btn.fab svg { width: 26px; height: 26px; }
+}

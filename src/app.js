@@ -321,6 +321,19 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     }), ctx.companyId),
   ));
 
+  // Sends a pending invitation again, with a new link (the old one stops working).
+  app.post('/api/invitations/:id/resend', tenantThen(
+    'members.manage',
+    (c, tx, ctx) => members.resendInvitation(tx, ctx, idParam(c, 'invitation_not_found')),
+    (c, ctx, again) => mailer.send(invitationEmail({
+      to: again.email,
+      companyName: ctx.companyName,
+      inviterName: c.get('session').name ?? '',
+      link: `${originOf(c)}/invite?token=${again.token}`,
+      days: members.INVITATION_DAYS,
+    }), ctx.companyId),
+  ));
+
   app.delete('/api/invitations/:id', tenant('members.manage', async (c, tx, ctx) => {
     await members.revokeInvitation(tx, ctx, idParam(c, 'invitation_not_found'));
   }));

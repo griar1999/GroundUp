@@ -112,6 +112,8 @@ export async function createInvitation(tx, ctx, { email, role, jobScope = 'all',
     if (!found) throw new HttpError(400, 'job_required', 'Choose the job to invite them to.');
   }
 
+  // One pending invitation per address: inviting someone again replaces the earlier one, whose link stops working.
+  await tx.query('DELETE FROM invitations WHERE lower(email) = $1 AND accepted_at IS NULL', [cleanEmail]);
   const token = newToken();
   const { rows } = await tx.query(
     `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope, project_id)
@@ -130,6 +132,26 @@ export async function listInvitations(tx) {
        FROM invitations WHERE accepted_at IS NULL AND expires_at > now() ORDER BY created_at DESC`,
   );
   return rows;
+}
+
+/**
+ * Sends a pending invitation again. Only a scrambled copy of a link is kept,
+ * so the invitation gets a new link (the old one stops working) and a fresh
+ * 7 days. @returns {{ id, email, role, token }} token: for the e-mail only
+ */
+export async function resendInvitation(tx, ctx, invitationId) {
+  // The table allows adding and removing invitations but not changing one (0001), so the
+  // pending invitation is replaced by a new one with the same role and jobs.
+  const old = (await tx.query('DELETE FROM invitations WHERE id = $1 AND accepted_at IS NULL RETURNING email, role, job_scope, project_id', [invitationId])).rows[0];
+  if (!old) throw new HttpError(404, 'invitation_not_found');
+  const token = newToken();
+  const { rows } = await tx.query(
+    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope, project_id)
+     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7, $8) RETURNING id, email, role`,
+    [ctx.companyId, old.email, old.role, await sha256Hex(token), ctx.userId, INVITATION_DAYS, old.job_scope, old.project_id],
+  );
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invitation.resent', target: rows[0].email });
+  return { ...rows[0], token };
 }
 
 export async function revokeInvitation(tx, ctx, invitationId) {

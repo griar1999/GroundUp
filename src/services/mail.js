@@ -179,12 +179,13 @@ export async function mailbox({ db, connectors }, ctx) {
   const app = connectors.app('gmail');
   if (!app) return null;
   const row = (await withSystem(db, (sys) => sys.query(
-    `SELECT token_cipher FROM connections WHERE company_id = $1 AND provider = 'gmail' AND user_id = $2 AND token_cipher IS NOT NULL`,
+    `SELECT token_cipher, lower(account_label) AS address FROM connections WHERE company_id = $1 AND provider = 'gmail' AND user_id = $2 AND token_cipher IS NOT NULL`,
     [ctx.companyId, ctx.userId],
   ))).rows[0];
   if (!row) return null;
   try {
-    return { app, tokens: await app.refresh(await connectors.open(row.token_cipher)) };
+    // `address` is the mailbox's own address (kept when it was connected).
+    return { app, address: row.address ?? '', tokens: await app.refresh(await connectors.open(row.token_cipher)) };
   } catch (err) {
     // Google no longer accepts the stored sign-in: the person connects again.
     if (err instanceof HttpError && err.code === 'connection_failed') return null;
@@ -234,11 +235,17 @@ export async function readMail(deps, ctx, kind, id, threadId) {
   const last = messages[messages.length - 1];
   // A reply goes to whoever wrote last; when that was this mailbox, to whoever it wrote to.
   const replyTo = plainAddresses(addressesIn(last.sent ? last.to : last.from)).slice(0, MAX_RECIPIENTS);
+  // Reply all: also everyone else the last message went to, without this mailbox itself.
+  const others = (header) => plainAddresses(addressesIn(header)).filter((a) => a !== box.address && !replyTo.includes(a));
+  const replyAllCc = [...new Set([...(last.sent ? [] : others(last.to)), ...others(last.cc)])].slice(0, MAX_RECIPIENTS - replyTo.length);
+  // An unsent message in the conversation can be opened again to finish it.
+  const drafts = messages.some((m) => m.draft) ? await box.app.draftIds(box.tokens) : new Map();
   return {
     id: threadId,
     subject: String(messages[0].subject ?? '').slice(0, 300),
     hasAttachment: messages.some((m) => m.attachments.length > 0),
     replyTo,
+    replyAllCc,
     messages: messages.map((m) => ({
       id: m.id,
       from: fromName(m.from),
@@ -247,6 +254,10 @@ export async function readMail(deps, ctx, kind, id, threadId) {
       text: m.text,
       // The screen shows the formatted message in a frame when there is one, and offers pictures from the internet when it has any.
       formatted: Boolean(m.html),
+      to: plainAddresses(addressesIn(m.to)).join(', '),
+      cc: plainAddresses(addressesIn(m.cc)).join(', '),
+      // For an unsent message: what is needed to open it in the writing form again.
+      draft: m.draft ? { id: drafts.get(m.id) ?? null, subject: String(m.subject ?? '').slice(0, 250), bcc: plainAddresses(addressesIn(m.bcc)).join(', '), html: m.html ? safeHtml(m.html) : '' } : null,
       remoteImages: /<img\b[^>]*\ssrc\s*=\s*["']?https?:/i.test(m.html ?? ''),
       attachments: m.attachments,
       // Files to open or download; pictures shown inside the message itself are left out of the list.
@@ -290,44 +301,105 @@ export async function messageFile(deps, ctx, kind, id, threadId, messageId, inde
   return { bytes, name: file.name, mime: inline ? file.mime : 'application/octet-stream', inline };
 }
 
+const MAX_FILES = 10;
+// Gmail takes 25 MB a message once encoded; 18 MB of files leaves room for that.
+const MAX_SEND_BYTES = 18 * 1024 * 1024;
+
 /**
- * Sends a message from this person's Gmail: a new one, or with threadId an
- * answer inside that conversation of this screen.
- * @param input { to: string[]|string, cc?: string[]|string, subject, text, threadId? }
+ * Checks what was written and returns it ready for Gmail. A draft may be
+ * unfinished (nobody to send to, no subject, no text yet); a message being
+ * sent may not. Addresses must be plain addresses, the subject one line, the
+ * formatted text allow-listed, and files plain names with real base64.
  */
-export async function sendMail(deps, ctx, kind, id, input) {
-  const list = (value) => plainAddresses(Array.isArray(value) ? value : String(value ?? '').split(/[\s,;]+/));
-  const raw = (value) => (Array.isArray(value) ? value : String(value ?? '').split(/[\s,;]+/)).filter((a) => String(a).trim());
-  const to = list(input.to);
-  const cc = list(input.cc);
+function written(input, { draft = false } = {}) {
+  const typed = (value) => (Array.isArray(value) ? value : String(value ?? '').split(/[\s,;]+/)).map((a) => String(a).trim()).filter(Boolean);
+  const lists = Object.fromEntries(['to', 'cc', 'bcc'].map((key) => [key, plainAddresses(typed(input[key]))]));
   // Anything typed that is not a plain address is refused, not silently dropped.
-  if (to.length !== new Set(raw(input.to).map(lower)).size || cc.length !== new Set(raw(input.cc).map(lower)).size) throw invalid('Check the e-mail addresses.');
-  if (to.length === 0) throw invalid('Add who the e-mail goes to.');
-  if (to.length + cc.length > MAX_RECIPIENTS) throw invalid(`An e-mail can go to at most ${MAX_RECIPIENTS} addresses.`);
+  if (['to', 'cc', 'bcc'].some((key) => lists[key].length !== new Set(typed(input[key]).map(lower)).size)) throw invalid('Check the e-mail addresses.');
+  if (!draft && lists.to.length === 0) throw invalid('Add who the e-mail goes to.');
+  if (lists.to.length + lists.cc.length + lists.bcc.length > MAX_RECIPIENTS) throw invalid(`An e-mail can go to at most ${MAX_RECIPIENTS} addresses.`);
   // One line: a line break in a subject could otherwise start a new header.
   const subject = String(input.subject ?? '').replace(/[\r\n]+/g, ' ').trim();
-  if (!subject) throw invalid('Add a subject.');
+  if (!draft && !subject) throw invalid('Add a subject.');
   if (subject.length > 250) throw invalid('The subject can be up to 250 characters.');
   const text = typeof input.text === 'string' ? input.text.replace(/\r\n/g, '\n').trim() : '';
-  if (!text) throw invalid('Write a message.');
+  if (!draft && !text) throw invalid('Write a message.');
   if (text.length > 20000) throw invalid('The message can be up to 20,000 characters.');
   // The formatted version, when the screen sent one (bold, colours, links, the signature): allow-listed before it leaves.
   const html = typeof input.html === 'string' && input.html.trim() ? safeHtml(input.html) : '';
+  const files = (Array.isArray(input.files) ? input.files : []).map((f) => {
+    const name = String(f?.name ?? '').replace(/[\r\n"\\/]+/g, ' ').trim().slice(0, 200);
+    const base64 = typeof f?.base64 === 'string' ? f.base64 : '';
+    if (!name || !base64 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) throw invalid('One of the files could not be read. Attach it again.');
+    const mime = /^[\w.+-]{1,60}\/[\w.+-]{1,80}$/.test(String(f.mime ?? '')) ? String(f.mime).toLowerCase() : 'application/octet-stream';
+    return { name, mime, base64 };
+  });
+  if (files.length > MAX_FILES) throw invalid(`An e-mail can carry at most ${MAX_FILES} files.`);
+  if (files.reduce((sum, f) => sum + f.base64.length * 0.75, 0) > MAX_SEND_BYTES) throw invalid('Those files are too large to send together (18 MB at most).');
+  return { ...lists, subject, text, html, files };
+}
 
+/** Where a message being written belongs: inside a conversation of this screen (a reply), or nowhere (new). */
+async function replyOf(box, scope, threadId) {
+  if (threadId === undefined || threadId === null || threadId === '') return {};
+  if (!THREAD_ID.test(String(threadId))) throw new HttpError(404, 'mail_not_found');
+  const messages = await box.app.thread(box.tokens, threadId);
+  if (!messages || !belongs(scope, messages)) throw new HttpError(404, 'mail_not_found');
+  // The newest message that was really sent or received (not an unsent draft) is the one answered.
+  const last = [...messages].reverse().find((m) => !m.draft) ?? messages[messages.length - 1];
+  // Gmail's own ids of the message being answered; kept to one line each.
+  const oneLine = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 2000);
+  return { threadId: String(threadId), inReplyTo: oneLine(last.messageId), references: oneLine(last.references) };
+}
+
+/** The files of a message being forwarded (the ones listed under it), fetched from Gmail to travel with the new message. */
+async function forwarded(deps, ctx, kind, id, box, forward, already) {
+  if (!forward) return [];
+  const { message } = await messageOf(deps, ctx, kind, id, forward.threadId, forward.messageId);
+  const out = [];
+  let bytes = already;
+  for (const file of message.files.filter((f) => !(f.cid && (message.html ?? '').includes(`cid:${f.cid}`))).slice(0, MAX_FILES)) {
+    bytes += file.size;
+    if (bytes > MAX_SEND_BYTES) throw invalid('The files of that message are too large to forward together (18 MB at most).');
+    const base64 = await box.app.attachmentBase64(box.tokens, message.id, file.attachmentId);
+    if (base64) out.push({ name: file.name.replace(/[\r\n"\\/]+/g, ' '), mime: /^[\w.+-]{1,60}\/[\w.+-]{1,80}$/.test(file.mime) ? file.mime : 'application/octet-stream', base64 });
+  }
+  return out;
+}
+
+/**
+ * Sends a message from this person's Gmail: a new one, or with threadId an
+ * answer inside that conversation of this screen. `forward`
+ * ({ threadId, messageId }) sends that message's files along. With draftId
+ * the draft it was written from is removed once it is sent.
+ * @param input { to, cc?, bcc?, subject, text, html?, files?, threadId?, forward?, draftId? }
+ */
+export async function sendMail(deps, ctx, kind, id, input) {
+  const message = written(input);
   const scope = await scopeOf(deps.db, ctx, kind, id);
   const box = await mailbox(deps, ctx);
   if (!box) throw new HttpError(409, 'mail_not_connected', 'Gmail is not connected.');
-  let reply = {};
-  if (input.threadId !== undefined && input.threadId !== null && input.threadId !== '') {
-    if (!THREAD_ID.test(String(input.threadId))) throw new HttpError(404, 'mail_not_found');
-    const messages = await box.app.thread(box.tokens, input.threadId);
-    if (!messages || !belongs(scope, messages)) throw new HttpError(404, 'mail_not_found');
-    const last = messages[messages.length - 1];
-    // Gmail's own ids of the message being answered; kept to one line each.
-    const oneLine = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 2000);
-    reply = { threadId: String(input.threadId), inReplyTo: oneLine(last.messageId), references: oneLine(last.references) };
-  }
-  const sent = await box.app.send(box.tokens, { to, cc, subject, text, html, ...reply });
-  await withTenant(deps.db, ctx, (tx) => recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'mail.sent', target: subject.slice(0, 200), detail: { recipients: to.length + cc.length, reply: Boolean(reply.threadId) } }));
+  const reply = await replyOf(box, scope, input.threadId);
+  const extra = await forwarded(deps, ctx, kind, id, box, input.forward, message.files.reduce((sum, f) => sum + f.base64.length * 0.75, 0));
+  const files = [...message.files, ...extra].slice(0, MAX_FILES);
+  const sent = await box.app.send(box.tokens, { ...message, files, ...reply });
+  if (typeof input.draftId === 'string' && THREAD_ID.test(input.draftId)) await box.app.draftDelete(box.tokens, input.draftId).catch(() => {});
+  const recipients = message.to.length + message.cc.length + message.bcc.length;
+  await withTenant(deps.db, ctx, (tx) => recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'mail.sent', target: message.subject.slice(0, 200), detail: { recipients, reply: Boolean(reply.threadId), files: files.length } }));
   return { threadId: sent.threadId };
+}
+
+/**
+ * Keeps an unfinished message in the person's Gmail Drafts: a new draft, or
+ * with draftId a new version of it. Nothing is sent to anyone.
+ * @returns {{ draftId, threadId }}
+ */
+export async function saveDraft(deps, ctx, kind, id, input) {
+  const message = written(input, { draft: true });
+  const scope = await scopeOf(deps.db, ctx, kind, id);
+  const box = await mailbox(deps, ctx);
+  if (!box) throw new HttpError(409, 'mail_not_connected', 'Gmail is not connected.');
+  const reply = await replyOf(box, scope, input.threadId);
+  const draftId = typeof input.draftId === 'string' && THREAD_ID.test(input.draftId) ? input.draftId : null;
+  return box.app.draftSave(box.tokens, { ...message, ...reply }, draftId);
 }

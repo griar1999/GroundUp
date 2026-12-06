@@ -108,6 +108,56 @@ const gmailFileParts = (payload) => gmailParts(payload).filter((p) => p.body?.at
   attachmentId: String(p.body.attachmentId),
 }));
 
+/** Base64 of bytes of any size (the short helper above spreads its bytes, which fails on large ones). */
+function b64big(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+/**
+ * One message as Gmail takes it (the whole message, base64url). `to`, `cc`
+ * and `bcc` are lists of addresses the caller has checked; subject, replyTo,
+ * inReplyTo and references are single lines; `html` is optional (the message
+ * then carries text and HTML); `files` are [{ name, mime, base64 }] with a
+ * plain file name and standard base64. Nothing here trusts its input to be
+ * header-safe except by those rules, so the subject and file names are
+ * encoded and cannot start a new header.
+ */
+function gmailRaw({ to = [], cc = [], bcc = [], subject = '', text = '', html = '', files = [], replyTo = '', inReplyTo = '', references = '' }) {
+  const utf8 = (value) => b64big(new TextEncoder().encode(value));
+  const wrap = (base64) => base64.replace(/(.{76})/g, '$1\r\n');
+  const mark = () => `metivo-${b64(crypto.getRandomValues(new Uint8Array(12))).replace(/[^A-Za-z0-9]/g, '')}`;
+  const plain = ['Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrap(utf8(text))];
+  const alt = mark();
+  // With an HTML version the message carries both, and the reader's mail program picks one.
+  const body = html
+    ? [`Content-Type: multipart/alternative; boundary="${alt}"`, '', `--${alt}`, ...plain, `--${alt}`, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrap(utf8(html)), `--${alt}--`]
+    : plain;
+  const mixed = mark();
+  const whole = files.length === 0 ? body : [
+    `Content-Type: multipart/mixed; boundary="${mixed}"`, '', `--${mixed}`, ...body,
+    ...files.flatMap((f) => {
+      const name = `=?UTF-8?B?${utf8(f.name)}?=`;
+      return [`--${mixed}`, `Content-Type: ${f.mime}; name="${name}"`, `Content-Disposition: attachment; filename="${name}"`, 'Content-Transfer-Encoding: base64', '', wrap(f.base64)];
+    }),
+    `--${mixed}--`,
+  ];
+  const lines = [
+    to.length > 0 ? `To: ${to.join(', ')}` : null,
+    cc.length > 0 ? `Cc: ${cc.join(', ')}` : null,
+    // Gmail delivers to these and leaves the line out of what the others receive.
+    bcc.length > 0 ? `Bcc: ${bcc.join(', ')}` : null,
+    // Encoded so any language survives and nothing typed can become another header.
+    `Subject: =?UTF-8?B?${utf8(subject)}?=`,
+    inReplyTo ? `In-Reply-To: ${inReplyTo}` : null,
+    inReplyTo ? `References: ${[references, inReplyTo].filter(Boolean).join(' ')}` : null,
+    replyTo ? `Reply-To: ${replyTo}` : null,
+    'MIME-Version: 1.0',
+    ...whole,
+  ].filter((l) => l !== null);
+  return utf8(lines.join('\r\n')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 /**
  * The server's side of the sign-in with each service, built once from the
  * environment. `env` holds CONNECTIONS_KEY (base64, 32 bytes) and, per
@@ -419,6 +469,8 @@ export function createConnectors(env = {}, fetchFn = fetch) {
           cc: gmailHeader(m, 'cc'),
           at: gmailWhen(m),
           sent: (m.labelIds ?? []).includes('SENT'),
+          draft: (m.labelIds ?? []).includes('DRAFT'),
+          bcc: gmailHeader(m, 'bcc'),
           text: gmailText(m.payload),
           html: gmailHtml(m.payload),
           attachments: gmailFiles(m.payload),
@@ -434,43 +486,61 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         if (!res.ok) throw gmailRefused(res.status);
         return unb64(String((await res.json()).data ?? '').replace(/-/g, '+').replace(/_/g, '/'));
       },
+      /** Read-only: one file of a message as standard base64 (to pass on when forwarding), or null. */
+      async attachmentBase64(tokens, messageId, attachmentId) {
+        const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (res.status === 404 || res.status === 400) return null;
+        if (!res.ok) throw gmailRefused(res.status);
+        const data = String((await res.json()).data ?? '').replace(/-/g, '+').replace(/_/g, '/');
+        return data + '='.repeat((4 - (data.length % 4)) % 4);
+      },
       /**
-       * Sends one plain-text message from this mailbox (it also lands in its
-       * Sent folder). `to` and `cc` are lists of addresses already checked by
-       * the caller; subject and text were cleaned of line breaks that could
-       * add headers. With threadId and inReplyTo the message joins that
-       * conversation. @returns {{ id, threadId }}
+       * Sends one message from this mailbox (it also lands in its Sent
+       * folder). The message is described as for gmailRaw above (addresses
+       * already checked by the caller, optional HTML and files). With threadId
+       * and inReplyTo it joins that conversation. @returns {{ id, threadId }}
        */
-      async send(tokens, { to, cc = [], subject, text, html = '', replyTo = '', threadId = null, inReplyTo = '', references = '' }) {
-        const b64utf8 = (value) => b64(new TextEncoder().encode(value));
-        const wrapped = (value) => b64utf8(value).replace(/(.{76})/g, '$1\r\n');
-        // With an HTML version the message carries both, and the reader's mail program picks one.
-        const boundary = `metivo-${b64(crypto.getRandomValues(new Uint8Array(12))).replace(/[^A-Za-z0-9]/g, '')}`;
-        const body = html
-          ? [`Content-Type: multipart/alternative; boundary="${boundary}"`, '', `--${boundary}`, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrapped(text), `--${boundary}`, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrapped(html), `--${boundary}--`]
-          : ['Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrapped(text)];
-        const lines = [
-          `To: ${to.join(', ')}`,
-          cc.length > 0 ? `Cc: ${cc.join(', ')}` : null,
-          // Encoded so any language survives and nothing typed can become another header.
-          `Subject: =?UTF-8?B?${b64utf8(subject)}?=`,
-          inReplyTo ? `In-Reply-To: ${inReplyTo}` : null,
-          inReplyTo ? `References: ${[references, inReplyTo].filter(Boolean).join(' ')}` : null,
-          replyTo ? `Reply-To: ${replyTo}` : null,
-          'MIME-Version: 1.0',
-          ...body,
-        ].filter((l) => l !== null);
-        const raw = b64utf8(lines.join('\r\n')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      async send(tokens, message) {
+        const raw = gmailRaw(message);
         const res = await fetchFn('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
           method: 'POST',
           headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify(threadId ? { raw, threadId } : { raw }),
+          body: JSON.stringify(message.threadId ? { raw, threadId: message.threadId } : { raw }),
         });
         // A mailbox connected before sending was added lacks that permission: Google answers 403.
         if (res.status === 403) throw new HttpError(409, 'mail_reconnect', 'Connect Gmail again to allow sending.');
         if (!res.ok) throw gmailRefused(res.status);
         const sent = await res.json();
         return { id: String(sent.id), threadId: String(sent.threadId ?? sent.id) };
+      },
+      /**
+       * Keeps an unfinished message in the mailbox's Drafts (a new draft, or
+       * with draftId a new version of that one). Same message shape as send().
+       * @returns {{ draftId, threadId }}
+       */
+      async draftSave(tokens, message, draftId = null) {
+        const raw = gmailRaw(message);
+        const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/drafts${draftId ? `/${encodeURIComponent(draftId)}` : ''}`, {
+          method: draftId ? 'PUT' : 'POST',
+          headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ message: message.threadId ? { raw, threadId: message.threadId } : { raw } }),
+        });
+        if (res.status === 403) throw new HttpError(409, 'mail_reconnect', 'Connect Gmail again to allow drafts.');
+        if (res.status === 404) throw new HttpError(404, 'mail_not_found');
+        if (!res.ok) throw gmailRefused(res.status);
+        const draft = await res.json();
+        return { draftId: String(draft.id), threadId: String(draft.message?.threadId ?? '') };
+      },
+      /** Removes a draft (after it was sent, or when it is discarded). A draft already gone is fine. */
+      async draftDelete(tokens, draftId) {
+        const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE', headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (!res.ok && res.status !== 404) throw gmailRefused(res.status);
+      },
+      /** Read-only: which draft each draft message belongs to, as a Map of message id -> draft id (the newest 100 drafts). */
+      async draftIds(tokens) {
+        const res = await fetchFn('https://gmail.googleapis.com/gmail/v1/users/me/drafts?maxResults=100', { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (!res.ok) throw gmailRefused(res.status);
+        return new Map(((await res.json()).drafts ?? []).map((d) => [String(d.message?.id), String(d.id)]));
       },
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
     },

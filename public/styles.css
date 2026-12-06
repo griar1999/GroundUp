@@ -1155,3 +1155,15 @@ a.db-seg { text-decoration: none; }
 .mail-more { justify-self: center; margin: 4px auto; }
 .mail-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; min-height: 40px; }
 .mail-actions .mail-job { margin-left: 4px; }
+
+/* --- Rich text box (richEditor): a small toolbar over a frame the text is written in -------- */
+.mail-field { display: grid; gap: 4px; min-width: 0; }
+.mail-field > span { color: var(--muted); font-size: 14px; }
+.mail-rich { display: grid; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; min-width: 0; }
+.mail-rich:focus-within { outline: 3px solid var(--focus); outline-offset: 1px; }
+.mail-tools { display: flex; flex-wrap: wrap; gap: 0; border-bottom: 1px solid var(--border); padding: 0 2px; }
+.mail-tool { color: var(--muted); }
+.mail-letter { font-size: 16px; font-weight: 700; font-family: Georgia, serif; }
+.mail-letter.i { font-style: italic; }
+.mail-letter.u { text-decoration: underline; }
+.mail-editor { display: block; width: 100%; height: 170px; border: 0; background: #fff; }

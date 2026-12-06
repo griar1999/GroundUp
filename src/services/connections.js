@@ -25,6 +25,7 @@
 
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
+import { safeHtml } from './mail.js';
 
 const STATE_MINUTES = 10;
 
@@ -35,7 +36,7 @@ export const PROVIDERS = {
   gdrive: { label: 'Google Drive', group: 'Files', options: { checkSheet: ['sheet', 'Check register spreadsheet'], copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
   monday: { label: 'Monday.com', group: 'Jobs', options: {} },
   // The signature is the person's own: it is put at the foot of what they write in Metivo (src/services/mailbox.js signature).
-  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { signature: ['text', 'Signature'], sendForCompany: ['switch', 'Send Metivo’s e-mails from this mailbox'], showOnJobs: ['switch', 'Show e-mail on jobs'] } },
+  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { signature: ['rich', 'Signature'], sendForCompany: ['switch', 'Send Metivo’s e-mails from this mailbox'], showOnJobs: ['switch', 'Show e-mail on jobs'] } },
   quickbooks: { label: 'QuickBooks', group: 'Accounting and bank', options: { invoices: ['switch', 'Invoices'], payments: ['switch', 'Payments received'], costs: ['switch', 'Costs and checks'] } },
   plaid: { label: 'Plaid', group: 'Accounting and bank', options: { matchPayments: ['switch', 'Match deposits to invoices'] } },
 };
@@ -589,7 +590,12 @@ export async function saveSettings(tx, ctx, provider, input) {
     const value = input?.[key];
     // Lending a mailbox to the company's automatic e-mails (src/services/companymail.js) is for owner and office only.
     if (kind === 'switch') settings[key] = value === true && (key !== 'sendForCompany' || ctx.permissions.includes('settings.manage'));
-    else if (kind === 'text') {
+    else if (kind === 'rich') {
+      // Formatted text (a signature pasted from Gmail keeps its bold, colours and links), allow-listed before it is kept.
+      const clean = typeof value === 'string' ? safeHtml(value, 30000).trim() : '';
+      if (clean.length > 20000) throw new HttpError(400, 'invalid_connection', 'That signature is too long.');
+      settings[key] = clean;
+    } else if (kind === 'text') {
       // A few lines of plain text (a signature); line endings are made the same everywhere.
       const text = typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';
       if (text.length > 1000) throw new HttpError(400, 'invalid_connection', 'That can be up to 1,000 characters.');

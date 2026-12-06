@@ -584,6 +584,53 @@ function nav(active) {
   );
 }
 
+/**
+ * A box for formatted text (a message, a signature): bold, italic, underline, lists and links,
+ * and whatever formatting is pasted in. The writing happens in a frame holding a blank page
+ * of its own (GET /api/mail/editor) because the app's own pages do not allow the inline
+ * styles pasted formatting uses; that page can run nothing and only loads pictures. The server
+ * allow-lists what is written before it is sent or kept (safeHtml in src/services/mail.js).
+ * @returns {{ node, html(): string, text(): string, set(html), focus() }}
+ */
+function richEditor(label, startHtml = '') {
+  const frame = el('iframe', { class: 'mail-editor', title: label, src: '/api/mail/editor', sandbox: 'allow-same-origin' });
+  let doc = null;
+  let waiting = startHtml;
+  const fit = () => { if (doc) frame.style.height = `${Math.min(Math.max(170, doc.documentElement.scrollHeight), 600)}px`; };
+  const run = (command, value = null) => { if (!doc) return; frame.contentWindow.focus(); doc.execCommand(command, false, value); fit(); };
+  frame.addEventListener('load', () => {
+    doc = frame.contentDocument;
+    doc.designMode = 'on';
+    doc.body.setAttribute('aria-label', label);
+    doc.body.innerHTML = waiting;
+    fit();
+    // The page inside cannot run code, so its size is watched from here.
+    new ResizeObserver(fit).observe(doc.body);
+  });
+  const tool = (name, words, command, ask) => iconButton(name, words, { class: 'mail-tool', onmousedown: (e) => e.preventDefault(), onclick: () => {
+    if (!ask) return run(command);
+    const address = prompt('Link address', 'https://');
+    if (address && /^(https?:\/\/|mailto:)/i.test(address.trim())) run(command, address.trim());
+  } });
+  const letter = (words, command, face) => el('button', { type: 'button', class: `icon-btn mail-tool mail-letter ${face}`, 'aria-label': words, title: words, onmousedown: (e) => e.preventDefault(), onclick: () => run(command) }, words[0]);
+  const node = el(
+    'div',
+    { class: 'mail-rich' },
+    el('div', { class: 'mail-tools', role: 'toolbar', 'aria-label': `${label} formatting` }, letter('Bold', 'bold', 'b'), letter('Italic', 'italic', 'i'), letter('Underline', 'underline', 'u'), tool('bullets', 'Bulleted list', 'insertUnorderedList'), tool('list', 'Numbered list', 'insertOrderedList'), tool('link', 'Link', 'createLink', true)),
+    frame,
+  );
+  return {
+    node,
+    html: () => (doc ? doc.body.innerHTML : waiting),
+    text: () => (doc ? doc.body.innerText : '').replace(/\u00a0/g, ' ').trim(),
+    set: (html) => { waiting = html; if (doc) { doc.body.innerHTML = html; fit(); } },
+    focus: () => { if (doc) { frame.contentWindow.focus(); doc.getSelection().collapse(doc.body, 0); } },
+  };
+}
+
+/** A signature kept as plain lines (typed before formatting was possible) shown as formatted text. */
+const asHtml = (text) => (/<[a-z][^>]*>/i.test(text) ? text : String(text).split('\n').map((line) => line.replace(/&/g, '&amp;').replace(/</g, '&lt;')).join('<br>'));
+
 // Unread mail in the Inbox, for the Mail item's badge. Read from the person's own index
 // (GET /api/mail/count), at most once a minute; the Mail screen sets it directly.
 const mailBadge = { unread: 0, at: 0 };
@@ -928,6 +975,8 @@ const ICONS = {
   reply: 'M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1',
   star: 'M12 4l2.5 5.2 5.5.8-4 4 1 5.6-5-2.7-5 2.7 1-5.6-4-4 5.5-.8z',
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9h.01',
+  link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  bullets: 'M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01',
   tag: 'M4 4h8l8 8-8 8-8-8zM8.5 8.5h.01',
   pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
@@ -5891,7 +5940,9 @@ async function connectionScreen(me, provider) {
   // "failed" is where a sign-in that did not complete comes back to.
   if (!c) return show(header('Connections', me, back), nav('settings'), el('main', { class: 'main' }, provider === 'failed' && notice('That sign-in could not be completed. Try again.', 'error'), connectionsPanel(linked)));
   const problem = el('div', {});
-  const read = () => Object.fromEntries(c.options.map((o) => [o.key, o.kind === 'switch' ? form.elements[o.key].checked : form.elements[o.key].value]));
+  // Formatted options (the signature) are written in a rich text box, kept here by key.
+  const rich = {};
+  const read = () => Object.fromEntries(c.options.map((o) => [o.key, o.kind === 'switch' ? form.elements[o.key].checked : o.kind === 'rich' ? (rich[o.key].text() ? rich[o.key].html() : '') : form.elements[o.key].value]));
   const form = el(
     'form',
     {
@@ -5909,8 +5960,10 @@ async function connectionScreen(me, provider) {
     },
     c.options.map((o) => (o.kind === 'switch'
       ? el('label', { class: 'check' }, el('input', { type: 'checkbox', name: o.key, checked: o.value === true }), o.label)
-      : o.kind === 'text'
-        ? el('label', {}, o.label, el('textarea', { name: o.key, rows: 5, maxlength: 1000 }, o.value))
+      : o.kind === 'rich'
+        ? el('div', { class: 'mail-field' }, el('span', {}, o.label), (rich[o.key] = richEditor(o.label, asHtml(o.value))).node)
+        : o.kind === 'text'
+          ? el('label', {}, o.label, el('textarea', { name: o.key, rows: 5, maxlength: 1000 }, o.value))
         : el('label', {}, o.label, el('input', { name: o.key, maxlength: 300, autocomplete: 'off', autocapitalize: 'none', value: o.value })))),
     el(
       'div',
@@ -6341,6 +6394,11 @@ function mailCard(path, subject = '', opts = {}) {
   const write = (to, startSubject, thread = null) => {
     const back = () => (thread ? open(thread.id) : home());
     const input = (name, label, attrs) => el('label', {}, label, el('input', { name, autocomplete: 'off', ...attrs }));
+    // An answer carries the message it answers underneath, the way mail programs do.
+    const last = thread?.messages[thread.messages.length - 1];
+    const quoted = last ? `<br><div>On ${when(last.at)}, ${asHtml(last.sent ? 'you' : last.from)} wrote:</div><blockquote>${asHtml(last.text.slice(0, 5000))}</blockquote>` : '';
+    const blank = `<div><br></div>${quoted}`;
+    const editor = richEditor('Message', blank);
     const form = el(
       'form',
       {
@@ -6350,7 +6408,9 @@ function mailCard(path, subject = '', opts = {}) {
           e.preventDefault();
           submitting(form, async () => {
             const data = Object.fromEntries(new FormData(form));
-            const sent = await api('POST', sendAt, { ...data, threadId: thread?.id });
+            const text = editor.text();
+            if (!text) { toast('Write a message.'); return; }
+            const sent = await api('POST', sendAt, { ...data, text, html: editor.html(), threadId: thread?.id });
             toast('Sent');
             await open(sent.threadId);
           });
@@ -6359,17 +6419,17 @@ function mailCard(path, subject = '', opts = {}) {
       input('to', 'To', { value: to.join(', '), required: true, maxlength: 600, inputmode: 'email', autocapitalize: 'none' }),
       input('cc', 'Cc', { maxlength: 600, inputmode: 'email', autocapitalize: 'none' }),
       input('subject', 'Subject', { value: startSubject, required: true, maxlength: 250 }),
-      el('label', {}, 'Message', el('textarea', { name: 'text', rows: 9, required: true, maxlength: 20000 })),
+      el('div', { class: 'mail-field' }, el('span', {}, 'Message'), editor.node),
       el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: back }, 'Cancel')),
     );
     card.replaceChildren(form);
-    (to.length === 0 ? form.to : startSubject ? form.text : form.subject).focus();
+    if (to.length === 0) form.to.focus(); else if (!startSubject) form.subject.focus(); else setTimeout(() => editor.focus(), 300);
     // The person's signature goes at the foot, two lines down, with the cursor left at the top to write above it.
     mailSignature ??= api('GET', '/api/mail/signature').then((got) => got.signature, () => '');
     mailSignature.then((sig) => {
-      if (!sig || !form.isConnected || form.text.value) return;
-      form.text.value = `\n\n${sig}`;
-      form.text.setSelectionRange(0, 0);
+      // Only while nothing has been written yet.
+      if (!sig || !form.isConnected || editor.html() !== blank) return;
+      editor.set(`<div><br></div><div><br></div><div>${asHtml(sig)}</div>${quoted}`);
     });
   };
 

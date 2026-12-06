@@ -699,7 +699,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.post('/api/mail/send', async (c) => {
     const ctx = await mailPerson(c);
     const body = await jsonBody(c);
-    return c.json(await mail.sendMail({ db, connectors }, ctx, 'mailbox', null, { to: body.to, cc: body.cc, subject: body.subject, text: body.text, threadId: body.threadId }));
+    return c.json(await mail.sendMail({ db, connectors }, ctx, 'mailbox', null, { to: body.to, cc: body.cc, subject: body.subject, text: body.text, html: body.html, threadId: body.threadId }));
   });
   // A message's formatted text and its files, for the Mail section and for the E-mail tabs.
   // The HTML of an e-mail is someone else's page, so it is sent under its own strict rules:
@@ -739,6 +739,20 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       });
     });
   };
+  // The blank page the screens write formatted text in (a message, a signature). It is a page of
+  // its own so formatting pasted into it (colours, fonts) can show, which the app's own pages do
+  // not allow; nothing in it can run or submit, and it only loads pictures.
+  app.get('/api/mail/editor', async (c) => {
+    await mailPerson(c);
+    return new Response('<!doctype html><html><head><meta charset="utf-8"><style>html{height:100%}body{font:14.5px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#0b1f44;margin:0;padding:10px;min-height:calc(100% - 20px);overflow-wrap:anywhere;outline:none}img{max-width:100%;height:auto}blockquote{margin:8px 0;padding-left:8px;border-left:3px solid #cfd6e2;color:#5b6679}p{margin:0 0 8px}</style></head><body></body></html>', {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; sandbox allow-same-origin; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store',
+      },
+    });
+  });
   mailParts('/api/mail/threads', () => ['mailbox', null]);
   for (const [path, kind, missing] of [['projects', 'project', 'project_not_found'], ['coordinators', 'coordinator', 'coordinator_not_found'], ['clients', 'client', 'client_not_found']]) mailParts(`/api/${path}/:id/mail`, (c) => [kind, idParam(c, missing)]);
   // The same three routes for a job, a coordinator and a client: the list, one conversation,
@@ -749,7 +763,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     app.post(`/api/${path}/:id/mail`, async (c) => {
       const ctx = await mailPerson(c);
       const body = await jsonBody(c);
-      return c.json(await mail.sendMail({ db, connectors }, ctx, kind, idParam(c, missing), { to: body.to, cc: body.cc, subject: body.subject, text: body.text, threadId: body.threadId }));
+      return c.json(await mail.sendMail({ db, connectors }, ctx, kind, idParam(c, missing), { to: body.to, cc: body.cc, subject: body.subject, text: body.text, html: body.html, threadId: body.threadId }));
     });
   }
 

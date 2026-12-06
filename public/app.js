@@ -3289,6 +3289,16 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   // booksReceived: what QuickBooks shows as paid on this job's invoices, so the total agrees with the Jobs card.
   const received = payments.reduce((sum, p) => sum + p.paidCents, 0) + booksReceived;
   const owed = payments.reduce((sum, p) => sum + (p.amountCents - p.paidCents), 0);
+  // Money the client paid on QuickBooks invoices is not recorded on any line here, yet it is payment of
+  // the job: it is laid against the lines in the order they are owed (the payments first, so the deposit
+  // is settled first, then change orders). Shown only; nothing is written. Cents per line id.
+  const fromBooks = new Map();
+  let booksLeft = booksReceived;
+  for (const p of [...payments.filter((x) => !x.isChangeOrder), ...payments.filter((x) => x.isChangeOrder)]) {
+    const take = Math.min(Math.max(p.amountCents - p.paidCents, 0), booksLeft);
+    if (take > 0) fromBooks.set(p.id, take);
+    booksLeft -= take;
+  }
   const problem = el('div', {});
   const act = async (work) => {
     try {
@@ -3337,19 +3347,23 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     const invoice = invoices?.find((i) => i.paymentId === p.id);
     // With an invoice the line says where the invoice stands; a line still
     // waiting on its schedule step says which step will raise it.
+    // What QuickBooks money covers of this line, and whether that (with payments recorded here) settles it.
+    const books = fromBooks.get(p.id) ?? 0;
+    const inBooks = !p.receivedOn && books > 0 && p.paidCents + books >= p.amountCents;
     const stage = p.receivedOn
       ? `Paid ${day(p.receivedOn)}${how}`
+      : inBooks ? 'Paid · QuickBooks'
       : invoice
         ? (invoice.status === 'sent' ? `Sent ${day(invoice.issuedOn)}` : 'Ready to send')
         : p.billedOn
           ? `Billed ${day(p.billedOn)}`
           : invoices && p.invoiceStep ? `Invoice when ${p.invoiceStep}` : 'Not billed';
-    const part = !p.receivedOn && p.paidCents > 0 ? ` · ${dollars(p.paidCents)} paid` : '';
+    const part = !p.receivedOn && !inBooks && p.paidCents + books > 0 ? ` · ${dollars(p.paidCents + books)} paid` : '';
     const state = `${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${part}`;
     // The paper plane sends the line's invoice to the client: one that is
     // waiting for approval, or a new one for a line with no step (a change
     // order). Sending one again is kept behind the pencil.
-    const canSend = canEdit && invoices && !p.receivedOn && p.amountCents > 0 && (invoice?.status !== 'sent' || isEditing);
+    const canSend = canEdit && invoices && !p.receivedOn && !inBooks && p.amountCents > 0 && (invoice?.status !== 'sent' || isEditing);
     const sendInvoice = canSend &&
       iconButton('send', invoice?.status === 'sent' ? `Send invoice ${invoice.number} again` : `Send the invoice for ${p.title}`, {
         onclick: () => {
@@ -3369,7 +3383,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     // thumb cannot wipe a recorded payment.
     let label = `${p.title}: ${state}`;
     let onTap = null;
-    if (canEdit && !p.billedOn) {
+    if (inBooks) {
+      // Settled in QuickBooks: nothing to bill or record here.
+    } else if (canEdit && !p.billedOn) {
       label = `Mark ${p.title} billed`;
       onTap = () => act(() => api('PATCH', `/api/payments/${p.id}`, { billedOn: today() }));
     } else if (canEdit && !p.receivedOn) {
@@ -3394,9 +3410,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       'li',
       { class: 'line' },
       lineSwipe(canEdit, p.title, [
-        tick(p.receivedOn ? 'done' : p.billedOn ? 'now' : '', label, onTap),
+        tick(p.receivedOn || inBooks ? 'done' : p.billedOn ? 'now' : '', label, onTap),
         el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
-        el('span', { class: p.receivedOn ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents)} due`)),
+        el('span', { class: p.receivedOn || inBooks ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents - books)} due`)),
       ], () => {
         // Removing a line also removes the payments recorded on it, so it asks first.
         if (confirm(`Remove the payment "${p.title}"?`)) act(() => api('DELETE', `/api/payments/${p.id}`));
@@ -3518,15 +3534,19 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const linesCard = contract !== null && el(
     'section',
     { class: 'card', 'aria-label': 'Payments' },
-    el('small', { class: 'jc-lab' }, 'Payments'),
+    el(
+      'div',
+      { class: 'pay-head' },
+      el('small', { class: 'jc-lab' }, 'Payments'),
+      // With milestones set up, one tap splits the contract by them. Without,
+      // the same spot leads to where they are set up (Settings).
+      canEdit && shares.length === 0 && milestones.length > 0 &&
+        el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Milestone Payments'),
+      canEdit && shares.length === 0 && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
+        el('a', { class: 'link', href: '#/settings/milestones' }, 'Setup Milestone Payments'),
+    ),
     problem,
     shares.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, shares.map(row)),
-    // With milestones set up, one tap splits the contract by them. Without,
-    // the same spot leads to where they are set up (Settings).
-    canEdit && shares.length === 0 && milestones.length > 0 &&
-      el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Use Milestone Payments'),
-    canEdit && shares.length === 0 && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
-      el('a', { class: 'link', href: '#/settings/milestones' }, 'Setup Milestone Payments'),
     adder('New payment', 'Add a payment', false),
     (changes.length > 0 || canEdit) && el('small', { class: 'jc-lab' }, 'Change orders'),
     changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row)),

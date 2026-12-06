@@ -1424,3 +1424,8 @@ div.db-tile { cursor: default; }
 .inv-cols { grid-template-columns: 1fr minmax(max-content, 25.5%); }
 .inv-cols > .inv-from:last-child { justify-self: start; }
 @media (max-width: 600px) { .inv-cols { grid-template-columns: 1fr; } }
+
+/* Payments heading on a job's Money tab: the word at the left, the milestone link at the right. */
+.pay-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; }
+.pay-head .jc-lab { padding: 0; }
+.pay-head .link { min-height: 40px; justify-self: auto; }

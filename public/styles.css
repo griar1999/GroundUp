@@ -1124,8 +1124,14 @@ a.db-seg { text-decoration: none; }
 .mail-msg p { margin: 0; font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* What this mailbox sent. */
 .mail-msg.me { margin: 6px 0; padding: 10px; border-bottom: 0; border-radius: 10px; background: #eef4ff; }
-.mail-files { display: flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
-.mail-files svg { flex: none; width: 14px; height: 14px; }
+.mail-from { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
+.mail-from .icon-btn { margin: -9px -8px -9px 0; }
+/* A formatted message is a page of its own in a frame, sized to the message by mailCard. */
+.mail-frame { display: block; width: 100%; height: 120px; border: 0; background: #fff; border-radius: 6px; }
+.mail-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.mail-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: inherit; font-size: 13.5px; text-decoration: none; }
+.mail-file span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-file svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
 
 /* --- Mail section (mailScreen): folders, the list, a conversation's actions ----------------- */
 .menu-item { position: relative; }

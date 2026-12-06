@@ -28,6 +28,7 @@ async function setup() {
   const fakeGoogle = async (url, init) => {
     const u = String(url);
     asked.push(u);
+    if (u.includes('/attachments/')) return u.includes('/attachments/a1') ? new Response(JSON.stringify({ data: b64url('%PDF-1.4 schedule') }), { status: 200 }) : new Response('{}', { status: 404 });
     if (u.includes('/messages/send')) { sentRaw.push(JSON.parse(init.body)); return new Response(JSON.stringify({ id: 'new1', threadId: JSON.parse(init.body).threadId ?? 'tnew' }), { status: 200 }); }
     if (u.includes('/threads?')) return new Response(JSON.stringify({ threads: [{ id: 't1' }] }), { status: 200 });
     if (u.includes('/threads/')) { const t = threads[u.split('/threads/')[1].split('?')[0]]; return new Response(JSON.stringify(t ?? {}), { status: t ? 200 : 404 }); }
@@ -168,4 +169,55 @@ test('an address that is not a plain address is never searched for', async () =>
   asked.length = 0;
   assert.deepEqual((await call('alice', 'GET', `/api/coordinators/${job.coordinatorId}/mail`)).body, { connected: true, to: [], threads: [] });
   assert.ok(!asked.some((u) => u.includes('/threads')));
+});
+
+test('formatted messages are cleaned and framed; files are downloads unless pictures or PDFs', async () => {
+  const { call, connect, job } = await setup();
+  await connect('alice');
+  const base = `/api/coordinators/${job.coordinatorId}/mail/t1/messages`;
+  const read = (await call('alice', 'GET', `/api/coordinators/${job.coordinatorId}/mail/t1`)).body;
+  assert.deepEqual(read.messages.map((m) => [m.id, m.formatted, m.files]), [['m1', false, []], ['m2', true, [{ index: 0, name: 'schedule-rev2.pdf', mime: 'application/pdf', size: 0 }]]]);
+
+  const page = await call('alice', 'GET', `${base}/m2/html`);
+  assert.equal(page.status, 200);
+  const csp = page.headers.get('content-security-policy');
+  // Scripts cannot run, nothing loads but the message's own pictures, and it cannot be framed elsewhere.
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox;/);
+  assert.doesNotMatch(csp, /allow-scripts|allow-forms|script-src/);
+  assert.doesNotMatch(csp, /https:(?!\/\/)/);
+  assert.match((await call('alice', 'GET', `${base}/m2/html?images=1`)).headers.get('content-security-policy'), /img-src data: \S+\/files\/ https:;/);
+  assert.doesNotMatch(page.body, /<script|alert\(1\)/);
+  assert.match(page.body, /<p>Copy the <b>owner<\/b> &amp; me<\/p>/);
+  // A plain-text message has no page; another profile's or company's message is not found.
+  assert.equal((await call('alice', 'GET', `${base}/m1/html`)).status, 404);
+  assert.equal((await call('alice', 'GET', `/api/clients/${job.clientId}/mail/t1/messages/m2/html`)).status, 404);
+  assert.equal((await call('bob', 'GET', `${base}/m2/html`)).status, 404);
+  assert.equal((await call('carl', 'GET', `${base}/m2/html`)).status, 403);
+
+  const file = await call('alice', 'GET', `${base}/m2/files/0`);
+  assert.equal(file.status, 200);
+  assert.equal(file.headers.get('content-type'), 'application/pdf');
+  assert.equal(file.headers.get('content-disposition'), 'inline; filename="schedule-rev2.pdf"');
+  assert.equal(file.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(file.body, '%PDF-1.4 schedule');
+  for (const bad of ['1', 'x', '0/../..', '-1']) assert.equal((await call('alice', 'GET', `${base}/m2/files/${bad}`)).status, 404, bad);
+  assert.equal((await call('bob', 'GET', `${base}/m2/files/0`)).status, 404);
+  assert.equal((await call('carl', 'GET', `${base}/m2/files/0`)).status, 403);
+});
+
+test('cleanHtml removes what could act, keeps what formats', async () => {
+  const { cleanHtml } = await import('../src/services/mail.js');
+  const out = cleanHtml(`<html><head><meta http-equiv="refresh" content="0;url=https://evil.example"><base href="https://evil.example/"><style>b{color:red}</style></head>
+    <body onload="x()"><p style="color:blue" onclick="steal()">Hi <b>there</b></p><a href="https://example.com" target="_top">link</a><a href="javascript:alert(1)">bad</a>
+    <img src="cid:pic1"><img src="cid:unknown"><img src="https://tracker.example/p.gif"><form action="https://evil.example"><input name="q"></form>
+    <iframe src="https://evil.example"></iframe><object data="x"></object><svg><script>alert(2)</script></svg><!-- <script>alert(3)</script> --></body></html>`, (cid) => (cid === 'pic1' ? '/files/3' : null));
+  const body = out.split('<body>')[1];
+  assert.doesNotMatch(body, /<script|<iframe|<object|<form|<input|<meta|<base|<svg|onload|onclick|javascript:|alert\(|_top/i);
+  assert.match(body, /<p style="color:blue">Hi <b>there<\/b><\/p>/);
+  assert.match(body, /<style>b\{color:red\}<\/style>/);
+  assert.match(body, /<a target="_blank" rel="noopener noreferrer" href="https:\/\/example\.com">link<\/a>/);
+  assert.match(body, /<img src="\/files\/3"><img>/);
+  // A picture from the internet stays in the HTML; whether it loads is decided by the frame's headers.
+  assert.match(body, /tracker\.example/);
 });

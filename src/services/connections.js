@@ -82,6 +82,29 @@ function gmailText(payload) {
 }
 /** The names of a message's attached files. */
 const gmailFiles = (payload) => gmailParts(payload).filter((p) => p.filename).map((p) => String(p.filename).slice(0, 200)).slice(0, 20);
+/** The HTML part of a message as sent (not yet made safe: src/services/mail.js cleanHtml does that), or ''. */
+function gmailHtml(payload) {
+  const part = gmailParts(payload).find((p) => !p.filename && p.mimeType === 'text/html' && p.body?.data);
+  try {
+    return part ? gmailDecode(part.body.data).slice(0, 600000) : '';
+  } catch {
+    return '';
+  }
+}
+/**
+ * Every file of a message that Gmail keeps apart from it (attachments and
+ * pictures shown inside the message), in the message's own order, so a file
+ * can be named by its place: [{ index, name, mime, size, cid, attachmentId }].
+ * `cid` is the name the message's HTML uses for a picture shown inside it.
+ */
+const gmailFileParts = (payload) => gmailParts(payload).filter((p) => p.body?.attachmentId).slice(0, 40).map((p, index) => ({
+  index,
+  name: String(p.filename || 'file').slice(0, 200),
+  mime: String(p.mimeType ?? '').toLowerCase().slice(0, 100),
+  size: Number(p.body.size) || 0,
+  cid: String((p.headers ?? []).find((h) => String(h.name).toLowerCase() === 'content-id')?.value ?? '').replace(/^<|>$/g, ''),
+  attachmentId: String(p.body.attachmentId),
+}));
 
 /**
  * The server's side of the sign-in with each service, built once from the
@@ -395,10 +418,19 @@ export function createConnectors(env = {}, fetchFn = fetch) {
           at: gmailWhen(m),
           sent: (m.labelIds ?? []).includes('SENT'),
           text: gmailText(m.payload),
+          html: gmailHtml(m.payload),
           attachments: gmailFiles(m.payload),
+          files: gmailFileParts(m.payload),
           messageId: gmailHeader(m, 'message-id'),
           references: gmailHeader(m, 'references'),
         }));
+      },
+      /** Read-only: the bytes of one file of a message, or null when Gmail does not have it. */
+      async attachment(tokens, messageId, attachmentId) {
+        const res = await fetchFn(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, { headers: { authorization: `Bearer ${tokens.accessToken}` } });
+        if (res.status === 404 || res.status === 400) return null;
+        if (!res.ok) throw gmailRefused(res.status);
+        return unb64(String((await res.json()).data ?? '').replace(/-/g, '+').replace(/_/g, '/'));
       },
       /**
        * Sends one plain-text message from this mailbox (it also lands in its

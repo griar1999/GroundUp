@@ -17,7 +17,14 @@
 //     whose subject names the job. A conversation is opened or answered only
 //     after checking it belongs there, so these routes cannot be used to
 //     browse the rest of the mailbox.
-//   * Message text is passed on as plain text only, never HTML.
+//   * A message's own formatting (its HTML) is never put into Metivo's pages.
+//     It is cleaned (cleanHtml) and served as a page of its own that the
+//     screen shows in a frame, under headers (set in src/app.js) that forbid
+//     scripts, forms and any loading except the message's own pictures; other
+//     pictures from the internet load only when the person asks, because
+//     loading them tells the sender the mail was opened.
+//   * Files are sent as downloads, except pictures and PDFs, which may open
+//     in the browser; a file is never served as a web page.
 //   * Only people who run jobs (projects.edit) reach these routes.
 //   * Sending: recipients must be plain addresses, the subject is one line,
 //     and every send is written to the audit log (who, subject, how many
@@ -90,6 +97,32 @@ function searchFor(scope) {
   // Only letters, digits, spaces and a few marks of the job's name go into the search.
   const name = scope.jobName.replace(/[^\p{L}\p{N} .#&'-]/gu, ' ').replace(/\s+/g, ' ').trim();
   return name.length >= 3 ? `subject:"${name.replace(/'/g, ' ')}"` : null;
+}
+
+// Files that may open in the browser; anything else is a download.
+const INLINE_FILES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
+const MESSAGE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_FILE_BYTES = 30 * 1024 * 1024;
+
+/**
+ * Makes a message's HTML safe to show in its frame: no scripts, frames, forms,
+ * embedded objects or page-level tags, no on-event attributes, no script
+ * links; every link opens in a new tab; a picture carried inside the message
+ * ("cid:") points at `fileUrl(cid)`, or is dropped when that returns null.
+ * This is the second line of defence: the frame's headers already forbid
+ * scripts and loading, whatever the HTML holds.
+ */
+export function cleanHtml(html, fileUrl = () => null) {
+  let out = String(html ?? '').slice(0, 600000);
+  out = out.replace(/<!--[\s\S]*?-->/g, '');
+  out = out.replace(/<(script|iframe|object|embed|applet|svg|math|noscript|template|title)\b[\s\S]*?<\/\1\s*>/gi, '');
+  out = out.replace(/<\/?(script|iframe|frame|frameset|object|embed|applet|form|input|button|textarea|select|option|meta|link|base|svg|math|html|head|body)\b[^>]*>/gi, '');
+  out = out.replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  out = out.replace(/\s+(href|src|action|background|formaction|xlink:href)\s*=\s*("\s*(javascript|vbscript|data:text)[^"]*"|'\s*(javascript|vbscript|data:text)[^']*'|(javascript|vbscript|data:text)[^\s>]*)/gi, '');
+  out = out.replace(/\s+target\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  out = out.replace(/<a\b/gi, '<a target="_blank" rel="noopener noreferrer"');
+  out = out.replace(/\ssrc\s*=\s*(["'])cid:([^"']+)\1/gi, (all, quote, cid) => { const url = fileUrl(cid); return url ? ` src="${url}"` : ''; });
+  return `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14.5px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#0b1f44;margin:0;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:8px 0;padding-left:8px;border-left:3px solid #cfd6e2;color:#5b6679}</style></head><body>${out}</body></html>`;
 }
 
 /** Whether a conversation (its messages) belongs to this screen. */
@@ -169,8 +202,55 @@ export async function readMail(deps, ctx, kind, id, threadId) {
     subject: String(messages[0].subject ?? '').slice(0, 300),
     hasAttachment: messages.some((m) => m.attachments.length > 0),
     replyTo,
-    messages: messages.map((m) => ({ id: m.id, from: fromName(m.from), sent: m.sent, at: m.at, text: m.text, attachments: m.attachments })),
+    messages: messages.map((m) => ({
+      id: m.id,
+      from: fromName(m.from),
+      sent: m.sent,
+      at: m.at,
+      text: m.text,
+      // The screen shows the formatted message in a frame when there is one, and offers pictures from the internet when it has any.
+      formatted: Boolean(m.html),
+      remoteImages: /<img\b[^>]*\ssrc\s*=\s*["']?https?:/i.test(m.html ?? ''),
+      attachments: m.attachments,
+      // Files to open or download; pictures shown inside the message itself are left out of the list.
+      files: (m.files ?? []).filter((f) => !(f.cid && (m.html ?? '').includes(`cid:${f.cid}`))).map((f) => ({ index: f.index, name: f.name, mime: f.mime, size: f.size })),
+    })),
   };
+}
+
+/** One message of a conversation of that screen, after the same checks as reading it; 404 otherwise. */
+async function messageOf(deps, ctx, kind, id, threadId, messageId) {
+  if (!THREAD_ID.test(String(threadId ?? '')) || !MESSAGE_ID.test(String(messageId ?? ''))) throw new HttpError(404, 'mail_not_found');
+  const scope = await scopeOf(deps.db, ctx, kind, id);
+  const box = await mailbox(deps, ctx);
+  if (!box) throw new HttpError(409, 'mail_not_connected', 'Gmail is not connected.');
+  const messages = await box.app.thread(box.tokens, threadId);
+  const message = messages && belongs(scope, messages) ? messages.find((m) => m.id === messageId) : null;
+  if (!message) throw new HttpError(404, 'mail_not_found');
+  return { box, message };
+}
+
+/**
+ * A message's formatted text as a safe page of its own (see cleanHtml).
+ * `fileBase` is the address its files are served from, so pictures carried
+ * inside the message can be shown.
+ */
+export async function messageHtml(deps, ctx, kind, id, threadId, messageId, fileBase) {
+  const { message } = await messageOf(deps, ctx, kind, id, threadId, messageId);
+  if (!message.html) throw new HttpError(404, 'mail_not_found');
+  return cleanHtml(message.html, (cid) => { const file = message.files.find((f) => f.cid === cid && f.mime.startsWith('image/')); return file ? `${fileBase}/${file.index}` : null; });
+}
+
+/** One file of a message: { bytes, name, mime, inline }. inline: it may open in the browser (pictures, PDFs). */
+export async function messageFile(deps, ctx, kind, id, threadId, messageId, index) {
+  const { box, message } = await messageOf(deps, ctx, kind, id, threadId, messageId);
+  const file = /^\d{1,2}$/.test(String(index)) ? message.files.find((f) => f.index === Number(index)) : null;
+  if (!file) throw new HttpError(404, 'mail_not_found');
+  if (file.size > MAX_FILE_BYTES) throw new HttpError(413, 'mail_file_too_large', 'That file is too large to open here. Open it in Gmail.');
+  const bytes = await box.app.attachment(box.tokens, message.id, file.attachmentId);
+  if (!bytes) throw new HttpError(404, 'mail_not_found');
+  const inline = INLINE_FILES.includes(file.mime);
+  return { bytes, name: file.name, mime: inline ? file.mime : 'application/octet-stream', inline };
 }
 
 /**

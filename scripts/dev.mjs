@@ -83,7 +83,8 @@ const devFetch = async (address, init) => {
   // Stand-in Gmail: two conversations about the sample job; whatever is sent joins or starts one.
   if (url.includes('gmail.googleapis.com')) {
     const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
-    const message = (id, at, labels, subject, from, text, files = []) => ({ id, internalDate: String(Date.parse(at)), labelIds: labels, snippet: text.slice(0, 90), payload: { headers: [{ name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'To', value: 'dev@example.com' }, { name: 'Message-ID', value: `<${id}@example.com>` }], parts: [{ mimeType: 'text/plain', body: { data: b64url(text) } }, ...files.map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } });
+    const message = (id, at, labels, subject, from, text, files = [], html = '') => ({ id, internalDate: String(Date.parse(at)), labelIds: labels, snippet: text.slice(0, 90), payload: { headers: [{ name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'To', value: 'dev@example.com' }, { name: 'Message-ID', value: `<${id}@example.com>` }], parts: [{ mimeType: 'text/plain', body: { data: b64url(text) } }, ...(html ? [{ mimeType: 'text/html', body: { data: b64url(html) } }] : []), ...files.map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } });
+    if (url.includes('/attachments/')) return new Response(JSON.stringify({ data: b64url('%PDF-1.4 dev attachment') }), { status: 200 });
     if (url.includes('/messages/send')) {
       const body = JSON.parse(init.body);
       const raw = Buffer.from(body.raw, 'base64url').toString('utf8');
@@ -98,7 +99,7 @@ const devFetch = async (address, init) => {
       DEV_MAIL.set('dev1', [
         message('m1', '2026-12-03T17:12:00Z', ['INBOX'], 'UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Can you confirm the floor install date for store 6626? The franchisee is asking.'),
         message('m2', '2026-12-03T18:40:00Z', ['SENT'], 'Re: UPS 6626 floor schedule', 'dev@example.com', 'Floor is scheduled for Jan 7. I will send the updated schedule today.'),
-        message('m3', '2026-12-04T16:05:00Z', ['INBOX', 'UNREAD'], 'Re: UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Perfect, thank you. Please copy the owner on the schedule.', ['schedule-rev2.pdf']),
+        message('m3', '2026-12-04T16:05:00Z', ['INBOX', 'UNREAD'], 'Re: UPS 6626 floor schedule', 'Eddie Sample <eddie@example.com>', 'Perfect, thank you. Please copy the owner on the schedule.', ['schedule-rev2.pdf'], '<p>Perfect, <b>thank you</b>. Please copy the owner on the schedule.</p><table border="1" cellpadding="4"><tr><td>Floor</td><td>Jan 7</td></tr><tr><td>Fixtures</td><td>Jan 12</td></tr></table><p style="color:#5b6679">Eddie Sample<br>Project Coordinator</p><script>document.title="x"</script><img src="https://tracker.example/p.gif" width="1" height="1">'),
       ]);
       DEV_MAIL.set('dev2', [message('m4', '2026-12-02T18:00:00Z', ['SENT'], 'UPS 6626 permit update', 'dev@example.com', 'Permits were approved this morning.')]);
       DEV_MAIL.get('dev2')[0].payload.headers[2].value = 'eddie@example.com';

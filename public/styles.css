@@ -1479,3 +1479,7 @@ div.db-tile { cursor: default; }
 .rx-change .who-row { border-bottom: 0; }
 .rx-markup { align-items: center; gap: 8px; }
 .rx-markup[hidden] { display: none; }
+
+/* The delete icon in an opened line's form sits at the far right, in the danger colour. */
+.line-edit .actions .spacer { flex: 1; }
+.line-edit .actions .icon-btn.danger { color: var(--danger, #b3261e); }

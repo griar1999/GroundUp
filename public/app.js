@@ -657,6 +657,8 @@ function moreSections() {
   return [
     can('projects.edit') && ['reports', 'Reports', 'chart'],
     // The check register is money: only people who may see money get it.
+    // Where the money goes: every payment counted once (moneyOutScreen). Money, so only for people who may see it.
+    can('financials.view') && ['money-out', 'Money out', 'chart'],
     can('financials.view') && has('checks') && ['checks', 'Checks', 'file'],
     // Statements against the books: money, like the register.
     can('financials.view') && ['reconcile', 'Reconcile', 'list'],
@@ -772,6 +774,7 @@ async function route() {
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
+    if (section === 'money-out') return await moneyOutScreen(me, id, action);
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'reconcile' && id) return await statementScreen(me, id);
     if (section === 'reconcile') return await reconcileScreen(me);
@@ -4177,6 +4180,173 @@ function estimateCards(job, data, canEdit, reload) {
 
 const JOB_FOLDERS = { plans: 'Plans', permits: 'Permits', photos: 'Site photos', bids: 'Bids', contracts: 'Contracts', other: 'Other' };
 const CLIENT_FOLDERS = { w9: 'W-9', lien: 'Lien notices', other: 'Other' };
+// --- Money out: where every dollar went -----------------------------------------
+// One screen for all spending, each payment counted once by the server
+// (GET /api/reports/money-out, src/services/ledger.js): the spreadsheet's
+// labor and card ledgers, the check register, costs typed on jobs, and what
+// only QuickBooks holds. Three views, as in the approved design:
+//   #/money-out               the period's total, what is not explained, and
+//                             the spending split by category, job, person,
+//                             merchant or month
+//   #/money-out/<split>/<key> one line of that split: who it went to, then
+//                             every payment
+//   #/money-out/look          what needs a look: no job, no category, a labor
+//                             line with no payment found, a charge with no receipt
+// Only people with financials.view get here (the menu and the server both check).
+// Amounts are cents; the screen shows whole dollars. The period is by each
+// payment's own day.
+const outView = { mode: 'month', month: null, by: 'category', look: 'all' };
+// The splits, in the order of the chips.
+const OUT_SPLITS = [['category', 'Category'], ['job', 'Job'], ['person', 'Person'], ['merchant', 'Merchant'], ['month', 'Month']];
+// What makes a payment "not explained" (the red figure). A missing receipt is listed too, but is not counted in it.
+const OUT_OPEN = ['nojob', 'nocategory', 'nopayment'];
+const OUT_FLAGS = { nojob: 'No job', nocategory: 'No category', nopayment: 'No payment found', noreceipt: 'No receipt' };
+
+async function moneyOutScreen(me, split, key) {
+  const [data, work] = await Promise.all([api('GET', '/api/reports/money-out'), api('GET', '/api/reports/work')]);
+  const jobs = new Map(work.jobs.map((j) => [j.id, j]));
+  const now = today();
+  const thisMonth = now.slice(0, 7);
+  const ym = outView.month ?? thisMonth;
+  const year = Number(now.slice(0, 4));
+  const [from, to] = outView.mode === 'ytd' ? [`${year}-01-01`, now] : outView.mode === 'ly' ? [`${year - 1}-01-01`, `${year - 1}-12-31`] : [`${ym}-01`, `${ym}-31`];
+  const rows = data.rows.filter((r) => r.date && r.date >= from && r.date <= to);
+  const whole = (cents) => `${cents < 0 ? '-' : ''}$${Math.abs(Math.round(cents / 100)).toLocaleString()}`;
+  const total = (list) => list.reduce((sum, r) => sum + r.amountCents, 0);
+  const short = (k) => { const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString(undefined, y === year ? { month: 'long' } : { month: 'short', year: 'numeric' }); };
+  const periodWords = outView.mode === 'ytd' ? 'Year to date' : outView.mode === 'ly' ? 'Last year' : short(ym);
+  const jobName = (id) => jobs.get(id)?.name ?? 'No job (overhead)';
+  // A split is a way to name each payment; Person takes the labor lines only, Merchant everything else.
+  const splits = {
+    category: { of: rows, key: (r) => r.category || 'No category' },
+    job: { of: rows, key: (r) => jobName(r.projectId) },
+    person: { of: rows.filter((r) => r.source === 'labor'), key: (r) => r.who },
+    merchant: { of: rows.filter((r) => r.source !== 'labor'), key: (r) => r.who || 'Not named' },
+    month: { of: rows, key: (r) => monthName(r.date.slice(0, 7)) },
+  };
+  // "96 pay lines", "84 charges", "9 checks"; mixed kinds are "payments".
+  const counted = (list) => {
+    const kinds = new Set(list.map((r) => r.source));
+    const [one, many] = kinds.size !== 1 ? ['payment', 'payments'] : kinds.has('labor') ? ['pay line', 'pay lines'] : kinds.has('card') ? ['charge', 'charges'] : kinds.has('check') ? ['check', 'checks'] : ['payment', 'payments'];
+    return `${list.length} ${list.length === 1 ? one : many}`;
+  };
+  const redraw = () => moneyOutScreen(me, split, key);
+  const chip = (words, pressed, onclick) => el('button', { type: 'button', class: 'mo-chip', 'aria-pressed': String(pressed), onclick }, words);
+  // What a payment's tag says: a problem first, else whether QuickBooks holds it too.
+  const tag = (r) => {
+    const flag = ['nopayment', 'nojob', 'nocategory'].find((f) => r.flags.includes(f));
+    if (flag) return el('span', { class: 'db-tag late' }, OUT_FLAGS[flag]);
+    if (r.inBooks === null) return r.flags.includes('noreceipt') && el('span', { class: 'db-tag' }, 'No receipt');
+    return el('span', { class: r.inBooks ? 'db-tag ok' : 'db-tag' }, r.inBooks ? 'In QuickBooks' : 'Not in QuickBooks');
+  };
+  const payment = (r) => {
+    const words = [el('b', {}, r.title), el('small', {}, [day(r.date), r.projectId ? jobName(r.projectId) : '', r.detail].filter(Boolean).join(' · '))];
+    return el(
+      'div',
+      { class: 'mo-row' },
+      r.projectId ? el('a', { class: 'mo-words', href: `#/jobs/${r.projectId}` }, words) : el('span', { class: 'mo-words' }, words),
+      el('span', { class: 'mo-side' }, el('b', {}, whole(r.amountCents)), tag(r)),
+    );
+  };
+  const heading = (words, count) => el('h2', { class: 'jc-sec' }, el('span', {}, words), el('span', {}, String(count)));
+  const newest = (list) => [...list].sort((a, b) => b.date.localeCompare(a.date));
+  // Long lists come in pages of 100, so a year of charges does not freeze a phone.
+  const paged = (list, label) => {
+    const box = el('section', { class: 'card mo-list', 'aria-label': label });
+    let shown = 0;
+    const more = el('button', { type: 'button', class: 'mo-more', onclick: () => add() }, 'Show more');
+    const add = () => { more.remove(); list.slice(shown, shown + 100).forEach((r) => box.append(payment(r))); shown += 100; if (shown < list.length) box.append(more); };
+    add();
+    return box;
+  };
+
+  // --- To look at ----------------------------------------------------------------
+  if (split === 'look') {
+    const open = rows.filter((r) => r.flags.length > 0);
+    const kinds = [['all', 'All', open.filter((r) => OUT_OPEN.some((f) => r.flags.includes(f)))], ...Object.entries(OUT_FLAGS).map(([f, words]) => [f, words, open.filter((r) => r.flags.includes(f))])].filter(([k, , list]) => k === 'all' || list.length > 0);
+    if (!kinds.some(([k]) => k === outView.look)) outView.look = 'all';
+    const list = newest(kinds.find(([k]) => k === outView.look)[2]);
+    return show(
+      header('To look at', me, { href: '#/money-out', label: 'Money out' }, periodWords),
+      nav('money-out'),
+      el(
+        'main',
+        { class: 'main' },
+        el('div', { class: 'mo-chips', role: 'group', 'aria-label': 'Show' }, kinds.map(([k, words, l]) => chip(`${words} ${l.length}`, outView.look === k, () => { outView.look = k; redraw(); }))),
+        list.length > 0 ? paged(list, 'To look at') : el('section', { class: 'card', 'aria-label': 'To look at' }, el('p', { class: 'empty' }, 'Nothing to look at')),
+      ),
+    );
+  }
+
+  // --- One line of a split: who it went to, then every payment ---------------------
+  if (split && splits[split] && key !== undefined) {
+    const name = decodeURIComponent(key);
+    const mine = splits[split].of.filter((r) => splits[split].key(r) === name);
+    // The second split: a category, job or month by who was paid; a person or merchant by job.
+    const second = split === 'person' || split === 'merchant' ? ['By job', (r) => jobName(r.projectId)] : [mine.every((r) => r.source === 'labor') ? 'By person' : 'By who was paid', (r) => r.who || 'Not named'];
+    const groups = [...sumBy(mine, second[1])];
+    const people = new Set(mine.filter((r) => r.source === 'labor').map((r) => r.who)).size;
+    const onJobs = new Set(mine.map((r) => r.projectId).filter(Boolean)).size;
+    const sub = (g) => {
+      const days = g.rows.reduce((sum, r) => sum + (r.days ?? 0), 0);
+      const places = [...new Set(g.rows.map((r) => r.projectId).filter(Boolean))];
+      return [days > 0 && `${Math.round(days * 10) / 10} days`, second[0] !== 'By job' && (places.length > 2 ? `${places.length} jobs` : places.map(jobName).join(', ')), counted(g.rows)].filter(Boolean).join(' · ');
+    };
+    return show(
+      header(name, me, { href: '#/money-out', label: 'Money out' }, periodWords),
+      nav('money-out'),
+      el(
+        'main',
+        { class: 'main' },
+        el('section', { class: 'card mo-sum', 'aria-label': name }, el('small', { class: 'jc-lab' }, `${name} · ${periodWords}`), el('b', {}, whole(total(mine))), el('span', { class: 'db-words' }, [counted(mine), people > 0 && `${people} ${people === 1 ? 'person' : 'people'}`, onJobs > 0 && `${onJobs} ${onJobs === 1 ? 'job' : 'jobs'}`].filter(Boolean).join(' · '))),
+        groups.length > 1 && [heading(second[0], groups.length), el('section', { class: 'card mo-list', 'aria-label': second[0] }, groups.slice(0, 12).map(([k, g]) => el('div', { class: 'mo-row' }, el('span', { class: 'mo-words' }, el('b', {}, k), el('small', {}, sub(g))), el('span', { class: 'mo-side' }, el('b', {}, whole(g.total))))))],
+        heading('Payments', mine.length),
+        paged(newest(mine), 'Payments'),
+      ),
+    );
+  }
+
+  // --- Where the money goes ----------------------------------------------------------
+  if (!splits[outView.by]) outView.by = 'category';
+  const view = splits[outView.by];
+  const groups = [...sumBy(view.of, view.key)];
+  const base = total(view.of);
+  const open = rows.filter((r) => OUT_OPEN.some((f) => r.flags.includes(f)));
+  const setPeriod = (mode, month) => { outView.mode = mode; if (month) outView.month = month; redraw(); };
+  const months = Array.from({ length: 36 }, (_, i) => { const t = new Date(year, Number(thisMonth.slice(5)) - 1 - i, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`; });
+  const seg = (mode, words) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(outView.mode === mode), onclick: () => setPeriod(mode) }, words);
+  // As on the Dashboard: the month is a plain choice until it is the chosen period; then tapping it opens the list of months.
+  const monthPick = el('select', { 'aria-label': 'Month', onchange: () => setPeriod('month', monthPick.value) }, months.map((k) => el('option', { value: k, selected: k === ym }, monthName(k))));
+  const line = ([name, g]) => {
+    const bar = el('span', { class: 'jc-bar', 'aria-hidden': 'true' }, el('i', {}));
+    bar.firstChild.style.width = `${base > 0 ? Math.min(100, Math.max(0, (g.total / base) * 100)) : 0}%`;
+    return el('a', { class: 'mo-line', href: `#/money-out/${outView.by}/${encodeURIComponent(name)}` }, el('span', { class: 'mo-top' }, el('b', {}, name), el('b', {}, whole(g.total))), bar, el('small', {}, `${base > 0 ? Math.round((g.total / base) * 100) : 0}% · ${counted(g.rows)}`));
+  };
+  show(
+    header('Money out', me),
+    nav('money-out'),
+    el(
+      'main',
+      { class: 'main' },
+      el(
+        'div',
+        { class: 'db-period', role: 'group', 'aria-label': 'Period' },
+        outView.mode === 'month' ? el('span', { class: 'db-seg pick-over', 'aria-pressed': 'true' }, el('span', {}, short(ym)), monthPick) : seg('month', short(ym)),
+        seg('ytd', 'Year to date'),
+        seg('ly', 'Last year'),
+      ),
+      el(
+        'div',
+        { class: 'db-tiles' },
+        el('div', { class: 'db-tile' }, el('small', {}, 'Spent'), el('b', {}, whole(total(rows))), el('span', { class: 'db-words' }, counted(rows))),
+        el('a', { class: open.length > 0 ? 'db-tile bad' : 'db-tile', href: '#/money-out/look' }, el('small', {}, 'Not explained'), el('b', {}, whole(total(open))), el('span', { class: 'db-words' }, `${open.length} to look at`)),
+      ),
+      el('div', { class: 'mo-chips', role: 'group', 'aria-label': 'Split by' }, OUT_SPLITS.map(([k, words]) => chip(words, outView.by === k, () => { outView.by = k; redraw(); }))),
+      groups.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': 'Spending' }, groups.map(line)) : el('section', { class: 'card', 'aria-label': 'Spending' }, el('p', { class: 'empty' }, 'Nothing spent in this period')),
+    ),
+  );
+}
+
 const FOLDER_FILE_BYTES = 25 * 1024 * 1024;
 // Which folder each Files card is filtered to, by card key ('' or missing = all).
 const filesView = {};

@@ -1347,3 +1347,26 @@ input[type="search"] { padding-left: 40px; background: var(--surface) url("data:
 /* Tabs as drawn on a phone: each as wide as its word, from the left. */
 @media (max-width: 899px) { .subtabs:not(.many) { padding: 0 12px; gap: 4px; } .subtabs:not(.many) button { flex: 0 1 auto; padding: 0 10px; font-size: 16px; } }
 .card:has(> .job-glance) { padding-left: 18px; padding-right: 18px; }
+
+/* --- Money out (moneyOutScreen): the split chips, the bars per line, the payments ------------ */
+.mo-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -12px; padding: 2px 12px; }
+.mo-chips::-webkit-scrollbar { display: none; }
+.mo-chip { flex: none; min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 14px; font-weight: 600; box-shadow: 0 1px 2px rgba(10, 18, 48, .06); white-space: nowrap; }
+.mo-chip[aria-pressed="true"] { background: #0a1230; color: #fff; }
+.card.mo-list { padding: 4px 16px; border: 0; border-radius: 16px; box-shadow: 0 1px 2px rgba(10, 18, 48, .06), 0 2px 8px rgba(10, 18, 48, .05); }
+.mo-line { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid var(--border); color: inherit; text-decoration: none; min-height: 40px; }
+.mo-line:last-child, .mo-row:last-child { border-bottom: 0; }
+.mo-top { display: flex; justify-content: space-between; gap: 10px; font-size: 16px; }
+.mo-top b:first-child { min-width: 0; overflow-wrap: anywhere; }
+.mo-top b:last-child { flex: none; font-variant-numeric: tabular-nums; }
+.mo-line small, .mo-words small { color: var(--muted); font-size: 13px; }
+.mo-row { display: flex; align-items: flex-start; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.mo-words { flex: 1 1 0; min-width: 0; display: grid; gap: 2px; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.mo-words b { font-size: 15.5px; }
+.mo-side { flex: none; max-width: 48%; display: grid; gap: 4px; justify-items: end; text-align: right; }
+.mo-side b { font-size: 15.5px; font-variant-numeric: tabular-nums; }
+.db-tag.ok { background: #e3f4ec; color: #12805c; }
+.card.mo-sum { display: grid; gap: 2px; border: 0; border-radius: 16px; box-shadow: 0 1px 2px rgba(10, 18, 48, .06), 0 2px 8px rgba(10, 18, 48, .05); }
+.mo-sum > b { font-size: 26px; }
+.mo-more { width: 100%; min-height: 44px; margin: 6px 0; border: 0; background: none; color: var(--action-ink); font-weight: 700; }
+div.db-tile { cursor: default; }

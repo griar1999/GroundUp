@@ -22,6 +22,19 @@
 //     number carries that number. No such job, or two: the check comes in
 //     without a job and shows as unassigned on the Checks screen. When the
 //     job is added later, the next read ties the check to it.
+//   * Two more tabs of the same spreadsheet are read when they are there: the
+//     card ledger (a tab named like "AMEX Ledger": Date, Description, an
+//     unnamed category column, Project #, Matched, Amount) and the labor
+//     ledger (Date, Pay Date, Name, Pay Rate, Days, Paid Amount, Location,
+//     Category). They are copies, not a register people edit in Metivo: the
+//     spreadsheet is the truth, so each read replaces the company's rows
+//     with what the tab holds now (card_charges, labor_lines; 0042). A tab
+//     that is missing or has other headings is left alone, and a problem
+//     with these tabs never stops the checks from coming in.
+//   * In the card ledger a payment made to the card ("ONLINE PAYMENT - THANK
+//     YOU", Project # "Payment") is not spending and is left out. An amount
+//     in brackets is a credit and is kept as a negative amount. Matched = N
+//     means there is no receipt.
 //   * Runs as the system (also without anyone signed in), so every query
 //     names the company. Checks are money: only what the register already
 //     shows to people with financials.view is created here.
@@ -60,6 +73,68 @@ function dayOf(value) {
 function centsOf(value) {
   const n = Number(clean(value).replace(/[$,()\s-]/g, ''));
   return clean(value) === '' || Number.isNaN(n) ? null : Math.round(n * 100);
+}
+
+/** "($50.00)" as -5000: in the card ledger an amount in brackets (or with a minus) is a credit. */
+function signedCentsOf(value) {
+  const cents = centsOf(value);
+  return cents === null ? null : /^\s*[(-]/.test(String(value)) ? -cents : cents;
+}
+
+/** A plain number cell ("8.5"), or null. */
+const numberOf = (value) => { const n = Number(clean(value).replace(/,/g, '')); return clean(value) === '' || Number.isNaN(n) || n < 0 || n > 100000 ? null : n; };
+
+/** The heading row of a tab (within its first 20 rows) and a finder for its columns, or null when the tab is something else. */
+function headings(rows, ...needed) {
+  const top = rows.slice(0, 20).findIndex((r) => needed.every((p) => r.some((c) => p.test(clean(c)))));
+  if (top < 0) return null;
+  const heads = rows[top].map(clean);
+  const find = (...patterns) => { for (const p of patterns) { const i = heads.findIndex((h) => p.test(h)); if (i >= 0) return i; } return -1; };
+  return { top, heads, find, body: rows.slice(top + 1, top + 1 + MAX_ROWS).filter((r) => !r.every((c) => clean(c) === '')) };
+}
+
+/**
+ * The card ledger's rows as charges; null when the tab is not a card ledger.
+ * @returns {{ charges: object[], skipped: number } | null}
+ */
+export function readCards(rows) {
+  const h = headings(rows, /^date/i, /description/i, /amount/i);
+  if (!h || h.find(/payable|payee|check\s*(#|no)/i) >= 0) return null;
+  const at = { date: h.find(/^date/i), description: h.find(/description/i), project: h.find(/project|job/i), matched: h.find(/match|receipt/i), amount: h.find(/amount/i) };
+  // The category column carries no heading in the sheet: it is the one right after Description.
+  const named = h.find(/category|type/i);
+  at.category = named >= 0 ? named : h.heads[at.description + 1] === '' ? at.description + 1 : -1;
+  const cell = (r, i, max) => (i >= 0 ? clean(r[i]).slice(0, max) : '');
+  const charges = [];
+  let skipped = 0;
+  for (const r of h.body) {
+    const charge = { date: dayOf(r[at.date]), description: cell(r, at.description, 200), category: cell(r, at.category, 80), project: cell(r, at.project, 60), cents: signedCentsOf(r[at.amount]), hasReceipt: /^y(es)?$/i.test(cell(r, at.matched, 20)) };
+    // Paying the card is moving money, not spending it.
+    if (/^payment$/i.test(charge.project) || /payment\s*-\s*thank you|^online payment|^autopay/i.test(charge.description)) continue;
+    if (!charge.date || !charge.description || charge.cents === null || Math.abs(charge.cents) > 100_000_000_000) skipped += 1;
+    else charges.push(charge);
+  }
+  return { charges, skipped };
+}
+
+/**
+ * The labor ledger's rows as pay lines; null when the tab is not a labor ledger.
+ * @returns {{ lines: object[], skipped: number } | null}
+ */
+export function readLabor(rows) {
+  const h = headings(rows, /^date/i, /^name/i, /paid amount|^paid|^total/i);
+  if (!h) return null;
+  const at = { date: h.find(/^date/i), payDate: h.find(/pay\s*date/i), person: h.find(/^name/i), rate: h.find(/rate/i), days: h.find(/^days/i), total: h.find(/^total/i), paid: h.find(/paid amount/i, /^paid/i), hours: h.find(/hours/i), location: h.find(/location|project|job/i), category: h.find(/category/i) };
+  const cell = (r, i, max) => (i >= 0 ? clean(r[i]).slice(0, max) : '');
+  const lines = [];
+  let skipped = 0;
+  for (const r of h.body) {
+    // What was paid; a line with only a total (not yet marked paid) counts at its total.
+    const line = { date: dayOf(r[at.date]), payDate: at.payDate >= 0 ? dayOf(r[at.payDate]) : null, person: cell(r, at.person, 120), rateCents: at.rate >= 0 ? centsOf(r[at.rate]) : null, days: at.days >= 0 ? numberOf(r[at.days]) : null, hours: at.hours >= 0 ? numberOf(r[at.hours]) : null, cents: (at.paid >= 0 ? centsOf(r[at.paid]) : null) ?? (at.total >= 0 ? centsOf(r[at.total]) : null), location: cell(r, at.location, 60), category: cell(r, at.category, 80) };
+    if (!line.date || !line.person || line.cents === null || line.cents > 100_000_000_000) skipped += 1;
+    else lines.push(line);
+  }
+  return { lines, skipped };
 }
 
 /** What makes two register rows the same check (see the rules at the top). */
@@ -115,6 +190,14 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
     const tab = tabs.find((t) => t.gid === link.gid) ?? tabs.find((t) => /check/i.test(t.title)) ?? tabs[0];
     if (!tab) throw new HttpError(502, 'sheet_failed', 'That spreadsheet has no tab to read.');
     const { checks, skipped } = readRegister(await app.values(tokens, link.id, tab.title));
+    // The two ledger tabs, found by name; a tab that cannot be read is simply not replaced this time.
+    const ledgerTab = async (pattern, read) => {
+      const found = tabs.find((t) => t !== tab && pattern.test(t.title));
+      if (!found) return null;
+      try { return read(await app.values(tokens, link.id, found.title)); } catch { return null; }
+    };
+    const cards = await ledgerTab(/amex|card|credit/i, readCards);
+    const labor = await ledgerTab(/labor|labour/i, readLabor);
 
     const done = await sys(async (tx) => {
       const jobs = (await tx.query('SELECT id, name, job_number FROM projects WHERE company_id = $1', [companyId])).rows;
@@ -155,9 +238,18 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
         );
         added += 1;
       }
+      // The ledger tabs are copies of the sheet: what is there now replaces what was read before.
+      if (cards) {
+        await tx.query('DELETE FROM card_charges WHERE company_id = $1', [companyId]);
+        for (const c of cards.charges) await tx.query(`INSERT INTO card_charges (company_id, project_id, charge_date, description, category, project_text, has_receipt, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [companyId, jobFor(c.project), c.date, c.description, c.category, c.project, c.hasReceipt, c.cents]);
+      }
+      if (labor) {
+        await tx.query('DELETE FROM labor_lines WHERE company_id = $1', [companyId]);
+        for (const l of labor.lines) await tx.query(`INSERT INTO labor_lines (company_id, project_id, work_date, pay_date, person, rate_cents, days, hours, paid_cents, location, category) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, [companyId, jobFor(l.location), l.date, l.payDate, l.person, l.rateCents, l.days, l.hours, l.cents, l.location, l.category]);
+      }
       await tx.query('UPDATE connections SET synced_at = now(), sync_error = NULL WHERE id = $1', [row.id]);
       if (added > 0) await recordAudit(tx, { companyId, actorUserId, action: 'checks.imported', target: `${added} from Google Sheets` });
-      return { added, duplicates, skipped, linked };
+      return { added, duplicates, skipped, linked, cardCharges: cards?.charges.length ?? null, laborLines: labor?.lines.length ?? null };
     });
     return done;
   } catch (err) {

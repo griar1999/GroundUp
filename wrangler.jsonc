@@ -14,5 +14,5 @@
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "groundup-files" }],
   "triggers": { "crons": ["0 16 * * *"] },
   "observability": { "enabled": true },
-  "vars": { "WORKOS_CLIENT_ID": "client_01M8Z3N4J2DEPGYFK3KFH29CPG", "QUICKBOOKS_ENV": "production" }
+  "vars": { "QUICKBOOKS_ENV": "production" }
 }

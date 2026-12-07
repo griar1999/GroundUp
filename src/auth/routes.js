@@ -37,6 +37,9 @@ const LOGIN_COOKIE_SECONDS = 10 * 60;
 
 const isHttps = (url) => new URL(url).protocol === 'https:';
 const sessionCookieName = (url) => (isHttps(url) ? '__Host-gu_session' : 'gu_session');
+// The sign-in cookie gets the same __Host- prefix on https: a browser then only accepts it from this exact host over
+// a secure connection, so another site on the same parent domain cannot plant one and steer someone into its own account.
+const loginCookieName = (url) => (isHttps(url) ? `__Host-${LOGIN_COOKIE}` : LOGIN_COOKIE);
 
 function cookieOptions(url, maxAge) {
   return { path: '/', httpOnly: true, secure: isHttps(url), sameSite: 'Lax', maxAge };
@@ -98,7 +101,7 @@ export function createAuth({ db, workos }) {
     // not through WorkOS, so nothing on the way back can switch it on. It only
     // lengthens the session; two-factor is still required to get one.
     const remember = c.req.query('remember') === '1' ? '1' : '0';
-    setCookie(c, LOGIN_COOKIE, `${state}.${verifier}.${remember}`, cookieOptions(c.req.url, LOGIN_COOKIE_SECONDS));
+    setCookie(c, loginCookieName(c.req.url), `${state}.${verifier}.${remember}`, cookieOptions(c.req.url, LOGIN_COOKIE_SECONDS));
     c.header('Cache-Control', 'no-store');
     return c.redirect(
       workos.authorizeUrl({
@@ -112,8 +115,8 @@ export function createAuth({ db, workos }) {
   };
 
   async function callback(c) {
-    const [expectedState, verifier, remember] = (getCookie(c, LOGIN_COOKIE) ?? '').split('.');
-    deleteCookie(c, LOGIN_COOKIE, { path: '/' });
+    const [expectedState, verifier, remember] = (getCookie(c, loginCookieName(c.req.url)) ?? '').split('.');
+    deleteCookie(c, loginCookieName(c.req.url), { path: '/', secure: isHttps(c.req.url) });
     const code = c.req.query('code');
     if (!code || !verifier || !(await sameSecret(expectedState, c.req.query('state')))) {
       return fail(c, 'sign_in_failed', 400);

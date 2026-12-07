@@ -112,6 +112,9 @@ export async function createInvitation(tx, ctx, { email, role, jobScope = 'all',
   const cleanEmail = String(email ?? '').trim().toLowerCase();
   if (!EMAIL.test(cleanEmail) || cleanEmail.length > 254) throw new HttpError(400, 'invalid_email');
   if (!ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
+  // Invitations are e-mails sent in Metivo's name to any address, so a company gets 30 a day: plenty for a real
+  // team, too few for anyone who signs up to send unwanted mail through us.
+  if ((await tx.query("SELECT count(*)::int AS n FROM invitations WHERE created_at > now() - interval '24 hours'")).rows[0].n >= 30) throw new HttpError(429, 'too_many_invitations', 'That is the most invitations for one day. Send the rest tomorrow.');
   // An outside collaborator is always invited to a job: without one they
   // would join and see nothing.
   const jobId = role === 'guest' ? projectId : null;

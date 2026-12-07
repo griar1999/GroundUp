@@ -243,6 +243,8 @@ export async function addPayment(tx, ctx, projectId, { title, amountCents, chang
   let markup = null;
   let picked = [];
   if (changeOrder && Array.isArray(receiptLineIds) && receiptLineIds.length > 0) {
+    // One at a time per job: two requests arriving together must not both find the same items free and bill them twice.
+    await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`job-money:${projectId}`]);
     const ids = [...new Set(receiptLineIds)];
     if (ids.length > 100 || ids.some((id) => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))) throw new HttpError(400, 'invalid_payment', 'Choose the items again.');
     markup = Number(markupPercent ?? 0);
@@ -282,6 +284,8 @@ export async function addMilestonePayments(tx, ctx, projectId) {
   const name = await jobName(tx, projectId);
   const contract = (await tx.query('SELECT contract_amount_cents::float8 AS cents FROM project_money WHERE project_id = $1', [projectId])).rows[0]?.cents;
   if (contract == null) throw new HttpError(400, 'contract_required', 'Enter the contract amount first.');
+  // One at a time per job, so two taps cannot both pass the "no payments yet" check and fill the milestones twice.
+  await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`job-money:${projectId}`]);
   if ((await tx.query('SELECT 1 FROM project_payments WHERE project_id = $1 LIMIT 1', [projectId])).rows.length > 0) {
     throw new HttpError(409, 'payments_exist', 'This job already has payments.');
   }

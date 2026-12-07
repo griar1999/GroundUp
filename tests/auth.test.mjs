@@ -105,7 +105,7 @@ test('login redirects to WorkOS with PKCE and never exposes the API key', async 
   assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
   assert.ok(url.searchParams.get('code_challenge').length >= 43);
   assert.ok(!res.headers.get('location').includes('sk_test_key'));
-  assert.ok(jar.has('gu_login'));
+  assert.ok(jar.has('__Host-gu_login'));
   const signup = await browser('GET', '/auth/signup');
   assert.equal(new URL(signup.headers.get('location')).searchParams.get('screen_hint'), 'sign-up');
 });
@@ -119,7 +119,7 @@ test('password plus authenticator app signs in and reaches the API', async () =>
   assert.match(setCookie, /HttpOnly/i);
   assert.match(setCookie, /Secure/i);
   assert.match(setCookie, /SameSite=Lax/i);
-  assert.ok(!jar.has('gu_login'), 'one-time login cookie is cleared');
+  assert.ok(!jar.has('__Host-gu_login'), 'one-time login cookie is cleared');
 
   const exchange = provider.calls.find((c) => c.pathname === '/user_management/authenticate');
   assert.equal(exchange.body.grant_type, 'authorization_code');

@@ -97,7 +97,9 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.code, message: err.message }, err.status);
-    console.error(err);
+    // The kind of failure and where (ids and link secrets in the path blanked), never the whole error: a database error's detail can quote the row it rejected
+    // (names, e-mail addresses, amounts), and logs are kept by the hosting service.
+    console.error(`Unhandled ${c.req.method} ${new URL(c.req.url).pathname.replace(/[0-9a-f-]{16,}/gi, ':id')}: ${err?.name ?? 'Error'}${err?.code ? ` ${err.code}` : ''}${err?.constraint ? ` (${err.constraint})` : ''}: ${String(err?.message ?? '').split('\n')[0].slice(0, 200)}`);
     return c.json({ error: 'internal_error', message: 'Something went wrong.' }, 500);
   });
 
@@ -191,7 +193,11 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     }
     // A module the plan lacks, or the owner switched off, is refused here so
     // every route of that module is covered in one place (src/modules.js).
-    const needed = moduleForPath(new URL(c.req.url).pathname);
+    // The path is decoded first, as the router decodes it: otherwise /api/project-mone%79 would reach a route this check never matched.
+    const rawPath = new URL(c.req.url).pathname;
+    let path = rawPath;
+    try { path = decodeURIComponent(rawPath); } catch { /* a malformed escape matches no route anyway */ }
+    const needed = moduleForPath(path);
     if (needed && !membership.modules.includes(needed)) {
       throw new HttpError(403, 'module_off', 'This is not switched on for your company.');
     }
@@ -200,7 +206,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       userId: user.id,
       role: membership.role,
       companyName: membership.companyName,
-      permissions: effectivePermissions(membership.role, membership.grants),
+      permissions: effectivePermissions(membership.role, membership.grants, membership.jobScope),
       // 'assigned' limits a crew member to the jobs they are on (0012).
       jobScope: membership.jobScope,
       // What the company has switched on (not part of the database context).
@@ -258,7 +264,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       // True only for the Metivo admin; the admin routes check it again.
       admin: user?.isPlatformAdmin === true,
       memberships,
-      current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants) } : null,
+      current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants, current.jobScope) } : null,
     });
   });
 
@@ -379,7 +385,11 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // Money, like checks: financials.view to read, financials.edit to read a photo or save a receipt.
   // A picture's kind is told from its own first bytes, never from a name or a declared type.
   const pictureKind = (b) => (b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0x47 && b[1] === 0x49 ? 'image/gif' : b[0] === 0x52 && b[8] === 0x57 ? 'image/webp' : b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 ? 'application/pdf' : '');
-  app.get('/api/supplier-receipts/reader', tenant('projects.view', async (c, tx) => ({ configured: reader.configured, markupPercent: (await tx.query('SELECT markup_percent::float8 AS m FROM companies')).rows[0]?.m ?? 10 })));
+  app.get('/api/supplier-receipts/reader', tenant('projects.view', async (c, tx, ctx) => ({
+    configured: reader.configured,
+    // The markup is the company's pricing: only people who see money are told it.
+    ...(ctx.permissions.includes('financials.view') ? { markupPercent: (await tx.query('SELECT markup_percent::float8 AS m FROM companies')).rows[0]?.m ?? 10 } : {}),
+  })));
   // Both scan routes go through the daily spending cap (receipts.readCapped): each read costs money on Metivo's Anthropic account.
   // Reads a new photo (the picture's raw bytes). Nothing is stored: the answer is a draft for the person to check.
   // Anyone on the company may send one in (crew photograph receipts on site); what they may save is decided below.
@@ -423,6 +433,14 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     };
     if (trusted) return c.json(await withTenant(db, ctx, (tx) => save(tx, { projectId: body.projectId ?? null, costId: body.costId ?? null, checkId: body.checkId ?? null, attachmentId: body.attachmentId ?? null })));
     if (!body.newCost || typeof body.projectId !== 'string') throw new HttpError(403, 'forbidden', 'Choose the job this receipt is for.');
+    // This path writes money on behalf of someone who may not, so it is kept narrow:
+    //   * the company's own people only (an outside collaborator invited to one job cannot add costs to it);
+    //   * one receipt up to $10,000 (a larger one is for the office to enter);
+    //   * at most 40 a day per person, so a stolen or careless login cannot flood a job's costs.
+    if (ctx.role === 'guest') throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    if (!(Number(body.totalCents) <= receipts.CREW_RECEIPT_MAX_CENTS)) throw new HttpError(400, 'invalid_receipt', 'A receipt over $10,000 is entered by the office.');
+    const sentToday = (await withSystem(db, (sys) => sys.query("SELECT count(*)::int AS n FROM receipts WHERE company_id = $1 AND created_by = $2 AND created_at > now() - interval '24 hours'", [ctx.companyId, ctx.userId]))).rows[0].n;
+    if (sentToday >= receipts.CREW_RECEIPTS_A_DAY) throw new HttpError(429, 'too_many_receipts', 'That is the most receipts one person can send in a day. Ask the office to enter the rest.');
     const visible = await withTenant(db, ctx, async (tx) => (await tx.query('SELECT id FROM projects WHERE id = $1 AND archived_at IS NULL', [body.projectId])).rows[0]);
     if (!visible) throw new HttpError(404, 'project_not_found');
     await withSystem(db, (sys) => save(sys, { projectId: visible.id }));

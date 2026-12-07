@@ -62,8 +62,11 @@ export function normalizeGrants(grants) {
 }
 
 /** Role defaults plus this person's grants: what they may actually do. */
-export function effectivePermissions(role, grants = []) {
+// jobScope 'assigned' (someone limited to the jobs they are on) never holds money rights, whatever was granted:
+// the money tables are protected per company, not per job, so a money right would show them every job's money.
+export function effectivePermissions(role, grants = [], jobScope = 'all') {
   if (!ROLES.includes(role)) return [];
+  if (jobScope === 'assigned') grants = (grants ?? []).filter((g) => !String(g).startsWith('financials.'));
   // A guest never gets more than the role gives, whatever is stored.
   const granted = new Set(role === 'guest' ? [] : (grants ?? []).filter((g) => GRANTABLE.includes(g)));
   return PERMISSIONS.filter((p) => can(role, p) || granted.has(p));

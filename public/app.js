@@ -6971,15 +6971,17 @@ async function sheetRows(file) {
 }
 
 /**
- * Reads a bank or card statement (CSV or Excel) into lines. Finds the heading
+ * Reads a bank or card statement into lines. A PDF is read in the browser by public/statement-pdf.js (nothing is
+ * sent anywhere), which also finds the statement's period and its opening and closing balance. A CSV or Excel
+ * file carries neither, so its month is the one most of its lines fall in. For CSV or Excel: finds the heading
  * row by its Date and Amount (or Debit/Credit) columns, whatever the bank
  * calls them. Money out is made negative: a bank file already shows it that
  * way or in a debit column; a card file lists charges as plain positive
  * amounts, so when most amounts are positive on a card they are flipped.
- * @returns {{ date, description, amountCents, checkNumber }[]}
+ * @returns {{ rows: { date, description, amountCents, checkNumber }[], month, openingCents, closingCents }}
  */
 async function readStatement(file, kind) {
-  if (/\.pdf$/i.test(file.name)) throw new Error('PDF statements cannot be read yet. Download this statement as CSV or Excel instead.');
+  if (/\.pdf$/i.test(file.name)) return (await import('/statement-pdf.js')).readPdfStatement(file, kind);
   const table = /\.xlsx$/i.test(file.name) ? await sheetRows(file) : parseCsv(await file.text());
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const find = (heads, ...patterns) => { for (const p of patterns) { const i = heads.findIndex((h) => p.test(h)); if (i >= 0) return i; } return -1; };
@@ -7024,7 +7026,10 @@ async function readStatement(file, kind) {
   }
   if (lines.length === 0) throw new Error('No transactions were found in that file.');
   if (kind === 'card' && at.amount >= 0 && lines.filter((l) => l.amountCents > 0).length > lines.length / 2) for (const l of lines) l.amountCents = -l.amountCents;
-  return lines;
+  // The statement's month is the one most of its lines fall in.
+  const counts = {};
+  for (const r of lines) counts[r.date.slice(0, 7)] = (counts[r.date.slice(0, 7)] ?? 0) + 1;
+  return { rows: lines, month: Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0], openingCents: null, closingCents: null };
 }
 
 async function reconcileScreen(me) {
@@ -7051,33 +7056,68 @@ async function reconcileScreen(me) {
         submitting(form, async () => {
           const isNew = form.elements.account.value === '';
           const kind = isNew ? form.elements.kind.value : data.accounts.find((a) => a.id === form.elements.account.value).kind;
-          const file = form.elements.file.files[0];
-          if (!file) throw new Error('Choose the statement file.');
-          const rows = await readStatement(file, kind);
-          // The statement's month is the one most of its lines fall in.
-          const counts = {};
-          for (const r of rows) counts[r.date.slice(0, 7)] = (counts[r.date.slice(0, 7)] ?? 0) + 1;
-          const month = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
+          // Several statements can be chosen at once (twenty-four at most: two years of one account). Each is read,
+          // placed in the month it closes in and saved on its own, so one that cannot be read does not stop the rest.
+          const chosen = [...form.elements.file.files].slice(0, 24);
+          if (chosen.length === 0) throw new Error('Choose the statement file.');
           const balance = (field) => (form.elements[field].value.trim() === '' ? null : needDollars(form.elements[field].value, 'the balance'));
+          // The balance boxes belong to a single statement: for one file what is typed (or was read into them) is used.
+          const typed = chosen.length === 1 ? { openingCents: balance('opening'), closingCents: balance('closing') } : null;
           const accountId = isNew ? (await api('POST', '/api/reconcile/accounts', { name: form.elements.name.value, kind })).id : form.elements.account.value;
-          const made = await api('POST', '/api/reconcile/statements', { accountId, month, fileName: file.name, openingCents: balance('opening'), closingCents: balance('closing'), rows });
+          const done = [];
+          for (const file of chosen) {
+            try {
+              const read = await readStatement(file, kind);
+              const made = await api('POST', '/api/reconcile/statements', { accountId, month: read.month, fileName: file.name, openingCents: typed ? typed.openingCents : read.openingCents, closingCents: typed ? typed.closingCents : read.closingCents, rows: read.rows });
+              done.push({ file: file.name, month: read.month, made });
+            } catch (err) {
+              done.push({ file: file.name, problem: err.message });
+            }
+          }
+          const saved = done.filter((d) => d.made);
+          if (saved.length === 0 && chosen.length === 1) throw new Error(done[0].problem);
           reconView.adding = false;
-          reconView.month = month;
           reconView.filter = 'open';
-          toast(`${made.lines} lines · ${made.matched} matched`);
-          go(`#/reconcile/${made.id}`);
+          if (saved.length > 0) reconView.month = saved.map((d) => d.month).sort().pop();
+          if (chosen.length === 1) {
+            toast(`${saved[0].made.lines} lines · ${saved[0].made.matched} matched`);
+            return go(`#/reconcile/${saved[0].made.id}`);
+          }
+          // After a bulk upload the list says what became of each file.
+          reconView.results = done;
+          toast(`${saved.length} of ${chosen.length} statements saved`);
+          await reconcileScreen(me);
         });
       },
     },
     el('label', {}, 'Account', el('select', { name: 'account', onchange: () => { newAccount.hidden = form.elements.account.value !== ''; } }, data.accounts.map((a) => el('option', { value: a.id }, a.name)), el('option', { value: '' }, 'New account'))),
   );
   const newAccount = form && el('div', { class: 'form', hidden: data.accounts.length > 0 }, el('label', {}, 'Name', el('input', { name: 'name', maxlength: 60, autocomplete: 'off' })), el('label', {}, 'Type', el('select', { name: 'kind' }, el('option', { value: 'bank' }, 'Bank'), el('option', { value: 'card' }, 'Card'))));
+  const balances = form && el('div', { class: 'grid-2' }, el('label', {}, 'Opening balance', el('input', { name: 'opening', inputmode: 'decimal', autocomplete: 'off' })), el('label', {}, 'Closing balance', el('input', { name: 'closing', inputmode: 'decimal', autocomplete: 'off' })));
   if (form) {
     form.append(
       newAccount,
-      el('label', {}, 'Statement file', el('input', { name: 'file', type: 'file', accept: '.csv,.xlsx,.pdf', required: true })),
-      el('label', {}, 'Opening balance', el('input', { name: 'opening', inputmode: 'decimal', autocomplete: 'off' })),
-      el('label', {}, 'Closing balance', el('input', { name: 'closing', inputmode: 'decimal', autocomplete: 'off' })),
+      el('label', {}, 'Statement files', el('input', {
+        name: 'file', type: 'file', accept: '.csv,.xlsx,.pdf', required: true, multiple: true,
+        // One PDF: its balances are read straight away and shown, to be checked before saving. Several files: each
+        // statement's own balances are used, so the two boxes are put away.
+        onchange: async () => {
+          const files = [...form.elements.file.files];
+          balances.hidden = files.length > 1;
+          if (files.length !== 1 || !/\.pdf$/i.test(files[0].name)) return;
+          try {
+            const isNew = form.elements.account.value === '';
+            const read = await readStatement(files[0], isNew ? form.elements.kind.value : data.accounts.find((a) => a.id === form.elements.account.value).kind);
+            const show = (cents) => (cents == null ? '' : (cents / 100).toFixed(2));
+            form.elements.opening.value = show(read.openingCents);
+            form.elements.closing.value = show(read.closingCents);
+            problem.replaceChildren();
+          } catch (err) {
+            problem.replaceChildren(notice(err.message, 'error'));
+          }
+        },
+      })),
+      balances,
       el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => { reconView.adding = false; redraw(); } }, 'Cancel')),
     );
   }
@@ -7097,6 +7137,13 @@ async function reconcileScreen(me) {
       ),
       problem,
       form && el('section', { class: 'card', 'aria-label': 'Upload a statement' }, form),
+      // What became of each file of the last bulk upload; the x puts the list away.
+      reconView.results && el('section', { class: 'card', 'aria-label': 'Upload results' },
+        el('div', { class: 'row' }, el('b', {}, 'Uploaded'), el('span', { class: 'spacer' }), iconButton('x', 'Close the upload results', { onclick: () => { reconView.results = null; redraw(); } })),
+        el('ul', { class: 'lines' }, reconView.results.map((d) => el('li', { class: 'line' },
+          d.made
+            ? el('a', { class: 'what', href: `#/reconcile/${d.made.id}` }, el('b', {}, monthName(d.month)), el('span', {}, `${d.file} · ${d.made.lines} lines · ${d.made.matched} matched`))
+            : el('div', { class: 'what' }, el('b', {}, d.file), el('span', { class: 'flag' }, d.problem)))))),
       el(
         'div',
         { class: 'tiles', role: 'group', 'aria-label': 'Totals' },

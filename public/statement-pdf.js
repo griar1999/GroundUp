@@ -239,11 +239,29 @@ async function pagesOf(file) {
   return pages;
 }
 
+// Words that say how a statement is laid out and nothing about whose it is. Everything else is blanked in layoutOf.
+const LAYOUT_WORDS = new Set(('date dates description descriptions amount amounts balance balances previous ending beginning opening closing new prior starting forward '
+  + 'deposit deposits credit credits check checks debit debits withdrawal withdrawals other daily total totals statement period through thru page number no ref reference '
+  + 'service charge charges interest summary account additions subtractions payment payments purchase purchases fee fees electronic atm card and of to on in for the this your '
+  + 'paid item items transaction transactions activity detail details continued ledger average minimum from as cr dr money out posted posting trans effective '
+  + 'january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec').split(' '));
+
+/**
+ * The shape of a statement with everything private taken out, for working out why one could not be read: each
+ * line's words with where they start, every digit shown as 9 and every word that is not a layout word (a name, a
+ * payee, an address) shown as x's. No account number, name, date or amount survives.
+ */
+export function layoutOf(pages) {
+  const blank = (text) => text.replace(/[A-Za-z]+/g, (w) => (LAYOUT_WORDS.has(w.toLowerCase()) ? w : 'x'.repeat(Math.min(w.length, 12)))).replace(/\d/g, '9');
+  return pages.map((page, n) => [`--- page ${n + 1} ---`, ...page.slice(0, 160).map((tokens) => tokens.map((t) => `[${Math.round(t.x)}-${Math.round(t.right)}]${blank(t.text)}`).join('  '))].join('\n')).join('\n').slice(0, 60000);
+}
+
 /** Reads a statement PDF. Throws a plain-words error when it has no text or no transactions were found. */
 export async function readPdfStatement(file, kind) {
   const pages = await pagesOf(file);
   if (pages.every((p) => p.length === 0)) throw new Error('This PDF is a scanned picture with no text in it. Download the statement from the bank’s website instead.');
   const found = statementFromText(pages, kind);
-  if (found.rows.length === 0) throw new Error('No transactions were found in that PDF.');
-  return found;
+  // The layout travels with the result (and with the error) so a statement that will not add up can be looked into.
+  if (found.rows.length === 0) throw Object.assign(new Error('No transactions were found in that PDF.'), { layout: layoutOf(pages) });
+  return { ...found, layout: layoutOf(pages) };
 }

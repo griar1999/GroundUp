@@ -42,7 +42,11 @@ export const PROVIDERS = {
 };
 
 const unknown = () => new HttpError(404, 'connection_not_found', 'There is no such connection.');
-const mayUse = (ctx, provider) => ctx.permissions.includes(PROVIDERS[provider].personal ? 'projects.edit' : 'settings.manage');
+// A company connection decides WHOSE outside account Metivo copies files to and reads money from (Dropbox and Google
+// Drive receive contract files; the spreadsheet and QuickBooks fill the money ledgers). Connecting, disconnecting or
+// re-pointing one is therefore the owner's (connections.manage, grantable), not everyone's who manages settings:
+// otherwise the office could connect an account of its own and receive files it may not open in Metivo.
+const mayUse = (ctx, provider) => ctx.permissions.includes(PROVIDERS[provider].personal ? 'projects.edit' : 'connections.manage');
 
 const sha256 = async (text) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), (b) => b.toString(16).padStart(2, '0')).join('');
 const b64 = (bytes) => btoa(String.fromCharCode(...bytes));

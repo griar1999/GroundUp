@@ -168,3 +168,39 @@ test('reading receipts stops at the daily cap, across companies; the cost comes 
   assert.equal((await third.json()).error, 'reader_cap');
   assert.equal((await scan('bob')).status, 429, 'the cap is one total: there is one bill');
 });
+
+test('security review fixes: guests cannot add costs, crew receipts are limited, failed reads count, markup stays with money people', async () => {
+  const db = await freshDb();
+  // A reader whose answer cannot be used: the service was still paid, and the error carries the cost.
+  const reader = { configured: true, dailyCapMicros: 25_000_000, read: async () => { throw Object.assign(new Error('unreadable'), { costMicros: 15_000_000 }); } };
+  const { app, call } = testApp(db, { alice: person('alice'), carl: person('carl'), gina: person('gina') }, { reader });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Job One' })).body;
+  const crew = (await call('alice', 'POST', '/api/invitations', { email: 'carl@example.com', role: 'crew' })).body;
+  await call('carl', 'POST', '/api/invitations/accept', { token: crew.token });
+  const guest = (await call('alice', 'POST', '/api/invitations', { email: 'gina@example.com', role: 'guest', projectId: job.id })).body;
+  assert.equal((await call('gina', 'POST', '/api/invitations/accept', { token: guest.token })).status, 200);
+  const receipt = { supplier: 'Store', date: '2026-12-05', totalCents: 5000, taxCents: 0, lines: [{ description: 'Thing', qty: 1, unitCents: 5000 }], projectId: job.id, newCost: { paidBy: '' } };
+
+  assert.equal((await call('gina', 'POST', '/api/supplier-receipts', receipt)).status, 403, 'an outside collaborator cannot add a cost');
+  assert.equal((await call('carl', 'POST', '/api/supplier-receipts', { ...receipt, totalCents: 1_000_001 })).status, 400, 'crew cannot send a receipt over $10,000');
+  assert.equal((await call('carl', 'POST', '/api/supplier-receipts', receipt)).status, 200);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/costs`)).body.length, 1, 'only the allowed receipt became a cost');
+
+  assert.equal((await call('carl', 'GET', '/api/supplier-receipts/reader')).body.markupPercent, undefined, 'crew are not told the markup');
+  assert.equal((await call('alice', 'GET', '/api/supplier-receipts/reader')).body.markupPercent, 10);
+
+  // Two failed reads at $15 each reach the $25 cap; the third is refused before it is sent.
+  const scan = () => app.request('/api/supplier-receipts/scan', { method: 'POST', headers: { 'x-test-user': 'alice', 'content-type': 'application/octet-stream' }, body: JPEG });
+  assert.equal((await scan()).status, 500);
+  assert.equal((await scan()).status, 500);
+  assert.equal((await scan()).status, 429, 'failed reads count toward the cap');
+  const used = (await db.query('SELECT reads, cost_micros::float8 AS cost FROM reader_usage')).rows[0];
+  assert.deepEqual([used.reads, used.cost], [2, 30_000_000], 'holds are settled to the real cost');
+});
+
+test('someone limited to assigned jobs never holds money rights, even if granted', async () => {
+  const { effectivePermissions } = await import('../src/permissions.js');
+  assert.ok(effectivePermissions('crew', ['financials.view', 'financials.edit'], 'all').includes('financials.view'));
+  assert.ok(!effectivePermissions('crew', ['financials.view', 'financials.edit'], 'assigned').some((p) => p.startsWith('financials.')));
+});

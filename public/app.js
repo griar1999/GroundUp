@@ -653,6 +653,9 @@ function richEditor(label, startHtml = '') {
 }
 
 /** A signature kept as plain lines (typed before formatting was possible) shown as formatted text. */
+// Text that came from someone else (a sender's name, subject or message): always shown as text, never as markup,
+// so a message cannot plant pictures or formatting in the reply being written.
+const asText = (text) => String(text ?? '').split('\n').map((line) => line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')).join('<br>');
 const asHtml = (text) => (/<[a-z][^>]*>/i.test(text) ? text : String(text).split('\n').map((line) => line.replace(/&/g, '&amp;').replace(/</g, '&lt;')).join('<br>'));
 
 // Unread mail in the Inbox, for the Mail item's badge. Read from the person's own index
@@ -7326,7 +7329,7 @@ function mailCard(path, subject = '', opts = {}) {
     const input = (name, label, attrs) => el('label', {}, label, el('input', { name, autocomplete: 'off', inputmode: name === 'subject' ? null : 'email', autocapitalize: name === 'subject' ? null : 'none', ...attrs }));
     // An answer carries the message it answers underneath, the way mail programs do.
     const last = thread && !m.html ? [...thread.messages].reverse().find((x) => !x.draft) : null;
-    const quoted = last ? `<br><div>On ${when(last.at)}, ${asHtml(last.sent ? 'you' : last.from)} wrote:</div><blockquote>${asHtml(last.text.slice(0, 5000))}</blockquote>` : '';
+    const quoted = last ? `<br><div>On ${when(last.at)}, ${asText(last.sent ? 'you' : last.from)} wrote:</div><blockquote>${asText(last.text.slice(0, 5000))}</blockquote>` : '';
     const blank = m.html ?? `<div><br></div>${quoted}`;
     const editor = richEditor('Message', blank);
     let draftId = m.draftId ?? null;
@@ -7412,7 +7415,7 @@ function mailCard(path, subject = '', opts = {}) {
     const last = [...thread.messages].reverse().find((x) => !x.draft) ?? thread.messages[thread.messages.length - 1];
     write({
       subject: /^fwd?:/i.test(thread.subject) ? thread.subject : `Fwd: ${thread.subject}`,
-      html: `<div><br></div><div>---------- Forwarded message ----------</div><div>From: ${asHtml(last.sent ? 'me' : last.from)}</div><div>Date: ${when(last.at)}</div><div>Subject: ${asHtml(thread.subject)}</div><br><blockquote>${asHtml(last.text.slice(0, 20000))}</blockquote>`,
+      html: `<div><br></div><div>---------- Forwarded message ----------</div><div>From: ${asText(last.sent ? 'me' : last.from)}</div><div>Date: ${when(last.at)}</div><div>Subject: ${asText(thread.subject)}</div><br><blockquote>${asText(last.text.slice(0, 20000))}</blockquote>`,
       forward: { threadId: thread.id, messageId: last.id, files: last.files },
     });
   };

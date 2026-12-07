@@ -37,7 +37,7 @@ const ROUTES = [
   [/^\/api\/(settings\/invoicing$|payments\/[^/]+\/invoice$|projects\/[^/]+\/invoices$)/, 'invoicing'],
   [/^\/api\/(checks(\/|$)|projects\/[^/]+\/checks$)/, 'checks'],
   [/^\/api\/((documents|templates)(\/|$)|projects\/[^/]+\/documents$)/, 'documents'],
-  [/^\/api\/(project-money$|payments\/|costs\/|receipts\/|settings\/milestones(\/|$)|projects\/[^/]+\/(money|payments|payments\/from-milestones|costs|receipts)$)/, 'payments'],
+  [/^\/api\/(project-money$|payments\/|costs\/|receipts\/|supplier-receipts(\/|$)|projects\/[^/]+\/receipt-items$|settings\/milestones(\/|$)|projects\/[^/]+\/(money|payments|payments\/from-milestones|costs|receipts)$)/, 'payments'],
 ];
 
 /** @returns {string|null} the module key a request path belongs to */

@@ -129,3 +129,21 @@ test('without the encryption key nothing can be connected', async () => {
   assert.equal((await call('alice', 'GET', '/api/connections')).body[0].available, false);
   assert.equal((await call('alice', 'POST', '/api/connections/dropbox/connect')).status, 409);
 });
+
+test('only the owner (or someone granted it) connects, re-points or disconnects a company connection; the office cannot', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice'), olga: person('olga') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'olga@example.com', role: 'office' })).body;
+  await call('olga', 'POST', '/api/invitations/accept', { token: inv.token });
+  // Dropbox and Google Drive receive contract files, the spreadsheet and QuickBooks fill the money ledgers:
+  // whose account that is must not be the office's to choose.
+  for (const provider of ['dropbox', 'gdrive', 'quickbooks', 'monday']) {
+    assert.equal((await call('olga', 'POST', `/api/connections/${provider}/connect`)).status, 403, `office connecting ${provider}`);
+    assert.equal((await call('olga', 'PUT', `/api/connections/${provider}`, { copyJobFiles: true })).status, 403, `office changing ${provider}`);
+    assert.equal((await call('olga', 'DELETE', `/api/connections/${provider}`)).status, 403, `office disconnecting ${provider}`);
+    assert.notEqual((await call('alice', 'POST', `/api/connections/${provider}/connect`)).status, 403, `owner connecting ${provider}`);
+  }
+  // A person's own Gmail stays theirs to connect.
+  assert.notEqual((await call('olga', 'POST', '/api/connections/gmail/connect')).status, 403);
+});

@@ -70,6 +70,10 @@ const RECEIPT_SCHEMA = {
 
 const cents = (dollars) => Math.max(0, Math.round(Number(dollars) * 100)) || 0;
 
+// Limits on receipts sent in by people who may not change money (see POST /api/supplier-receipts in src/app.js).
+export const CREW_RECEIPT_MAX_CENTS = 1_000_000;
+export const CREW_RECEIPTS_A_DAY = 40;
+
 // Dollars per million tokens [input, output], which is also millionths of a dollar per token. A model not listed
 // (the API's own fallback after a refusal) is priced high on purpose, so the daily cap errs on the safe side.
 const RATES = { 'claude-opus-5-5': [4, 20] };
@@ -90,27 +94,45 @@ export function costMicros(response) {
   return Math.round(attempts ? attempts.reduce((sum, a) => sum + price(a, a?.model ?? response.model), 0) : price(response?.usage, response?.model));
 }
 
+// What one read is assumed to cost while it is in flight (25 cents, well above a real read), in millionths of a dollar.
+const HOLD_MICROS = 250_000;
+
 /** The Pacific calendar day, which is the day the cap counts by. */
 const pacificDay = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 
 /**
  * Reads one picture under the daily spending cap. The day's total (all companies: there is one Anthropic bill)
  * is checked first; at or over the cap the read is refused and the person types the receipt in. The cost of a
- * read that went ahead is then added to the company's row for the day. A read already in flight when the cap is
- * reached still finishes, so the total can pass the cap by the cost of a read or two (cents).
+ * read that went ahead (or failed after being paid for) is then added to the company's row for the day.
  * @param sys runs a function as the system role (the usage table is closed to signed-in people)
  */
 export async function readCapped(sys, reader, companyId, bytes, mime) {
   const day = pacificDay();
-  const spent = (await sys((tx) => tx.query('SELECT COALESCE(sum(cost_micros), 0)::float8 AS n FROM reader_usage WHERE day = $1', [day]))).rows[0].n;
-  if (spent >= (reader.dailyCapMicros ?? 25_000_000)) throw new HttpError(429, 'reader_cap', 'Today’s limit for reading receipts is reached. Type this one in, or try again tomorrow.');
-  const { costMicros: cost = 0, ...draft } = await reader.read(bytes, mime);
-  await sys((tx) => tx.query(
-    `INSERT INTO reader_usage (company_id, day, reads, cost_micros) VALUES ($1, $2, 1, $3)
-     ON CONFLICT (company_id, day) DO UPDATE SET reads = reader_usage.reads + 1, cost_micros = reader_usage.cost_micros + EXCLUDED.cost_micros`,
-    [companyId, day, cost],
-  ));
-  return draft;
+  const cap = reader.dailyCapMicros ?? 25_000_000;
+  // A hold is written BEFORE the read and settled after it, in place of "check, read, then record": requests
+  // arriving together each see the others' holds, so they cannot all slip under the cap at once.
+  const total = (await sys(async (tx) => {
+    await tx.query(
+      `INSERT INTO reader_usage (company_id, day, reads, cost_micros) VALUES ($1, $2, 0, $3)
+       ON CONFLICT (company_id, day) DO UPDATE SET cost_micros = reader_usage.cost_micros + EXCLUDED.cost_micros`,
+      [companyId, day, HOLD_MICROS],
+    );
+    return tx.query('SELECT COALESCE(sum(cost_micros), 0)::float8 AS n FROM reader_usage WHERE day = $1', [day]);
+  })).rows[0].n;
+  const settle = (cost, reads) => sys((tx) => tx.query('UPDATE reader_usage SET reads = reads + $3, cost_micros = cost_micros - $4 + $5 WHERE company_id = $1 AND day = $2', [companyId, day, reads, HOLD_MICROS, cost]));
+  if (total - HOLD_MICROS >= cap) {
+    await settle(0, 0);
+    throw new HttpError(429, 'reader_cap', 'Today’s limit for reading receipts is reached. Type this one in, or try again tomorrow.');
+  }
+  try {
+    const { costMicros: cost = 0, ...draft } = await reader.read(bytes, mime);
+    await settle(cost, 1);
+    return draft;
+  } catch (err) {
+    // A read that failed after the service answered was still paid for (the error carries its cost); one that never reached it cost nothing.
+    await settle(Number(err?.costMicros) || 0, 1);
+    throw err;
+  }
 }
 
 /** What the reader said, as the shape the screen edits. Anything odd becomes blank, never an error. */
@@ -173,9 +195,11 @@ export function createReader(env = {}, fetchFn = undefined) {
         if (!(err instanceof Anthropic.BadRequestError) || /credit balance|billing|workspace/i.test(String(err?.error?.error?.message ?? err?.message ?? ''))) throw explain(err);
         try { response = await client.messages.create(request); } catch (again) { throw explain(again); }
       }
-      if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.');
+      // From here on the read has been paid for, so even a failure carries its cost back to the daily cap.
+      const failed = () => Object.assign(new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.'), { costMicros: costMicros(response) });
+      if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw failed();
       const text = response.content.find((block) => block.type === 'text')?.text ?? '';
-      try { return { ...draftFrom(JSON.parse(text)), costMicros: costMicros(response) }; } catch { throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.'); }
+      try { return { ...draftFrom(JSON.parse(text)), costMicros: costMicros(response) }; } catch { throw failed(); }
     },
   };
 }

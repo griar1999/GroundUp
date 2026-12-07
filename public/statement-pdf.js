@@ -192,6 +192,19 @@ export function statementFromText(pages, kind = 'bank', today = new Date()) {
   return { rows, openingCents, closingCents, periodEnd, month };
 }
 
+/**
+ * Some banks print a bold heading by printing it several times on the same spot, which reads as the same words
+ * run together ("OTHER DEBITSOTHER DEBITSOTHER DEBITS"). One copy is kept.
+ */
+export function unbold(text) {
+  for (let copies = 6; copies >= 2; copies -= 1) {
+    if (text.length % copies !== 0) continue;
+    const one = text.slice(0, text.length / copies);
+    if (one.trim().length >= 3 && one.repeat(copies) === text) return one;
+  }
+  return text;
+}
+
 /** The positioned text of each page: words on the same height make a line, left to right. */
 async function pagesOf(file) {
   const pdfjs = await import('/vendor/pdf.min.mjs');
@@ -219,6 +232,7 @@ async function pagesOf(file) {
         const prev = tokens[tokens.length - 1];
         if (prev && p.x - prev.right < 4) { prev.text += (p.x - prev.right > 1 ? ' ' : '') + p.text; prev.right = p.right; } else tokens.push({ ...p });
       }
+      for (const t of tokens) t.text = unbold(t.text);
       // A description is several words with small gaps: split a run again where an amount or a date stands alone inside it.
       return tokens.flatMap((t) => {
         const words = t.text.split(/\s+/).filter(Boolean);

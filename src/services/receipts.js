@@ -21,6 +21,10 @@
 //   * Amounts are whole US cents. A line's total is quantity x unit price,
 //     rounded to the cent. Days are calendar days.
 //
+//   * Reading costs money on Metivo's one Anthropic account, so every read goes
+//     through a daily cap (readCapped; table reader_usage, 0050): $25 a Pacific
+//     day across all companies unless READER_DAILY_CAP_USD says otherwise.
+//
 // Security: receipts are money (financials.view / financials.edit, checked by
 // the routes and again by row-level security). The reader's key stays on the
 // server; an unreadable or refused photo is an ordinary "could not read it".
@@ -66,6 +70,49 @@ const RECEIPT_SCHEMA = {
 
 const cents = (dollars) => Math.max(0, Math.round(Number(dollars) * 100)) || 0;
 
+// Dollars per million tokens [input, output], which is also millionths of a dollar per token. A model not listed
+// (the API's own fallback after a refusal) is priced high on purpose, so the daily cap errs on the safe side.
+const RATES = { 'claude-opus-5-5': [4, 20] };
+const UNKNOWN_RATE = [10, 50];
+
+/**
+ * What one read cost, in millionths of a dollar, from the token counts on the response. With a fallback the
+ * per-attempt list (usage.iterations) is the full account; otherwise the top-level usage is. Cached tokens are
+ * counted at the full input price: slightly high, never low.
+ */
+export function costMicros(response) {
+  const price = (u, model) => {
+    const [inRate, outRate] = RATES[model] ?? UNKNOWN_RATE;
+    const tokensIn = (Number(u?.input_tokens) || 0) + (Number(u?.cache_creation_input_tokens) || 0) + (Number(u?.cache_read_input_tokens) || 0);
+    return tokensIn * inRate + (Number(u?.output_tokens) || 0) * outRate;
+  };
+  const attempts = Array.isArray(response?.usage?.iterations) && response.usage.iterations.length > 0 ? response.usage.iterations : null;
+  return Math.round(attempts ? attempts.reduce((sum, a) => sum + price(a, a?.model ?? response.model), 0) : price(response?.usage, response?.model));
+}
+
+/** The Pacific calendar day, which is the day the cap counts by. */
+const pacificDay = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+
+/**
+ * Reads one picture under the daily spending cap. The day's total (all companies: there is one Anthropic bill)
+ * is checked first; at or over the cap the read is refused and the person types the receipt in. The cost of a
+ * read that went ahead is then added to the company's row for the day. A read already in flight when the cap is
+ * reached still finishes, so the total can pass the cap by the cost of a read or two (cents).
+ * @param sys runs a function as the system role (the usage table is closed to signed-in people)
+ */
+export async function readCapped(sys, reader, companyId, bytes, mime) {
+  const day = pacificDay();
+  const spent = (await sys((tx) => tx.query('SELECT COALESCE(sum(cost_micros), 0)::float8 AS n FROM reader_usage WHERE day = $1', [day]))).rows[0].n;
+  if (spent >= (reader.dailyCapMicros ?? 25_000_000)) throw new HttpError(429, 'reader_cap', 'Today’s limit for reading receipts is reached. Type this one in, or try again tomorrow.');
+  const { costMicros: cost = 0, ...draft } = await reader.read(bytes, mime);
+  await sys((tx) => tx.query(
+    `INSERT INTO reader_usage (company_id, day, reads, cost_micros) VALUES ($1, $2, 1, $3)
+     ON CONFLICT (company_id, day) DO UPDATE SET reads = reader_usage.reads + 1, cost_micros = reader_usage.cost_micros + EXCLUDED.cost_micros`,
+    [companyId, day, cost],
+  ));
+  return draft;
+}
+
 /** What the reader said, as the shape the screen edits. Anything odd becomes blank, never an error. */
 export function draftFrom(read) {
   const date = DAY.test(String(read?.date ?? '')) ? read.date : '';
@@ -85,6 +132,8 @@ export function createReader(env = {}, fetchFn = undefined) {
   const key = env.ANTHROPIC_API_KEY;
   return {
     configured: Boolean(key),
+    // The most reading may cost in one Pacific day, in millionths of a dollar: $25 unless the Worker variable READER_DAILY_CAP_USD says otherwise.
+    dailyCapMicros: Math.round((Number(env.READER_DAILY_CAP_USD) > 0 ? Number(env.READER_DAILY_CAP_USD) : 25) * 1_000_000),
     /** @returns the draft receipt read from one picture (see draftFrom) */
     async read(bytes, mime) {
       if (!key) throw new HttpError(409, 'reader_off', 'Reading receipts is not set up yet.');
@@ -126,7 +175,7 @@ export function createReader(env = {}, fetchFn = undefined) {
       }
       if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.');
       const text = response.content.find((block) => block.type === 'text')?.text ?? '';
-      try { return draftFrom(JSON.parse(text)); } catch { throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.'); }
+      try { return { ...draftFrom(JSON.parse(text)), costMicros: costMicros(response) }; } catch { throw new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.'); }
     },
   };
 }

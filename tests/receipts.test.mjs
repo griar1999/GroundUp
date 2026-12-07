@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, testApp, person } from './helpers.mjs';
-import { createReader, draftFrom } from '../src/services/receipts.js';
+import { createReader, draftFrom, costMicros } from '../src/services/receipts.js';
 
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1]);
 const READ = { supplier: 'Home Depot', date: '2026-12-05', total: 530, tax: 38.04, lines: [{ description: 'Thinset mortar 50 lb', quantity: 6, unit_price: 24.98 }, { description: '  ', quantity: 1, unit_price: 1 }, { description: 'Grout, charcoal 25 lb', quantity: 0, unit_price: 32.5 }] };
@@ -143,4 +143,28 @@ test('receipt items go on a change order at cost plus the markup; the client see
   const page = await (await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).json();
   assert.deepEqual(page.lines, [{ product: 'Change Order', description: 'Thinset mortar 50 lb', qty: 6, rateCents: 2748, amountCents: 16488 }, { product: 'Change Order', description: 'Grout, charcoal 25 lb', qty: 5, rateCents: 3575, amountCents: 17875 }]);
   assert.ok(!/markup|costCents/i.test(JSON.stringify(page)), 'no markup and no cost on the public page');
+});
+
+test('reading receipts stops at the daily cap, across companies; the cost comes from the token counts', async () => {
+  // $4 in and $20 out per million tokens on the usual model; a fallback attempt on another model is priced high.
+  assert.equal(costMicros({ model: 'claude-opus-5-5', usage: { input_tokens: 2000, output_tokens: 500 } }), 2000 * 4 + 500 * 20);
+  assert.equal(costMicros({ model: 'other', usage: { input_tokens: 1, output_tokens: 1, iterations: [{ model: 'claude-opus-5-5', input_tokens: 1000, output_tokens: 0 }, { model: 'other', input_tokens: 1000, output_tokens: 100 }] } }), 4000 + 10000 + 5000);
+  assert.equal(createReader({ ANTHROPIC_API_KEY: 'k' }).dailyCapMicros, 25_000_000, 'the cap is $25 a day unless set');
+  assert.equal(createReader({ ANTHROPIC_API_KEY: 'k', READER_DAILY_CAP_USD: '40' }).dailyCapMicros, 40_000_000);
+
+  const db = await freshDb();
+  // Each read here "costs" $20 against a $25 cap: the first two go ahead ($0, then $20 spent), the third is refused.
+  const reader = { configured: true, dailyCapMicros: 25_000_000, read: async () => ({ ...draftFrom(READ), costMicros: 20_000_000 }) };
+  const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob') }, { reader });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  const scan = (who) => app.request('/api/supplier-receipts/scan', { method: 'POST', headers: { 'x-test-user': who, 'content-type': 'application/octet-stream' }, body: JPEG });
+  const first = await scan('alice');
+  assert.equal(first.status, 200);
+  assert.equal((await first.json()).costMicros, undefined, 'the cost is not sent to the browser');
+  assert.equal((await scan('bob')).status, 200);
+  const third = await scan('alice');
+  assert.equal(third.status, 429);
+  assert.equal((await third.json()).error, 'reader_cap');
+  assert.equal((await scan('bob')).status, 429, 'the cap is one total: there is one bill');
 });

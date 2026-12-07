@@ -380,18 +380,25 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // A picture's kind is told from its own first bytes, never from a name or a declared type.
   const pictureKind = (b) => (b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0x47 && b[1] === 0x49 ? 'image/gif' : b[0] === 0x52 && b[8] === 0x57 ? 'image/webp' : b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 ? 'application/pdf' : '');
   app.get('/api/supplier-receipts/reader', tenant('projects.view', async (c, tx) => ({ configured: reader.configured, markupPercent: (await tx.query('SELECT markup_percent::float8 AS m FROM companies')).rows[0]?.m ?? 10 })));
+  // Both scan routes go through the daily spending cap (receipts.readCapped): each read costs money on Metivo's Anthropic account.
   // Reads a new photo (the picture's raw bytes). Nothing is stored: the answer is a draft for the person to check.
   // Anyone on the company may send one in (crew photograph receipts on site); what they may save is decided below.
-  app.post('/api/supplier-receipts/scan', tenant('projects.view', async (c) => {
+  // Neither scan runs inside the request's database transaction: the read takes seconds, and the cap's own
+  // bookkeeping is written by the server (as the system role) before and after it.
+  app.post('/api/supplier-receipts/scan', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     if (Number(c.req.header('content-length') ?? 0) > receipts.MAX_RECEIPT_BYTES) throw new HttpError(400, 'invalid_receipt', 'The picture can be up to 5 MB.');
     const bytes = new Uint8Array(await c.req.arrayBuffer());
-    return reader.read(bytes, pictureKind(bytes));
-  }));
-  // Reads a photo already attached to a cost or a check.
-  app.post('/api/attachments/:id/scan', tenant('financials.edit', async (c, tx) => {
-    const file = await attachments.getAttachmentFile(tx, idParam(c, 'attachment_not_found'), files);
-    return reader.read(file.bytes, pictureKind(file.bytes));
-  }));
+    return c.json(await receipts.readCapped((fn) => withSystem(db, fn), reader, ctx.companyId, bytes, pictureKind(bytes)));
+  });
+  // Reads a photo already attached to a cost or a check (found under the person's own access first).
+  app.post('/api/attachments/:id/scan', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const file = await withTenant(db, ctx, (tx) => attachments.getAttachmentFile(tx, idParam(c, 'attachment_not_found'), files));
+    return c.json(await receipts.readCapped((fn) => withSystem(db, fn), reader, ctx.companyId, file.bytes, pictureKind(file.bytes)));
+  });
   // Saves a checked receipt. With newCost (a receipt photographed for a job) the cost is added first and the photo attached to it.
   // Two kinds of sender:
   //   * someone who may change money: saved with their own access, linked to whatever cost, check or photo they name;

@@ -7,7 +7,8 @@
 // Configuration, set on the Worker (never committed):
 //   DATABASE_URL       secret  Neon connection string for the table-owning role
 //   WORKOS_API_KEY     secret  WorkOS API key
-//   WORKOS_CLIENT_ID   var     WorkOS client id (not secret; set in wrangler.jsonc)
+//   WORKOS_CLIENT_ID   secret  WorkOS client id (kept as a Worker secret since 2026-12-07, the owner's choice;
+//                              it must NOT also be listed under vars in wrangler.jsonc: one name, one place)
 //   RESEND_API_KEY     secret  Resend API key for outgoing email; without it
 //                              no email is sent and links are shared by hand
 //   EMAIL_FROM         var     optional sender address (src/services/email.js)

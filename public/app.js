@@ -7068,24 +7068,34 @@ async function reconcileScreen(me) {
           for (const file of chosen) {
             try {
               const read = await readStatement(file, kind);
+              // A PDF whose lines do not reach its closing balance was misread somewhere. Saying what was read (how
+              // many lines, how much in and out, and by how much it is off) usually shows where: a difference equal
+              // to the checks, say, means the checks were missed.
+              const [opening, closing] = typed ? [typed.openingCents, typed.closingCents] : [read.openingCents, read.closingCents];
+              const sum = read.rows.reduce((n, r) => n + r.amountCents, 0);
+              if (read.layout && opening != null && closing != null && opening + sum !== closing) {
+                const moneyIn = read.rows.filter((r) => r.amountCents > 0).reduce((n, r) => n + r.amountCents, 0);
+                throw Object.assign(new Error(`Read ${read.rows.length} lines: ${dollars(moneyIn)} in, ${dollars(moneyIn - sum)} out. Opening ${dollars(opening)}, closing ${dollars(closing)}. Off by ${dollars(Math.abs(closing - opening - sum))}.`), { layout: read.layout });
+              }
               const made = await api('POST', '/api/reconcile/statements', { accountId, month: read.month, fileName: file.name, openingCents: typed ? typed.openingCents : read.openingCents, closingCents: typed ? typed.closingCents : read.closingCents, rows: read.rows });
               done.push({ file: file.name, month: read.month, made });
             } catch (err) {
-              done.push({ file: file.name, problem: err.message });
+              done.push({ file: file.name, problem: err.message, layout: err.layout });
             }
           }
           const saved = done.filter((d) => d.made);
-          if (saved.length === 0 && chosen.length === 1) throw new Error(done[0].problem);
+          // One file that failed: its result is shown like a bulk upload's, so the layout can be copied from it.
+          if (saved.length === 0 && chosen.length === 1 && !done[0].layout) throw new Error(done[0].problem);
           reconView.adding = false;
           reconView.filter = 'open';
           if (saved.length > 0) reconView.month = saved.map((d) => d.month).sort().pop();
-          if (chosen.length === 1) {
+          if (chosen.length === 1 && saved.length === 1) {
             toast(`${saved[0].made.lines} lines · ${saved[0].made.matched} matched`);
             return go(`#/reconcile/${saved[0].made.id}`);
           }
           // After a bulk upload the list says what became of each file.
           reconView.results = done;
-          toast(`${saved.length} of ${chosen.length} statements saved`);
+          if (chosen.length > 1) toast(`${saved.length} of ${chosen.length} statements saved`);
           await reconcileScreen(me);
         });
       },
@@ -7143,7 +7153,11 @@ async function reconcileScreen(me) {
         el('ul', { class: 'lines' }, reconView.results.map((d) => el('li', { class: 'line' },
           d.made
             ? el('a', { class: 'what', href: `#/reconcile/${d.made.id}` }, el('b', {}, monthName(d.month)), el('span', {}, `${d.file} · ${d.made.lines} lines · ${d.made.matched} matched`))
-            : el('div', { class: 'what' }, el('b', {}, d.file), el('span', { class: 'flag' }, d.problem)))))),
+            : [el('div', { class: 'what' }, el('b', {}, d.file), el('span', { class: 'flag' }, d.problem)),
+              // The statement's shape with every name and number blanked, to send to whoever is tuning the reader.
+              d.layout && iconButton('file', `Copy the layout of ${d.file} (no names or numbers)`, { onclick: async () => {
+                try { await navigator.clipboard.writeText(d.layout); toast('Layout copied: no names or numbers in it'); } catch { toast('The layout could not be copied.'); }
+              } })])))),
       el(
         'div',
         { class: 'tiles', role: 'group', 'aria-label': 'Totals' },

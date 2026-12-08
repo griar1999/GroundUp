@@ -1,7 +1,7 @@
 // public/app.js
 // All Tectura screens so far, drawn in the browser from the API:
-//   signed out            -> Welcome: Sign in / Create account (links to
-//                            /auth/login and /auth/signup)
+//   signed out            -> Welcome: Sign in and Forgot password (/auth/login, POST /auth/forgot);
+//                            from an invitation, Set up password (/auth/signup)
 //   signed in, no company -> Set up, step 1: company details (POST /api/signup)
 //   just created company  -> Set up, step 2: invite your team, or Skip
 //                            (POST /api/invitations)
@@ -241,6 +241,26 @@ function header(pageName, me, back = null, tag = '') {
 
 // --- Welcome (signed out) ----------------------------------------------------
 
+/**
+ * "Forgot password?" on the welcome screen: a link that opens a box for the e-mail address, and WorkOS sends a
+ * link to set a new password (POST /auth/forgot). The answer is the same whether or not the address has an account.
+ */
+function forgotPassword() {
+  const box = el('form', { class: 'form forgot', hidden: true, onsubmit: (e) => {
+    e.preventDefault();
+    submitting(box, async () => {
+      const res = await fetch('/auth/forgot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: box.email.value }) });
+      if (res.status === 400) throw new Error('Enter your e-mail address.');
+      if (!res.ok) throw new Error('That did not go through. Try again in a minute.');
+      box.replaceWith(el('p', { class: 'meta forgot-sent', role: 'status' }, `If ${box.email.value.trim()} has an account, a link to set a new password is on its way.`));
+    });
+  } },
+  el('label', {}, 'E-mail', el('input', { name: 'email', type: 'email', required: true, autocomplete: 'email', inputmode: 'email' })),
+  el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send link'), el('button', { type: 'button', onclick: () => { box.hidden = true; link.hidden = false; } }, 'Cancel')));
+  const link = el('button', { type: 'button', class: 'link forgot-link', onclick: () => { link.hidden = true; box.hidden = false; box.email.focus(); } }, 'Forgot password?');
+  return el('div', { class: 'forgot-wrap' }, link, box);
+}
+
 function welcomeScreen(hasInvite) {
   // The choice is remembered on this device (not on the server) so a crew
   // member on their own phone ticks it once. It is off until someone ticks it,
@@ -274,37 +294,23 @@ function welcomeScreen(hasInvite) {
         // The full logo (mark, name and the company's line) on the first screen anyone sees.
         el('img', { class: 'hero-mark', src: '/logo.svg', alt: '', width: 60, height: 66 }),
         hasInvite ? el('h1', { class: 'hero-title' }, 'You have been invited to Tectura') : el('h1', { class: 'hero-title' }, el('img', { class: 'hero-logo', src: '/tectura-logo.svg', alt: 'Tectura, where vision meets structure', width: 240, height: 50 })),
-        el(
-          'p',
-          { class: 'hero-lead' },
-          hasInvite
-            ? 'New here? Create your account with the e-mail address the invitation was sent to. Already have one? Sign in.'
-            : 'Every job in one place, from the first bid to the last payment.',
-        ),
-        !hasInvite &&
-          el(
-            'ul',
-            { class: 'points' },
-            el('li', {}, 'Projects, schedules and plans your crew can open on their phones'),
-            el('li', {}, 'Invoices, payments and job costs tied to each project'),
-            el('li', {}, 'Owners decide exactly who sees what'),
-          ),
+        hasInvite && el('p', { class: 'hero-lead' }, 'Set up your password with the e-mail address the invitation was sent to.'),
         el(
           'div',
           { class: 'actions' },
-          // Someone arriving by invitation usually has no account yet, so creating one comes first;
-          // signing in to an account that does not exist only answers "invalid e-mail or password".
+          // Accounts are made by invitation only (the owner adds people on Team), so there is no "Create account"
+          // here. Someone arriving from an invitation sets up their password first; everyone else signs in.
           ...(hasInvite
-            ? [el('a', { class: 'button primary', href: '/auth/signup' }, 'Create account'), el('a', { class: 'button', href: '/auth/login' }, 'Sign in')]
-            : [el('a', { class: 'button primary', href: '/auth/login' }, 'Sign in'), el('a', { class: 'button', href: '/auth/signup' }, 'Create account')]),
+            ? [el('a', { class: 'button primary', href: '/auth/signup' }, 'Set up password'), el('a', { class: 'button', href: '/auth/login' }, 'Sign in')]
+            : [el('a', { class: 'button primary', href: '/auth/login' }, 'Sign in')]),
         ),
+        !hasInvite && forgotPassword(),
         el(
           'label',
           { class: 'check' },
           el('input', { type: 'checkbox', id: 'remember', checked: remembered, onchange: (e) => setRemember(e.target.checked) }),
           'Remember me',
         ),
-        el('p', { class: 'meta' }, 'Every account is protected by two-factor sign-in: a passkey, or a password plus an authenticator app.'),
       ),
     ),
   );
@@ -369,6 +375,13 @@ function companyFields(values = {}) {
 }
 
 function companyStep(me, message) {
+  // Without an invitation there is nothing to set up: companies are not made from here on the live site.
+  if (me.canCreateCompany === false) {
+    return show(header('', null), el('main', { class: 'main narrow' }, message, el('section', { class: 'card' },
+      el('h1', {}, 'Almost there'),
+      el('p', {}, `You are signed in as ${me.signedInAs?.email ?? 'yourself'}, but not on a company yet. Ask your company's owner to invite you, then open the link in the invitation.`),
+      el('button', { type: 'button', onclick: signOut }, 'Sign out'))));
+  }
   const fields = companyFields();
 
   const form = el(

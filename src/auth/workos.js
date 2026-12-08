@@ -97,6 +97,14 @@ export function createWorkos({ apiKey, clientId, baseUrl = DEFAULT_BASE_URL, fet
       return data?.data ?? [];
     },
 
+    /**
+     * "Forgot password": WorkOS e-mails the person a link to set a new password on its hosted page. WorkOS limits this
+     * to 3 requests a minute per address. The token it returns is not used or kept here.
+     */
+    async sendPasswordReset(email) {
+      await request('POST', '/user_management/password_reset', { email });
+    },
+
     /** Ends the WorkOS-side session without involving the browser. */
     async revokeSession(sessionId) {
       await request('POST', '/user_management/sessions/revoke', { session_id: sessionId });

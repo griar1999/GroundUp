@@ -16,6 +16,8 @@
 //   FILES              R2      private bucket for file contents (src/services/storage.js)
 //   CONNECTIONS_KEY    secret  base64 of 32 random bytes; encrypts the tokens of
 //                              connected services (src/services/connections.js)
+//   OPEN_SIGNUP                    '1' lets anyone signed in make a new company; unset (the live site), people join
+//                                  by invitation and only the platform admin makes companies
 //   BREVO_API_KEY / BREVO_SMS_SENDER  secret key and sender number of Metivo's Brevo
 //                              account, for text alerts (src/services/sms.js); without
 //                              them no text is sent
@@ -60,7 +62,7 @@ export default {
     try {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const auth = createAuth({ db, workos });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env) });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1' });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());

@@ -85,7 +85,7 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader() }) {
+export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true }) {
   // Text alerts (src/services/sms.js). text() never throws and never holds up what caused it for long:
   // the thing that happened is already saved when it is called.
   const text = (companyId, kind, about) => sms.notify({ db, texter }, companyId, kind, about);
@@ -227,7 +227,12 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   // --- Before a company context exists -------------------------------------
 
+  // Tectura is used by one company: people join by invitation, so making a new company is refused unless the
+  // server was started with openSignup (local runs and tests) or the person is the platform admin.
   app.post('/api/signup', async (c) => {
+    if (!openSignup && !(await loadIdentity(db, c.get('session'))).user?.isPlatformAdmin) {
+      throw new HttpError(403, 'signup_closed', "Ask your company's owner to invite you.");
+    }
     const body = await jsonBody(c);
     // Named fields only: nothing else from the request body reaches the service.
     const { company, role } = await signUpCompany(db, c.get('session'), {
@@ -263,6 +268,8 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       user: user ? { id: user.id, email: user.email, fullName: user.full_name } : null,
       // True only for the Metivo admin; the admin routes check it again.
       admin: user?.isPlatformAdmin === true,
+      // Whether this person may make a new company (see POST /api/signup); otherwise they wait for an invitation.
+      canCreateCompany: openSignup || user?.isPlatformAdmin === true,
       memberships,
       current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants, current.jobScope) } : null,
     });

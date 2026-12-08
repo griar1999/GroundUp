@@ -194,7 +194,7 @@ async function signOut() {
 // The company's logo (public/logo.svg, the hexagon T; public/tectura-word.svg, the name), then a thin rule before
 // the page name, as Tobi lays out its own header. The mark alone on a phone, where the page name needs the room.
 function brand() {
-  return el('span', { class: 'brand' }, el('img', { class: 'brand-mark', src: '/logo.svg', alt: 'Tectura', width: 26, height: 30 }), el('img', { class: 'brand-name wide-only', src: '/tectura-word.svg', alt: '', width: 112, height: 16 }), el('span', { class: 'brand-rule', 'aria-hidden': 'true' }));
+  return el('span', { class: 'brand' }, el('img', { class: 'brand-mark', src: '/logo.svg', alt: 'Tectura', width: 27, height: 30 }), el('img', { class: 'brand-name wide-only', src: '/tectura-word.svg', alt: '', width: 112, height: 16 }), el('span', { class: 'brand-rule', 'aria-hidden': 'true' }));
 }
 
 /** True when the company can use a module right now (its plan includes it
@@ -272,7 +272,7 @@ function welcomeScreen(hasInvite) {
         'section',
         { class: 'card hero' },
         // The full logo (mark, name and the company's line) on the first screen anyone sees.
-        el('img', { class: 'hero-mark', src: '/logo.svg', alt: '', width: 56, height: 66 }),
+        el('img', { class: 'hero-mark', src: '/logo.svg', alt: '', width: 60, height: 66 }),
         hasInvite ? el('h1', { class: 'hero-title' }, 'You have been invited to Tectura') : el('h1', { class: 'hero-title' }, el('img', { class: 'hero-logo', src: '/tectura-logo.svg', alt: 'Tectura, where vision meets structure', width: 240, height: 50 })),
         el(
           'p',

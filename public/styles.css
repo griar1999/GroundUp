@@ -1730,3 +1730,5 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .hm-tiles .hm-pill { font-size: 12px; padding: 2px 8px; white-space: nowrap; }
 /* Money tabs wrap into rows of three on a phone instead of sliding sideways, like the job page's tabs. */
 @media (max-width: 899px) { .mtabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; } .mtabs a { padding: 0 4px; } }
+/* Money out > To look at: the reasons wrap onto a second line rather than slide sideways. */
+.mo-chips { flex-wrap: wrap; overflow: visible; }

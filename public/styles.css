@@ -153,7 +153,8 @@ button:disabled { opacity: 0.6; cursor: default; }
 /* Welcome page: one centred card, no header bar. */
 .welcome { padding-top: 40px; }
 .hero { justify-items: center; text-align: center; padding: 28px 20px; gap: 14px; }
-.hero-mark { border-radius: 14px; }
+.hero-mark { display: block; }
+.hero-logo { display: block; width: 240px; max-width: 100%; height: auto; }
 .hero-title { margin: 0; font-size: 26px; line-height: 1.2; }
 .hero-lead { font-size: 17px; }
 .hero .actions { width: 100%; }
@@ -1528,7 +1529,8 @@ section[aria-label="Upload results"] a.what { color: inherit; text-decoration: n
 .header .who, .header .head-tag { color: var(--muted); }
 .header .head-tag { background: var(--soft); color: var(--green); }
 .brand { gap: 12px; }
-.brand-word { font-weight: 900; font-size: 26px; letter-spacing: -1.2px; line-height: 1; color: #3f9a4c; }
+.brand-mark { display: block; width: 26px; height: 30px; }
+.brand-name { display: block; width: 112px; height: 16px; }
 .brand-rule { width: 1px; height: 26px; background: var(--border); }
 .page-name { font-size: 18px; font-weight: 700; }
 /* Cards: white on green, light green border, 14px corners. */
@@ -1563,7 +1565,7 @@ button.link, a.link { color: var(--green); }
 /* The floating plus on the Jobs screen: Tobi's orange square with rounded corners. */
 .fab { border-radius: 12px !important; }
 /* Tobi keeps its wordmark beside the page name on a phone too; only inside a job (back arrow) does it give way. */
-@media (max-width: 899px) { .header .brand:has(+ .page-name) { display: inline-flex; } .brand-word { font-size: 24px; } }
+@media (max-width: 899px) { .header .brand:has(+ .page-name) { display: inline-flex; } }
 /* Progress bars in the page's greens. */
 .bar, .progress, .jc-bar { background: #e3ece2; }
 .bar::-webkit-progress-bar { background: #e3ece2; }

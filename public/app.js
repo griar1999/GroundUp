@@ -2665,7 +2665,7 @@ async function jobsScreen(me, message) {
         rx.picker,
         // The plus opens two ways: a new job, or a receipt. People who cannot add jobs get the receipt camera alone.
         !jobsView.archived && (canEdit
-          ? iconButton('plus', 'Add', { class: 'primary fab', onclick: () => addSheet(rx.open) })
+          ? iconButton('plus', 'Add', { class: 'primary fab', onclick: () => addSheet(rx.open, jobs.filter((j) => !finished.has(j.groupId)), () => route()) })
           : iconButton('camera', 'Receipt', { class: 'primary fab', onclick: rx.open })),
       ),
       chips,
@@ -5200,14 +5200,39 @@ function receiptsFromJobs(jobs, me, onDone) {
 }
 
 /** The Jobs plus button's two ways: a new job, or a receipt. */
-function addSheet(openReceipt) {
+// jobs: the jobs on screen, for "Step": a step is added to a job from here without opening it, typed in one line
+// with its day ("Order flooring fri", read by readStep) and saved with POST /api/projects/:id/tasks.
+function addSheet(openReceipt, jobs = [], onAdded = null) {
   const sheet = el('dialog', { class: 'who-sheet add-sheet', 'aria-label': 'Add' });
-  sheet.append(el(
+  const ways = el(
     'div',
-    { class: 'two-way' },
+    { class: 'two-way three' },
     el('a', { class: 'way', href: '#/jobs/new', onclick: () => sheet.close() }, icon('plus'), el('b', {}, 'New job')),
     el('button', { type: 'button', class: 'way', onclick: () => { sheet.close(); openReceipt(); } }, icon('camera'), el('b', {}, 'Receipt')),
-  ));
+    jobs.length > 0 && el('button', { type: 'button', class: 'way', onclick: () => ways.replaceWith(stepForm()) }, icon('check'), el('b', {}, 'Step')),
+  );
+  const stepForm = () => {
+    const tag = el('div', { class: 'qa-tags', 'aria-live': 'polite' });
+    const form = el('form', { class: 'form', onsubmit: (e) => {
+      e.preventDefault();
+      const step = readStep(form.title.value, []);
+      if (!step.title) return form.title.focus();
+      submitting(form, async () => {
+        await api('POST', `/api/projects/${form.job.value}/tasks`, { title: step.title, dueDate: step.date, dueTime: step.date ? '07:00' : null });
+        toast(`Added to ${jobs.find((j) => j.id === form.job.value)?.name ?? 'the job'}`);
+        sheet.close();
+        await onAdded?.();
+      });
+    } },
+      el('b', {}, 'New step'),
+      el('label', {}, 'Job', el('select', { name: 'job', required: true }, jobs.map((j) => el('option', { value: j.id }, j.name)))),
+      el('label', {}, 'Step', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Order flooring fri', oninput: (e) => { const d = readStep(e.target.value, []).date; tag.replaceChildren(...(d ? [el('span', { class: 'qa-tag' }, icon('calendar'), day(d))] : [])); } })),
+      tag,
+      el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+    setTimeout(() => form.title.focus(), 0);
+    return form;
+  };
+  sheet.append(ways);
   // A tap outside the two choices closes it.
   sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
   sheet.addEventListener('close', () => sheet.remove());

@@ -6,18 +6,20 @@
    this one-handed on phones, so everything stacks in a single column first
    and only widens on larger screens. */
 
-/* Colours (Tectura look, taken from the owner's Tobi app): a calm green page, white cards with a light green
+/* Colours (Tectura look: Tobi's layout in the company's own olive, 2026-12-08): a calm olive-tinted page, white cards with a light green
    border, a dark green for headings and summary strips, and orange kept for the one main action on a screen. */
 :root {
-  --bg: #eef5ee;
+  /* The olive of the Tectura logo (#445739) for links, chosen tabs and icons; a darker olive for headings and summary
+     strips; soft olive tints for the page, borders and selected pills. Orange stays for the one main action. */
+  --bg: #f3f5ef;
   --surface: #ffffff;
-  --border: #d6e5d6;
-  --text: #1e3a2c;
-  --muted: #5f7466;
-  --accent: #1c3f32;
+  --border: #dbe1d1;
+  --text: #263020;
+  --muted: #646e5a;
+  --accent: #34432b;
   --accent-text: #ffffff;
-  --green: #2f7d3e;
-  --soft: #e6f2e4;
+  --green: #445739;
+  --soft: #e9eee1;
   --action: #f47722;
   --action-text: #ffffff;
   --action-ink: #b2560f;
@@ -1205,7 +1207,7 @@ span.mail-file { cursor: default; }
 .jc-kv .jc-undate { display: none; }
 .jc-prog { display: grid; gap: 5px; padding-right: 8px; min-width: 0; }
 .jc-prog .jc-track { margin: 0; }
-.jc-bar { display: block; height: 8px; border-radius: 999px; background: #e3ece2; overflow: hidden; }
+.jc-bar { display: block; height: 8px; border-radius: 999px; background: #e4e9db; overflow: hidden; }
 .jc-bar i { display: block; height: 100%; border-radius: 999px; background: var(--action); }
 .jc-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 0; }
 .jc-meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1240,7 +1242,7 @@ span.mail-file { cursor: default; }
 .db-tile b { font-size: 22px; }
 .db-tile small { font-size: 11.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
 .db-tiles { gap: 12px; }
-.db-period { border: 0; border-radius: 12px; padding: 3px; gap: 0; background: #e3ece2; }
+.db-period { border: 0; border-radius: 12px; padding: 3px; gap: 0; background: #e4e9db; }
 .db-seg { min-height: 40px; border-radius: 10px; color: var(--muted); }
 .db-seg + .db-seg { border-left: 0; }
 .db-seg[aria-pressed="true"], .db-seg[aria-current="page"] { background: var(--accent); color: #fff; box-shadow: 0 1px 2px rgba(10, 18, 48, .2); }
@@ -1551,12 +1553,11 @@ button.link, a.link { color: var(--green); }
   .menu-item[aria-current="page"] { background: var(--soft); }
 }
 /* Tabs: a white card holding soft pills; the chosen one is soft green. They wrap into rows rather than slide. */
-.subtabs { background: transparent; border-bottom: 0; padding: 12px 16px 0; }
-.subtabs:not(.many), .subtabs.many { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; max-width: 720px; margin: 0 auto; overflow: visible; }
+.subtabs { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 5px; margin: 12px 12px 0; }
+.subtabs:not(.many), .subtabs.many { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; max-width: 720px; overflow: visible; }
 .subtabs button { border: 0; border-radius: 10px; min-height: 40px; color: var(--text); font-weight: 500; background: none; }
 .subtabs button[aria-selected="true"] { background: var(--soft); color: var(--green); font-weight: 700; }
 .subtabs { position: sticky; }
-.subtabs::before { content: ''; position: absolute; inset: 8px 12px -4px; background: #fff; border: 1px solid var(--border); border-radius: 14px; z-index: -1; }
 @media (max-width: 899px) { .subtabs:not(.many) button, .subtabs.many button { padding: 0 6px; font-size: 16px; flex: initial; } }
 @media (min-width: 900px) { .subtabs button { flex: initial; } }
 /* Status chips and small tags: soft green, or peach when something needs a person. */
@@ -1567,8 +1568,8 @@ button.link, a.link { color: var(--green); }
 /* Tobi keeps its wordmark beside the page name on a phone too; only inside a job (back arrow) does it give way. */
 @media (max-width: 899px) { .header .brand:has(+ .page-name) { display: inline-flex; } }
 /* Progress bars in the page's greens. */
-.bar, .progress, .jc-bar { background: #e3ece2; }
-.bar::-webkit-progress-bar { background: #e3ece2; }
+.bar, .progress, .jc-bar { background: #e4e9db; }
+.bar::-webkit-progress-bar { background: #e4e9db; }
 .bar::-webkit-progress-value, .bar::-moz-progress-bar { background: var(--green); }
 @media (max-width: 899px) { .page-name { font-size: 18px; } .header { padding-top: calc(12px + env(safe-area-inset-top)); padding-bottom: 12px; } }
 /* Board group headings: Tobi's card heading (a dark rule along the top, plain words), not a coloured band. */
@@ -1587,17 +1588,17 @@ button.link, a.link { color: var(--green); }
 .hm-hello { margin: 4px 0 2px; font-size: 28px; letter-spacing: -.6px; }
 .hm-card { border-top: 4px solid var(--accent); }
 .hm-tiles { display: grid; gap: 8px; }
-.hm-tile { display: grid; justify-items: center; gap: 6px; padding: 10px 6px; min-height: 40px; border: 1px solid var(--border); border-radius: 12px; background: #f7fbf6; color: var(--text); font: inherit; cursor: pointer; }
+.hm-tile { display: grid; justify-items: center; gap: 6px; padding: 10px 6px; min-height: 40px; border: 1px solid var(--border); border-radius: 12px; background: #f8faf4; color: var(--text); font: inherit; cursor: pointer; }
 .hm-tile[aria-pressed="true"] { border: 2px solid var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
 .hm-pill { padding: 2px 10px; border-radius: 999px; background: var(--soft); color: var(--green); font-size: 14px; font-weight: 600; white-space: nowrap; }
 .hm-pill.warn { background: var(--wash); color: var(--wash-text); }
 .hm-list { display: grid; margin-top: 6px; }
-.hm-list .js-row { border-top: 1px solid #e7efe6; }
+.hm-list .js-row { border-top: 1px solid #e9eee1; }
 .hm-list .js-row:first-child { border-top: 0; }
 .hm-sub { margin-top: 8px; padding: 6px 0 2px; font-size: 14px; font-weight: 700; color: var(--muted); }
 .hm-empty { margin: 10px 0 4px; color: var(--muted); }
 .hm-hero { display: grid; gap: 2px; padding: 12px 16px; border-radius: 12px; background: var(--accent); color: #fff; border-left: 6px solid var(--action); }
-.hm-hero small { color: #cfe0d4; font-size: 15px; }
+.hm-hero small { color: #d6dece; font-size: 15px; }
 .hm-hero b { font-size: 26px; }
 .hm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .hm-grid a { display: grid; gap: 1px; color: inherit; text-decoration: none; }
@@ -1608,3 +1609,4 @@ button.link, a.link { color: var(--green); }
 .db-period { background: var(--soft); }
 .db-seg { color: var(--muted); }
 .db-seg[aria-pressed="true"] { color: var(--text); }
+@media (min-width: 752px) { .subtabs { margin: 12px auto 0; width: calc(100% - 24px); } }

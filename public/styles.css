@@ -1695,3 +1695,9 @@ button.link, a.link { color: var(--green); }
 .lines > a.line .what b { font-size: 16px; font-weight: 600; }
 .lines > a.line .what span { color: var(--muted); font-size: 14px; font-weight: 400; }
 .lines > a.line .what span.flag { color: var(--wash-text); font-weight: 600; }
+/* Settings home: one white card per area with a line saying what is inside (settingsScreen in app.js). */
+.set-card { position: relative; display: grid; gap: 4px; padding-right: 52px; color: inherit; text-decoration: none; border-top: 3px solid var(--green); }
+.set-card h2 { margin: 0; font-size: 18px; }
+.set-card p { margin: 0; color: var(--muted); font-size: 14px; }
+.set-go { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.set-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }

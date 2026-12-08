@@ -941,6 +941,7 @@ async function route() {
   try {
     if (section === 'admin' && me.admin) return await adminScreen(me, id);
     if (section === 'more') return moreScreen(me);
+    if (section === 'team' && id) return await memberScreen(me, id, message);
     if (section === 'team') return await teamScreen(me, message);
     // "mywork" and "schedule" are the old names of these two screens; saved links still work.
     if (section === 'dashboard' || section === 'mywork') return await dashboardScreen(me, message);
@@ -8559,48 +8560,96 @@ function textsSentCard(projectId) {
 
 // --- Team -------------------------------------------------------------------
 
-function memberItem(member, me, canManage, reload) {
+function memberItem(member, me, canManage) {
   const isYou = member.userId === me.user.id;
-  const isCrew = member.role === 'crew';
-  return el(
-    'li',
-    {},
-    el(
-      'div',
-      { class: 'row' },
-      el('span', { class: 'name' }, member.fullName || member.email),
+  const name = member.fullName || member.email;
+  // People who manage the team open a member's page (memberScreen) from anywhere on the row.
+  const body = [
+    el('div', { class: 'row' },
+      el('span', { class: 'name' }, name),
       isYou && el('span', { class: 'chip you' }, 'You'),
       el('span', { class: 'chip' }, ROLE_LABELS[member.role] ?? member.role),
       member.status !== 'active' && el('span', { class: 'chip off' }, 'Disabled'),
-      isCrew && !canManage && el('span', { class: 'chip' }, SCOPE_LABELS[member.jobScope]),
-    ),
+      member.jobScope === 'assigned' && el('span', { class: 'chip' }, SCOPE_LABELS.assigned)),
     el('span', { class: 'meta' }, [member.title, member.email].filter(Boolean).join(' · ')),
-    // Text alerts go to a member only with a mobile number here and the switch on (their agreement).
-    canManage && el(
-      'div',
-      { class: 'row member-texts' },
-      el('input', { type: 'tel', inputmode: 'tel', maxlength: 40, placeholder: 'Mobile', value: member.mobile ?? '', 'aria-label': `Mobile number of ${member.fullName || member.email}`, onchange: async (e) => {
-        try { await api('PATCH', `/api/members/${member.id}`, { mobile: e.target.value }); toast('Saved'); } catch (err) { toast(err.message); }
-      } }),
-      el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: member.smsOk === true, 'aria-label': `Text alerts for ${member.fullName || member.email}`, onchange: async (e) => {
-        try { await api('PATCH', `/api/members/${member.id}`, { smsOk: e.target.checked }); toast('Saved'); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
-      } }), 'Texts'),
-    ),
-    // Which jobs a crew member sees, changed right here by the people who manage the team.
-    isCrew &&
-      canManage &&
-      el(
-        'label',
-        { class: 'sees' },
-        'Sees',
-        scopeSelect(member.jobScope, {
-          'aria-label': `Jobs ${member.fullName || member.email} sees`,
-          onchange: async (e) => {
-            await api('PATCH', `/api/members/${member.id}`, { jobScope: e.target.value }).catch(() => {});
-            await reload();
-          },
-        }),
-      ),
+  ];
+  return el('li', {}, canManage ? el('a', { class: 'member-row', href: `#/team/${member.id}`, 'aria-label': `${name}, ${ROLE_LABELS[member.role] ?? member.role}` }, body, icon('chevRight')) : body);
+}
+
+// Which tab a member's page shows.
+const memberTab = { tab: 'info' };
+// The extra rights an owner can give on top of a role (GRANTABLE in src/permissions.js), in plain words.
+const GRANT_WORDS = [['projects.edit', 'Change jobs and steps'], ['financials.view', 'See money'], ['financials.edit', 'Change money'], ['settings.manage', 'Settings'], ['connections.manage', 'Connections'], ['audit.view', 'Activity log']];
+
+/**
+ * One member of the team (#/team/<membership id>), for the people who manage it: tabs Info (job title, mobile, text
+ * alerts), Jobs (the jobs they are on: PUT/DELETE /api/projects/:id/crew/:userId) and Access (role, which jobs they
+ * see, extra rights), with Active / Disabled beside the tabs. Info and Access are saved with Save; a job is ticked
+ * on or off at once. Reads /api/members and /api/members/:id/jobs; saves PATCH /api/members/:id. The server keeps
+ * at least one active owner and gives someone limited to their own jobs no money rights, whatever is ticked.
+ */
+async function memberScreen(me, id, message) {
+  if (!me.current.permissions.includes('members.manage')) return go('#/team');
+  const [members, jobs, on] = await Promise.all([api('GET', '/api/members'), api('GET', '/api/projects'), api('GET', `/api/members/${id}/jobs`)]);
+  const m = members.find((x) => x.id === id);
+  if (!m) return go('#/team');
+  const name = m.fullName || m.email;
+  const isYou = m.userId === me.user.id;
+  const save = async (change, words = 'Saved') => {
+    await api('PATCH', `/api/members/${id}`, change);
+    toast(words);
+    if (change.role || change.status || change.jobScope || change.grants) session = await api('GET', '/api/me');
+    await memberScreen(session, id);
+  };
+  const status = el('select', { 'aria-label': `${name}: active or disabled`, disabled: isYou, onchange: () => save({ status: status.value }, status.value === 'active' ? `${name} can sign in again` : `${name} can no longer sign in`).catch((err) => { status.value = m.status; toast(err.message); }) },
+    el('option', { value: 'active', selected: m.status === 'active' }, 'Active'), el('option', { value: 'disabled', selected: m.status !== 'active' }, 'Disabled'));
+  const tabs = [['info', 'Info'], ['jobs', 'Jobs'], ['access', 'Access']];
+  const buttons = (cancel) => el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: cancel }, 'Cancel'));
+  const redraw = () => memberScreen(me, id);
+
+  const info = () => {
+    const form = el('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, () => save({ title: form.title.value, mobile: form.mobile.value, smsOk: form.smsOk.checked })); } },
+      el('p', { class: 'meta' }, m.email),
+      el('label', {}, 'Job title', el('input', { name: 'title', maxlength: 60, autocomplete: 'off', value: m.title ?? '' })),
+      el('label', {}, 'Mobile', el('input', { name: 'mobile', type: 'tel', inputmode: 'tel', maxlength: 40, autocomplete: 'off', value: m.mobile ?? '' })),
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'smsOk', checked: m.smsOk === true }), 'Text alerts'),
+      buttons(redraw));
+    return el('section', { class: 'card', 'aria-label': 'Info' }, form);
+  };
+  const jobsTab = () => {
+    const mine = new Set(on);
+    const row = (j) => el('label', { class: 'check mj-row' }, el('input', { type: 'checkbox', checked: mine.has(j.id), onchange: async (e) => {
+      try {
+        await api(e.target.checked ? 'PUT' : 'DELETE', `/api/projects/${j.id}/crew/${m.userId}`);
+        if (e.target.checked) on.push(j.id); else on.splice(on.indexOf(j.id), 1);
+        toast(e.target.checked ? `${name} is on ${j.name}` : `${name} is off ${j.name}`);
+      } catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
+    } }), el('span', {}, el('b', {}, j.name), (j.clientName || j.city) && el('small', {}, [j.clientName, j.city].filter(Boolean).join(' · '))));
+    const sorted = [...jobs].sort((x, y) => Number(mine.has(y.id)) - Number(mine.has(x.id)));
+    return el('section', { class: 'card', 'aria-label': 'Jobs' }, el('div', { class: 'td-head' }, el('b', {}, 'On these jobs'), el('span', { class: 'jb-chip static' }, String(on.length))), sorted.length ? sorted.map(row) : el('p', { class: 'meta' }, 'No jobs yet.'));
+  };
+  const access = () => {
+    const form = el('form', { class: 'form', onsubmit: (e) => {
+      e.preventDefault();
+      const grants = GRANT_WORDS.map(([k]) => k).filter((k) => form[k]?.checked);
+      submitting(form, () => save({ role: form.role.value, jobScope: form.jobScope.value, grants }));
+    } },
+      el('label', {}, 'Role', el('select', { name: 'role', disabled: isYou }, Object.entries(ROLE_LABELS).map(([v, label]) => el('option', { value: v, selected: v === m.role }, label)))),
+      el('label', {}, 'Jobs they see', scopeSelect(m.jobScope)),
+      el('fieldset', { class: 'grants' }, el('legend', {}, 'Also allowed'), GRANT_WORDS.map(([k, words]) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name: k, checked: (m.grants ?? []).includes(k) }), words))),
+      buttons(redraw));
+    return el('section', { class: 'card', 'aria-label': 'Access' }, form);
+  };
+  if (!tabs.some(([k]) => k === memberTab.tab)) memberTab.tab = 'info';
+  show(
+    header(name, me, { href: '#/team', label: 'Team' }),
+    nav('team'),
+    el('main', { class: 'main' },
+      message,
+      el('div', { class: 'mb-top' },
+        el('div', { class: 'jb-views', role: 'group', 'aria-label': 'Show' }, tabs.map(([k, label]) => el('button', { type: 'button', 'aria-pressed': String(memberTab.tab === k), onclick: () => { memberTab.tab = k; redraw(); } }, label))),
+        el('span', { class: `mb-status pick-over${m.status === 'active' ? '' : ' off'}` }, m.status === 'active' ? 'Active' : 'Disabled', icon('chevDown'), status)),
+      memberTab.tab === 'jobs' ? jobsTab() : memberTab.tab === 'access' ? access() : info()),
   );
 }
 
@@ -8674,7 +8723,7 @@ async function teamScreen(me, message, created) {
         'section',
         { class: 'card' },
         el('h2', {}, 'Members'),
-        el('ul', { class: 'list', 'aria-label': 'Members' }, members.map((m) => memberItem(m, me, canManage, reload))),
+        el('ul', { class: 'list', 'aria-label': 'Members' }, members.map((m) => memberItem(m, me, canManage))),
       ),
       canManage && inviteSection(reload, invitations, created, jobs),
     ),

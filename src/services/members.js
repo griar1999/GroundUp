@@ -46,6 +46,16 @@ export async function listMembers(tx) {
 }
 
 /**
+ * The jobs one member is on the crew of (project_assignments), for their page on Team. Read with the asker's own
+ * access: row-level security keeps it to this company, and the route needs members.manage.
+ */
+export async function memberJobs(tx, membershipId) {
+  const member = (await tx.query('SELECT user_id FROM memberships WHERE id = $1', [membershipId])).rows[0];
+  if (!member) throw new HttpError(404, 'member_not_found');
+  return (await tx.query('SELECT project_id AS "projectId" FROM project_assignments WHERE user_id = $1', [member.user_id])).rows.map((r) => r.projectId);
+}
+
+/**
  * Changes a member's role, status, job title and/or permission grants.
  * `grants` replaces the whole list (see GRANTABLE in src/permissions.js).
  * Business rule: a company must always keep at least one active owner, or

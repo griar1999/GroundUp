@@ -604,8 +604,10 @@ function nav(active) {
     item('jobs', 'Jobs', 'jobs'),
     // People who run jobs get Mail here (their own Gmail); Reports is then under More. Everyone
     // else has no mailbox in Tectura and keeps Reports.
+    // People who see money get the Money section (Needs you, Money out, Items, Checks, Reconcile) here; Clients is then under More.
+    can('financials.view') && item('money', 'Money', 'money'),
     can('projects.edit') ? mailItem(active) : item('reports', 'Reports', 'chart'),
-    can('projects.edit') && item('clients', 'Clients', 'person'),
+    can('projects.edit') && !can('financials.view') && item('clients', 'Clients', 'person'),
     extras.map(([key, label, glyph]) => item(key, label, glyph, 'wide-only')),
     // Everyone gets More: it also holds Sign out on a phone.
     el('a', { class: 'menu-item phone-only', href: '#/more', 'aria-current': active === 'more' || extras.some(([key]) => key === active) ? 'page' : null }, icon('more'), el('span', {}, 'More')),
@@ -682,21 +684,103 @@ function mailItem(active) {
 function moreSections() {
   const can = (p) => session?.current?.permissions.includes(p);
   return [
+    // Clients moves here when Money takes its place in the bottom bar.
+    can('projects.edit') && can('financials.view') && ['clients', 'Clients', 'person'],
     can('projects.edit') && ['reports', 'Reports', 'chart'],
-    // The check register is money: only people who may see money get it.
-    // Where the money goes: every payment counted once (moneyOutScreen). Money, so only for people who may see it.
-    can('financials.view') && ['money-out', 'Money out', 'chart'],
-    // What was bought, from whom and for how much, built from receipts (itemsScreen). Money, like the register.
-    can('financials.view') && ['items', 'Items', 'list'],
-    can('financials.view') && has('checks') && ['checks', 'Checks', 'file'],
-    // Statements against the books: money, like the register.
-    can('financials.view') && ['reconcile', 'Reconcile', 'list'],
     can('members.view') && ['team', 'Team', 'people'],
     // Settings is shown only to people who can use it (owner and office).
     can('settings.manage') && ['settings', 'Settings', 'gear'],
     // Gmail is personal: a project manager has no Settings, so their own connection is listed here.
     !can('settings.manage') && can('projects.edit') && ['settings/connections/gmail', 'Gmail', 'share'],
   ].filter(Boolean);
+}
+
+/**
+ * The Money section's tabs, under the header of each of its screens: Needs you (moneyScreen), Money out,
+ * Items, Checks (when the module is on) and Reconcile. Links, so each keeps its own address and Back works.
+ */
+function moneyTabs(active) {
+  const tabs = [['money', 'Needs you'], ['money-out', 'Money out'], ['items', 'Items'], has('checks') && ['checks', 'Checks'], ['reconcile', 'Reconcile']].filter(Boolean);
+  return el('nav', { class: 'mtabs', 'aria-label': 'Money' }, tabs.map(([key, label]) => el('a', { href: `#/${key}`, 'aria-current': key === active ? 'page' : null }, label)));
+}
+
+// Which group of receipts Needs you shows: all, reimburse, nojob or crew.
+const needsView = { receipts: 'all' };
+
+/**
+ * Money > Needs you: what is waiting on the office, first. Receipts crew sent in, grouped by why they need a look
+ * (to pay someone back, no job on them, or simply sent by crew), each ticked off in place; then money billed and
+ * not yet in, oldest first, with what has been waiting more than WAITING_DAYS in peach.
+ * Reads /api/supplier-receipts/review, /api/reports/money and /api/projects; ticks POST /api/supplier-receipts/:id/reviewed.
+ */
+async function moneyScreen(me) {
+  const canMark = me.current.permissions.includes('financials.edit');
+  const [toReview, money, jobList] = await Promise.all([
+    api('GET', '/api/supplier-receipts/review').catch(() => []),
+    api('GET', '/api/reports/money'),
+    api('GET', '/api/projects'),
+  ]);
+  const jobs = new Map(jobList.map((j) => [j.id, j]));
+  const whole = (cents) => USD.format(Math.round(cents / 100)).replace(/\.00$/, '');
+  const draw = () => {
+    const groups = [['all', 'All', () => true], ['reimburse', 'Reimburse', (r) => r.reimbursement], ['nojob', 'No job', (r) => !r.projectId], ['crew', 'From crew', (r) => !r.reimbursement && r.projectId]];
+    const [, , keep] = groups.find(([k]) => k === needsView.receipts) ?? groups[0];
+    const shown = toReview.filter(keep);
+    const receipt = (r) => el('li', { class: 'line' },
+      el('a', { class: 'what', href: r.projectId ? `#/jobs/${r.projectId}` : '#/money-out' },
+        el('div', { class: 'title' }, el('b', {}, r.supplier), r.reimbursement && el('span', { class: 'db-tag' }, 'Reimburse')),
+        el('span', {}, [r.jobName ?? 'No job', r.sentBy, day(r.date)].filter(Boolean).join(' · '))),
+      el('span', { class: 'when' }, dollars(r.totalCents)),
+      canMark && iconButton('check', `Mark ${r.supplier} checked`, { onclick: async () => {
+        try {
+          await api('POST', `/api/supplier-receipts/${r.id}/reviewed`);
+          toReview.splice(toReview.indexOf(r), 1);
+          toast(`${r.supplier} checked`);
+          draw();
+        } catch (err) { toast(err.message); }
+      } }));
+
+    // Billed and not in yet: payment lines (less what has been paid on them) and open QuickBooks invoices. Archived jobs are left out.
+    const live = (id) => jobs.has(id);
+    const waiting = [
+      ...money.lines.filter((l) => live(l.projectId) && l.billedOn && !l.receivedOn).map((l) => ({ projectId: l.projectId, title: l.title, billedOn: l.billedOn, cents: l.amountCents - l.paidCents })),
+      ...money.openInvoices.filter((l) => live(l.projectId)).map((l) => ({ projectId: l.projectId, title: l.title, billedOn: l.billedOn, cents: l.amountCents })),
+    ].filter((w) => w.cents > 0).sort((a, b) => (a.billedOn ?? '').localeCompare(b.billedOn ?? ''));
+    const old = waiting.filter((w) => w.billedOn && daysBetween(w.billedOn, today()) > WAITING_DAYS);
+    const month = today().slice(0, 7);
+    const inThisMonth = money.income.filter((r) => (r.date ?? '').startsWith(month)).reduce((sum, r) => sum + r.amountCents, 0);
+    const sum = (list) => list.reduce((t, w) => t + w.cents, 0);
+    const bill = (w) => {
+      const days = w.billedOn ? daysBetween(w.billedOn, today()) : 0;
+      return el('a', { class: 'line', href: `#/jobs/${w.projectId}`, onclick: () => { pageTab[`job:${w.projectId}`] = 'money'; } },
+        el('div', { class: 'what' }, el('b', {}, w.title), el('span', { class: days > WAITING_DAYS ? 'flag' : '' }, [jobs.get(w.projectId)?.name, w.billedOn && `billed ${day(w.billedOn)}`, days > WAITING_DAYS && `${days} days`].filter(Boolean).join(' · '))),
+        el('span', { class: 'when' }, whole(w.cents)));
+    };
+
+    show(
+      header('Money', me),
+      nav('money'),
+      moneyTabs('money'),
+      el('main', { class: 'main' },
+        el('section', { class: 'card', 'aria-label': 'Receipts to check' },
+          el('div', { class: 'td-head' }, el('b', {}, 'Receipts to check'), el('span', { class: `jb-chip static${toReview.length ? ' late' : ''}` }, String(toReview.length))),
+          toReview.length > 0 && el('div', { class: 'jb-chips', role: 'group', 'aria-label': 'Why' }, groups.map(([k, label, f]) => {
+            const n = toReview.filter(f).length;
+            return (k === 'all' || n > 0) && el('button', { type: 'button', class: 'jb-chip', 'aria-pressed': String(needsView.receipts === k), onclick: () => { needsView.receipts = k; draw(); } }, label, el('span', { class: 'n' }, String(n)));
+          })),
+          shown.length > 0 ? el('ul', { class: 'lines' }, shown.map(receipt)) : el('p', { class: 'meta' }, 'No receipts waiting.')),
+        el('section', { class: 'card', 'aria-label': 'Waiting on payment' },
+          el('div', { class: 'td-head' }, el('b', {}, 'Waiting on payment'), el('a', { class: 'link', href: '#/reports/revenue-list' }, 'All ›')),
+          el('div', { class: 'ms-grid three' },
+            el('div', { class: 'ms-fig' }, el('small', {}, 'Waiting'), el('b', {}, whole(sum(waiting)))),
+            el('div', { class: `ms-fig${old.length ? ' peach' : ''}` }, el('small', {}, `Over ${WAITING_DAYS} days`), el('b', {}, whole(sum(old)))),
+            el('div', { class: 'ms-fig' }, el('small', {}, 'Received this month'), el('b', {}, whole(inThisMonth)))),
+          waiting.length > 0 ? el('div', { class: 'lines' }, waiting.slice(0, 12).map(bill)) : el('p', { class: 'meta' }, 'Everything billed is paid.'),
+          waiting.length > 12 && el('a', { class: 'link', href: '#/reports/revenue-list' }, `See all ${waiting.length} ›`)),
+      ),
+    );
+  };
+  draw();
 }
 
 /** More (phone): the sections that are not on the bottom menu, then the
@@ -867,6 +951,7 @@ async function route() {
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
+    if (section === 'money') return await moneyScreen(me);
     if (section === 'money-out') return await moneyOutScreen(me, id, action);
     if (section === 'items') return await itemsScreen(me);
     if (section === 'checks') return await checksScreen(me, message);
@@ -1093,6 +1178,7 @@ const ICONS = {
   list: 'M5 7h14M5 12h14M5 17h14',
   home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z',
   chart: 'M3 20h18M6 20V11M11 20V5M16 20v-7',
+  money: 'M3 6h18v12H3zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM6 9v.01M18 15v.01',
   share: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6',
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
   copy: 'M9 9h10v11H9zM5 15V4h10',
@@ -4802,7 +4888,7 @@ async function moneyOutScreen(me, split, key) {
     const unknown = [...sumBy(list.filter((r) => r.jobText), (r) => r.jobText)];
     return show(
       header('To look at', me, { href: '#/money-out', label: 'Money out' }, periodWords),
-      nav('money-out'),
+      nav('money'),
       el(
         'main',
         { class: 'main' },
@@ -4830,7 +4916,7 @@ async function moneyOutScreen(me, split, key) {
     };
     return show(
       header(name, me, { href: '#/money-out', label: 'Money out' }, periodWords),
-      nav('money-out'),
+      nav('money'),
       el(
         'main',
         { class: 'main' },
@@ -4860,7 +4946,8 @@ async function moneyOutScreen(me, split, key) {
   };
   show(
     header('Money out', me),
-    nav('money-out'),
+    nav('money'),
+    moneyTabs('money-out'),
     el(
       'main',
       { class: 'main' },
@@ -5161,7 +5248,7 @@ async function itemsScreen(me) {
   };
   const seg = (tab, words) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(itemsView.tab === tab), onclick: () => { itemsView.tab = tab; itemsScreen(me); } }, words);
   const search = el('input', { type: 'search', 'aria-label': itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', placeholder: itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', value: itemsView.query, oninput: (e) => { itemsView.query = e.target.value; draw(); } });
-  show(header('Items', me), nav('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), search, list));
+  show(header('Items', me), nav('money'), moneyTabs('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), search, list));
   draw();
 }
 
@@ -6316,7 +6403,8 @@ async function checksScreen(me, message) {
 
   show(
     header('Checks', me),
-    nav('checks'),
+    nav('money'),
+    moneyTabs('checks'),
     el(
       'main',
       { class: 'main' },
@@ -7461,7 +7549,8 @@ async function reconcileScreen(me) {
 
   show(
     header('Reconcile', me),
-    nav('reconcile'),
+    nav('money'),
+    moneyTabs('reconcile'),
     el(
       'main',
       { class: 'main' },
@@ -7601,7 +7690,7 @@ async function statementScreen(me, id) {
   const list = shown[reconView.filter];
   show(
     header(s.accountName, me, { href: '#/reconcile', label: 'Reconcile' }),
-    nav('reconcile'),
+    nav('money'),
     el(
       'main',
       { class: 'main' },

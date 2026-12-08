@@ -297,9 +297,6 @@ a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height
 .pick-over select, .pick-over input { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; -webkit-appearance: none; appearance: none; }
 .icon-btn.pick-over, .jc-date.pick-over { overflow: hidden; }
 .pick-over:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
-.pick-over.flagged::after { content: ""; position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
-.showing { margin: 0; font-size: 14px; font-weight: 600; display: flex; gap: 6px; }
-.showing .count { color: var(--muted); font-weight: 500; }
 /* One column that may be narrower than its content asks for: without this a
    row that does not wrap (the toolbar) would push the page wider than a phone. */
 .main { grid-template-columns: minmax(0, 1fr); }
@@ -1140,7 +1137,7 @@ a.db-seg { text-decoration: none; }
 @media (min-width: 900px) { .menu-badge { position: static; margin-left: auto; } }
 .mail-folders { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; }
 .mail-folders::-webkit-scrollbar { display: none; }
-.mail-folder { flex: none; min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.mail-folder { flex: none; flex: none; white-space: nowrap; min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .mail-folder[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 .mail-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; padding: 9px 0; min-height: 40px; border-bottom: 1px solid var(--border); color: inherit; text-decoration: none; font-size: 14.5px; }
 .mail-list > .mail-row:last-child { border-bottom: 0; }
@@ -1279,7 +1276,7 @@ input[type="search"] { border-color: transparent; border-radius: 14px; box-shado
 .page-name { font-size: 19px; }
 input[type="search"] { padding-left: 40px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b95a7' stroke-width='2'%3E%3Ccircle cx='11' cy='11' r='6'/%3E%3Cpath d='M20 20l-4-4'/%3E%3C/svg%3E") 12px center / 18px no-repeat; }
 @media (max-width: 899px) {
-  .main.board .jc-sec, .main.board .showing { display: none; }
+  .main.board .jc-sec { display: none; }
   .card.job.jc .jc-foot, .card.job.jc .jc-picks, .card.job.jc .jc-body, .card.job.jc .jc-grip { display: none !important; }
   .card.job.jc { padding-bottom: 14px; }
   .main.board .groups { gap: 12px; }
@@ -1323,10 +1320,9 @@ input[type="search"] { padding-left: 40px; background: var(--surface) url("data:
 .jc-kv b, .jc-kv .jc-date { font-size: 16.5px; font-weight: 700; }
 .jc-meta { font-size: 13px; }
 .jc-flag.late { flex: none; }
-/* The status filter rides inside the search box, so the box runs the full width as drawn. */
+/* The search box runs the full width as drawn. */
 .search-wrap { position: relative; flex: 1 1 0; min-width: 0; display: block; }
-.search-wrap > input[type="search"] { width: 100%; padding-right: 44px; }
-.search-wrap > .icon-btn { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); border: 0; background: none; box-shadow: none; }
+.search-wrap > input[type="search"] { width: 100%; }
 .job-acts { gap: 4px; }
 .job-act { border: 0; cursor: pointer; font-family: inherit; }
 .job-act svg { width: 22px; height: 22px; }
@@ -1610,3 +1606,52 @@ button.link, a.link { color: var(--green); }
 .db-seg { color: var(--muted); }
 .db-seg[aria-pressed="true"] { color: var(--text); }
 @media (min-width: 752px) { .subtabs { margin: 12px auto 0; width: calc(100% - 24px); } }
+
+/* Jobs: status chips that stay in view (one sliding row on a phone, wrapping on a computer; nothing hides behind a
+   filter icon), the List / Board / Calendar
+   switch, the board's columns and the calendar's week. Served by jobsScreen in app.js. */
+.jb-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px; }
+.jb-chips::-webkit-scrollbar { display: none; }
+@media (min-width: 900px) { .jb-chips { flex-wrap: wrap; margin: 0; padding: 0; } }
+.jb-chip { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
+.jb-chip .n { color: var(--muted); font-weight: 600; font-size: 13px; }
+.jb-chip[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: #fff; font-weight: 700; }
+.jb-chip[aria-pressed="true"] .n { color: #fff; opacity: .85; }
+.jb-chip.late:not([aria-pressed="true"]) { background: var(--wash); border-color: var(--wash); color: var(--wash-text); }
+.jb-chip.late .n { color: inherit; }
+.jb-chip.static { cursor: default; min-height: 32px; font-size: 13px; font-weight: 600; }
+.jb-views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 5px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; max-width: 420px; }
+.jb-views button { min-height: 40px; border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; font-weight: 500; cursor: pointer; }
+.jb-views button[aria-pressed="true"] { background: var(--soft); color: var(--green); font-weight: 700; }
+.jb-chip:focus-visible, .jb-views button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+/* Board: columns side by side that slide sideways on a phone; each card is a short white card. */
+.bd { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; scroll-snap-type: x proximity; }
+.bd-col { flex: 0 0 min(84vw, 300px); display: grid; align-content: start; gap: 8px; padding: 10px; background: var(--soft); border: 1px solid var(--border); border-radius: 12px; scroll-snap-align: start; }
+.bd-col.over { outline: 3px dashed var(--action); outline-offset: -3px; }
+.bd-head { display: flex; justify-content: space-between; margin: 0 2px; font-size: 14px; font-weight: 700; }
+.bd-head .n { color: var(--muted); }
+.bd-card { display: grid; gap: 2px; padding: 12px 12px 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; min-width: 0; }
+.bd-card[draggable="true"] { cursor: grab; }
+.bd-top { display: flex; align-items: flex-start; gap: 6px; }
+.bd-top .name { flex: 1 1 auto; min-width: 0; font-weight: 700; color: var(--text); text-decoration: none; padding: 9px 0; overflow-wrap: anywhere; }
+.bd-top .icon-btn { flex: none; border: 0; background: none; box-shadow: none; margin: -2px -6px 0 0; }
+.bd-next { font-size: 14px; font-weight: 600; }
+.bd-next.late { color: var(--wash-text); }
+@media (min-width: 1100px) { .bd { flex-wrap: nowrap; } .bd-col { flex: 1 0 260px; } }
+/* Calendar: a bar with the week (its dates open the picker), then one row per day. */
+.cl-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cl-week { min-height: 40px; display: inline-flex; align-items: center; padding: 0 10px; font-weight: 700; font-size: 17px; border-radius: 10px; cursor: pointer; }
+.cl { display: grid; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.cl-day { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 10px; padding: 8px 14px; border-top: 1px solid var(--border); }
+.cl-day:first-child { border-top: 0; }
+.cl-day.today .cl-when b { background: var(--action); color: #fff; }
+.cl-day.empty .cl-when { grid-auto-flow: column; gap: 6px; align-items: center; white-space: nowrap; }
+.cl-day.empty .cl-when b { width: 28px; height: 28px; font-size: 15px; }
+.cl-when { display: grid; justify-items: center; align-content: start; font-size: 13px; color: var(--muted); }
+.cl-when b { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-size: 16px; color: var(--text); }
+.cl-list { display: grid; gap: 6px; align-content: center; min-width: 0; }
+.cl-step { display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 12px; border-left: 4px solid var(--green); background: var(--bg); border-radius: 8px; }
+.cl-step.late { border-left-color: var(--action); background: var(--wash); }
+.cl-step > a { flex: 1 1 auto; min-width: 0; display: grid; color: var(--text); text-decoration: none; padding: 4px 0; }
+.cl-step > a .meta { font-size: 13px; }
+.cl-step .icon-btn { flex: none; border: 0; background: none; box-shadow: none; }

@@ -1531,7 +1531,7 @@ section[aria-label="Upload results"] a.what { color: inherit; text-decoration: n
 .header .who, .header .head-tag { color: var(--muted); }
 .header .head-tag { background: var(--soft); color: var(--green); }
 .brand { gap: 12px; }
-.brand-mark { display: block; width: 26px; height: 30px; }
+.brand-mark { display: block; width: 27px; height: 30px; }
 .brand-name { display: block; width: 112px; height: 16px; }
 .brand-rule { width: 1px; height: 26px; background: var(--border); }
 .page-name { font-size: 18px; font-weight: 700; }

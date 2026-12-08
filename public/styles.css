@@ -1746,3 +1746,11 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .step-line > .line.face > :not(.what):not(:first-child) { grid-row: 2; }
 .date-btn { display: inline-grid; justify-items: center; line-height: 1.2; }
 .date-btn small { font-size: 11px; }
+/* More: fold-out groups (moreScreen in app.js). The heading row is the whole tap target; the arrow turns when open. */
+.mo-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 40px; cursor: pointer; list-style: none; font-size: 17px; }
+.mo-group > summary::-webkit-details-marker { display: none; }
+.mo-group > summary svg { transition: transform .15s; color: var(--muted); }
+.mo-group[open] > summary svg { transform: rotate(180deg); }
+.mo-group > summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 8px; }
+.mo-group[open] > summary { margin-bottom: 6px; }
+.mo-group .line .chip { margin-left: auto; }

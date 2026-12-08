@@ -783,12 +783,21 @@ async function moneyScreen(me) {
   draw();
 }
 
-/** More (phone): the sections that are not on the bottom menu, then the
-    account: which company, the Tectura admin for its one user, and Sign out. */
+/**
+ * More (phone), as approved: the sections not on the bottom menu, then fold-out groups. Connections (owners and
+ * office, GET /api/connections) lists each outside service with whether it is connected; Account (open) holds
+ * Settings, which company, the Tectura admin for its one user, Install app and Sign out.
+ */
 function moreScreen(me) {
   const many = me.memberships.length > 1;
-  const row = (href, label) => el('li', {}, el('a', { class: 'line', href }, el('div', { class: 'what' }, el('b', {}, label)), icon('right')));
-  const sections = moreSections();
+  const row = (href, label, extra = null) => el('li', {}, el('a', { class: 'line', href }, el('div', { class: 'what' }, el('b', {}, label)), extra, icon('chevRight')));
+  const sections = moreSections().filter(([key]) => key !== 'settings');
+  const managesSettings = me.current.permissions.includes('settings.manage');
+  const services = el('ul', { class: 'lines' }, el('li', { class: 'meta' }, 'Loading…'));
+  if (managesSettings) {
+    api('GET', '/api/connections').then((linked) => services.replaceChildren(...linked.map((c) => row(`#/settings/connections/${c.provider}`, c.label, serviceState(c)))), () => services.replaceChildren(el('li', { class: 'meta' }, 'Could not load.')));
+  }
+  const group = (title, open, body) => el('details', { class: 'card mo-group', open }, el('summary', {}, el('b', {}, title), icon('chevDown')), body);
   show(
     header('More', me),
     nav('more'),
@@ -796,9 +805,8 @@ function moreScreen(me) {
       'main',
       { class: 'main' },
       sections.length > 0 && el('section', { class: 'card', 'aria-label': 'Sections' }, el('ul', { class: 'lines' }, sections.map(([key, label]) => row(`#/${key}`, label)))),
-      el(
-        'section',
-        { class: 'card', 'aria-label': 'Account' },
+      managesSettings && group('Connections', false, services),
+      group('Account', true, [
         many
           ? el('label', {}, 'Company', el('select', {
             onchange: (e) => {
@@ -807,8 +815,12 @@ function moreScreen(me) {
             },
           }, me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current.companyId }, m.companyName))))
           : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, me.current.companyName))),
-        el('ul', { class: 'lines' }, me.admin && row('#/admin', 'Tectura admin'), el('li', { class: 'install-app', hidden: !installOffer }, el('button', { type: 'button', class: 'line as-row', onclick: installApp }, el('div', { class: 'what' }, el('b', {}, 'Install app')), icon('down'))), el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
-      ),
+        el('ul', { class: 'lines' },
+          managesSettings && row('#/settings', 'Settings'),
+          me.admin && row('#/admin', 'Tectura admin'),
+          el('li', { class: 'install-app', hidden: !installOffer }, el('button', { type: 'button', class: 'line as-row', onclick: installApp }, el('div', { class: 'what' }, el('b', {}, 'Install app')), icon('down'))),
+          el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
+      ]),
     ),
   );
 }

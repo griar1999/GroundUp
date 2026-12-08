@@ -581,7 +581,7 @@ let flash = null;
 const jobsView = { archived: false, query: '', filter: '', view: localStorage.getItem('tectura.jobsView') || 'list', week: '', open: new Set(), later: new Set(), detail: new Map(), dragging: null, typing: null };
 // The computer board's optional columns. Which ones a person has switched off is remembered on their own device
 // (localStorage), since it is a matter of taste and screen width, not company data. Job and the icons always show.
-const JOB_COLUMNS = [['date', 'Const. date'], ['pm', 'PM'], ['city', 'City'], ['signature', 'Signature'], ['payment', 'Payment'], ['phase', 'Phase'], ['next', 'Next to do']];
+const JOB_COLUMNS = [['date', 'Const. date'], ['pm', 'PM / PC'], ['city', 'City'], ['signature', 'Signature'], ['payment', 'Payment'], ['phase', 'Phase'], ['next', 'Next to do']];
 const COLUMNS_KEY = 'metivo.jobs.columns.off';
 const hiddenColumns = new Set((() => { try { return JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? '[]'); } catch { return []; } })());
 const showsColumn = (key) => !hiddenColumns.has(key);
@@ -1985,7 +1985,8 @@ function orderPick(job, t, mayEdit, redraw) {
 
 /** A new e-mail about a job (and one step of it), addressed to the client's PM when the job has that address. */
 function mailAbout(job, what) {
-  return `mailto:${encodeURIComponent(job.clientPmEmail || job.clientEmail || '')}?subject=${encodeURIComponent(what ? `${job.name} - ${what}` : job.name)}`;
+  // To the client's PM, or with none their project coordinator, or else the client.
+  return `mailto:${encodeURIComponent(job.clientPmEmail || job.coordinatorEmail || job.clientEmail || '')}?subject=${encodeURIComponent(what ? `${job.name} - ${what}` : job.name)}`;
 }
 
 /**
@@ -2271,7 +2272,8 @@ function jobsTable(title, list, ctx) {
         el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name),
         job.taskCount > 0 && el('span', { class: 'cnt' }, `${job.doneCount} of ${job.taskCount}`))),
       col('date') && el('td', {}, job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
-      col('pm') && el('td', { class: 'wrap' }, job.clientPm || el('span', { class: 'dash' }, '—')),
+      // Every client has either a PM or a project coordinator: with no PM, the coordinator is shown, marked PC.
+      col('pm') && el('td', { class: 'wrap' }, job.clientPm || (job.coordinatorName ? [job.coordinatorName, ' ', el('span', { class: 'pc-tag', title: 'Project coordinator' }, 'PC')] : el('span', { class: 'dash' }, '—'))),
       // The city alone: the state is on the job's own screen and only widened this column.
       col('city') && el('td', { class: 'wrap' }, job.city || el('span', { class: 'dash' }, '—')),
       col('signature') && filled(job, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
@@ -2545,7 +2547,7 @@ async function jobsScreen(me, message) {
   // List, board and calendar all draw from the jobs chosen here.
   const draw = () => {
     const q = jobsView.query.trim().toLowerCase();
-    const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm].some((v) => v.toLowerCase().includes(q)));
+    const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm, j.coordinatorName ?? ''].some((v) => (v ?? '').toLowerCase().includes(q)));
     const loose = found.filter((j) => !inGroup(j));
     // "Mine": the active jobs this person is on the crew of, offered once they are on any.
     const anyMine = found.some((j) => j.mine);
@@ -2741,7 +2743,8 @@ async function jobsScreen(me, message) {
       'main',
       { class: 'main board' },
       message,
-      el(
+      // The search with its plus, and List / Board / Calendar: one row when the screen is wide enough, stacked on a phone.
+      el('div', { class: 'jb-top' }, el(
         'div',
         { class: 'toolbar' },
         el('span', { class: 'search-wrap' }, search, filterSlot),
@@ -2753,7 +2756,7 @@ async function jobsScreen(me, message) {
           ? iconButton('plus', 'Add', { class: 'primary fab', onclick: () => addSheet(rx.open, jobs.filter((j) => !finished.has(j.groupId)), () => route()) })
           : iconButton('camera', 'Receipt', { class: 'primary fab', onclick: rx.open })),
       ),
-      viewRow,
+      viewRow),
       board,
     ),
   );

@@ -7,8 +7,9 @@
 // Configuration, set on the Worker (never committed):
 //   DATABASE_URL       secret  Neon connection string for the table-owning role
 //   WORKOS_API_KEY     secret  WorkOS API key
-//   WORKOS_CLIENT_ID   secret  WorkOS client id (kept as a Worker secret since 2026-12-07, the owner's choice;
-//                              it must NOT also be listed under vars in wrangler.jsonc: one name, one place)
+//   WORKOS_CLIENT_ID   var     WorkOS client id (a public identifier, not a secret; set in wrangler.jsonc).
+//                              Settings are changed here or with Wrangler, never in the Cloudflare dashboard: a
+//                              dashboard edit on 2026-12-07 put an old copy of the code live and dropped ten secrets.
 //   RESEND_API_KEY     secret  Resend API key for outgoing email; without it
 //                              no email is sent and links are shared by hand
 //   EMAIL_FROM         var     optional sender address (src/services/email.js)

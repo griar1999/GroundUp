@@ -194,7 +194,7 @@ async function signOut() {
 // The company's logo (public/logo.svg, the hexagon T; public/tectura-word.svg, the name), then a thin rule before
 // the page name, as Tobi lays out its own header. The mark alone on a phone, where the page name needs the room.
 function brand() {
-  return el('span', { class: 'brand' }, el('img', { class: 'brand-mark', src: '/logo.svg', alt: 'Tectura', width: 27, height: 30 }), el('img', { class: 'brand-name wide-only', src: '/tectura-word.svg', alt: '', width: 112, height: 16 }), el('span', { class: 'brand-rule', 'aria-hidden': 'true' }));
+  return el('span', { class: 'brand' }, el('img', { class: 'brand-mark', src: '/logo.svg', alt: 'Tectura', width: 37, height: 40 }), el('img', { class: 'brand-name wide-only', src: '/tectura-word.svg', alt: '', width: 154, height: 22 }), el('span', { class: 'brand-rule', 'aria-hidden': 'true' }));
 }
 
 /** True when the company can use a module right now (its plan includes it

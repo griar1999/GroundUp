@@ -1531,9 +1531,9 @@ section[aria-label="Upload results"] a.what { color: inherit; text-decoration: n
 .header .who, .header .head-tag { color: var(--muted); }
 .header .head-tag { background: var(--soft); color: var(--green); }
 .brand { gap: 12px; }
-.brand-mark { display: block; width: 27px; height: 30px; }
-.brand-name { display: block; width: 112px; height: 16px; }
-.brand-rule { width: 1px; height: 26px; background: var(--border); }
+.brand-mark { display: block; width: 37px; height: 40px; }
+.brand-name { display: block; width: 154px; height: 22px; }
+.brand-rule { width: 1px; height: 34px; background: var(--border); }
 .page-name { font-size: 18px; font-weight: 700; }
 /* Cards: white on green, light green border, 14px corners. */
 .card { border-color: var(--border); border-radius: 14px; }

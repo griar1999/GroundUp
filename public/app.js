@@ -1438,7 +1438,7 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   };
   const node = el(
     'div',
-    { class: opened ? 'card job jc open' : 'card job jc', 'aria-label': job.name },
+    { class: opened ? 'card job jc open' : 'card job jc', 'aria-label': job.name, tabindex: '0' },
     el(
       'div',
       { class: 'jc-head' },
@@ -1475,11 +1475,20 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   if (phase && PHASE_COLOR.test(phase.color ?? '')) node.style.setProperty('--rail', phase.color);
   node.dataset.id = job.id;
   // A tap on the card's face (not on one of its controls, nor inside the opened part) goes straight to the job's own screen.
+  // The card answers the finger at once: it presses in while held ('pressing'), and once tapped it stays marked with
+  // a moving bar ('opening') until the job's screen has loaded, so a slow load never looks like a missed tap.
+  const onFace = (e) => node.contains(e.target) && !e.target.closest('a, button, select, input, .pick-over, .jc-body');
+  const release = () => node.classList.remove('pressing');
+  node.addEventListener('pointerdown', (e) => { if (onFace(e)) node.classList.add('pressing'); });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) node.addEventListener(type, release);
+  const open = () => { node.classList.add('opening'); go(`#/jobs/${job.id}`); };
   node.addEventListener('click', (e) => {
     // A click that has just swapped its own target out of the card (a step turning into edit boxes) is not a tap on the face either.
-    if (!node.contains(e.target) || e.target.closest('a, button, select, input, .pick-over, .jc-body')) return;
-    go(`#/jobs/${job.id}`);
+    if (!onFace(e)) return;
+    open();
   });
+  // From the keyboard: the card takes focus, and Enter or Space opens the job.
+  node.addEventListener('keydown', (e) => { if (e.target === node && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } });
   if (move) cardDrag(node, job, move);
   return node;
 }

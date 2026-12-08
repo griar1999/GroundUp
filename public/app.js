@@ -2605,13 +2605,34 @@ async function jobsScreen(me, message) {
     const late = schedule.filter((t) => ids.has(t.projectId) && t.dueDate < today()).length;
     const pickWeek = el('input', { type: 'date', 'aria-label': 'Week', value: start, onchange: (e) => { if (e.target.value) { jobsView.week = monday(e.target.value); draw(); } } });
     const step = (t) => {
-      const move = canEdit && el('input', { type: 'date', 'aria-label': `Date of ${t.title}, ${t.projectName}`, value: t.dueDate, onchange: async (e) => {
+      // A new day asks first: move it quietly, or move it and write to the client (an e-mail opened ready to send,
+      // to the client's PM or the client). A delivery step still texts the client by itself, as before.
+      const move = canEdit && el('input', { type: 'date', 'aria-label': `Date of ${t.title}, ${t.projectName}`, value: t.dueDate, onchange: (e) => {
         const to = e.target.value;
         if (!to || to === t.dueDate) return;
-        const was = t.dueDate;
-        t.dueDate = to;
-        draw();
-        try { await api('PATCH', `/api/tasks/${t.id}`, { dueDate: to, dueTime: t.dueTime ?? null }); toast(`${t.title}: ${day(to)}`); } catch (err) { t.dueDate = was; draw(); toast(err.message); }
+        e.target.value = t.dueDate;
+        const job = jobs.find((j) => j.id === t.projectId) ?? { name: t.projectName };
+        const words = new Date(`${to}T12:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+        const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Move ${t.title}` });
+        const go = async (tell) => {
+          sheet.close();
+          const was = t.dueDate;
+          t.dueDate = to;
+          draw();
+          try {
+            await api('PATCH', `/api/tasks/${t.id}`, { dueDate: to, dueTime: t.dueTime ?? null });
+            toast(`${t.title}: ${day(to)}`);
+            if (tell) location.href = `${mailAbout(job, `${t.title} moved to ${words}`)}&body=${encodeURIComponent(`Hello,\n\n${t.title} has moved to ${words}.\n\nThank you,\n${session.current.companyName}`)}`;
+          } catch (err) { t.dueDate = was; draw(); toast(err.message); }
+        };
+        sheet.append(el('div', { class: 'form' },
+          el('b', {}, `Move "${t.title}" to ${words}?`),
+          el('span', { class: 'meta' }, job.name),
+          el('div', { class: 'row' }, el('button', { type: 'button', onclick: () => go(false) }, 'Move only'), el('button', { type: 'button', class: 'primary', onclick: () => go(true) }, 'Move and tell client'))));
+        sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+        sheet.addEventListener('close', () => sheet.remove());
+        document.body.append(sheet);
+        sheet.showModal();
       } });
       return el('div', { class: `cl-step${t.dueDate < today() ? ' late' : ''}` },
         el('a', { href: `#/jobs/${t.projectId}` }, el('b', {}, t.title), el('span', { class: 'meta' }, [t.dueTime && clock(t.dueTime), t.projectName].filter(Boolean).join(' · '))),

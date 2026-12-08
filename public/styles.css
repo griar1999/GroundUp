@@ -1714,3 +1714,4 @@ fieldset.grants { border: 0; padding: 0; margin: 0; display: grid; gap: 4px; }
 fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .jb-views button { white-space: nowrap; padding: 0 6px; min-width: 0; }
 .mb-status { padding: 0 10px; }
+.two-way.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }

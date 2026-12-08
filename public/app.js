@@ -4298,40 +4298,61 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
   );
 }
 
-async function jobScreen(me, id, message) {
+// The last full load of a job page. A change to the job's steps (the To Do tab) asks again only for the job and
+// its step files and reuses the rest, instead of the page's eighteen requests (the research: speed was the top
+// complaint). Any other change, or another job, loads everything again.
+let jobLoaded = null;
+
+async function jobScreen(me, id, message, only = null) {
   const canEdit = me.current.permissions.includes('projects.edit');
   const canSeeMoney = me.current.permissions.includes('financials.view');
   // Money is not even requested for people who may not see it.
   // The same goes for a module that is switched off: its cards are left out.
   const moneyCall = (path, module) => (canSeeMoney && has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
-  const [job, statuses, crew, files, folderFiles, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books] = await Promise.all([
-    api('GET', `/api/projects/${id}`),
-    api('GET', '/api/settings/statuses'),
-    api('GET', `/api/projects/${id}/crew`),
-    api('GET', `/api/projects/${id}/attachments`),
-    api('GET', `/api/projects/${id}/files`),
-    moneyCall('money', 'payments'),
-    moneyCall('payments', 'payments'),
-    moneyCall('costs', 'payments'),
-    moneyCall('documents', 'documents'),
-    canSeeMoney && has('payments') ? api('GET', '/api/settings/milestones') : null,
-    moneyCall('checks', 'checks'),
-    // Only people who can send documents need the templates.
-    me.current.permissions.includes('financials.edit') && has('documents') ? api('GET', '/api/templates') : [],
-    moneyCall('receipts', 'payments'),
-    moneyCall('invoices', 'invoicing'),
-    // The estimate is money too, but belongs to no module: it is the start of every job.
-    canSeeMoney ? api('GET', `/api/projects/${id}/estimate`) : null,
-    // What QuickBooks holds for this job (null until the job is linked there). The page still opens if this fails.
-    canSeeMoney ? api('GET', `/api/projects/${id}/quickbooks`).catch(() => null) : null,
-  ]);
-  const boardMoney = money ? (await api('GET', '/api/project-money').catch(() => [])).find((m) => m.projectId === id) : null;
-  // The job's receipts and their items (which photo has been read, which items are not on a change order yet).
-  const jobRx = money ? await api("GET", `/api/projects/${id}/receipt-items`).catch(() => ({ receipts: [], lines: [] })) : { receipts: [], lines: [] };
-  // Redrawing after a change keeps the reader where they were.
+  const kept = only === 'steps' && jobLoaded?.id === id ? jobLoaded.data : null;
+  const data = kept
+    // Ticking a step can raise an invoice (Invoicing module), so its payments and invoices come again too.
+    ? { ...kept, ...Object.fromEntries(await Promise.all([
+      ['job', api('GET', `/api/projects/${id}`)],
+      ['files', api('GET', `/api/projects/${id}/attachments`)],
+      ...(has('invoicing') && canSeeMoney ? [['payments', moneyCall('payments', 'payments')], ['invoices', moneyCall('invoices', 'invoicing')]] : []),
+    ].map(async ([k, call]) => [k, await call]))) }
+    : Object.fromEntries(await Promise.all(Object.entries({
+      job: api('GET', `/api/projects/${id}`),
+      statuses: api('GET', '/api/settings/statuses'),
+      crew: api('GET', `/api/projects/${id}/crew`),
+      files: api('GET', `/api/projects/${id}/attachments`),
+      folderFiles: api('GET', `/api/projects/${id}/files`),
+      money: moneyCall('money', 'payments'),
+      payments: moneyCall('payments', 'payments'),
+      costs: moneyCall('costs', 'payments'),
+      documents: moneyCall('documents', 'documents'),
+      milestones: canSeeMoney && has('payments') ? api('GET', '/api/settings/milestones') : null,
+      checks: moneyCall('checks', 'checks'),
+      // Only people who can send documents need the templates.
+      templates: me.current.permissions.includes('financials.edit') && has('documents') ? api('GET', '/api/templates') : [],
+      receipts: moneyCall('receipts', 'payments'),
+      invoices: moneyCall('invoices', 'invoicing'),
+      // The estimate is money too, but belongs to no module: it is the start of every job.
+      estimate: canSeeMoney ? api('GET', `/api/projects/${id}/estimate`) : null,
+      // What QuickBooks holds for this job (null until the job is linked there). The page still opens if this fails.
+      books: canSeeMoney ? api('GET', `/api/projects/${id}/quickbooks`).catch(() => null) : null,
+      // The board's totals for this job, and the job's receipts and their items (which photo has been read, which
+      // items are not on a change order yet). Asked for alongside the rest rather than after it.
+      boardMoney: canSeeMoney && has('payments') ? api('GET', '/api/project-money').then((rows) => rows.find((m) => m.projectId === id) ?? null, () => null) : null,
+      jobRx: canSeeMoney && has('payments') ? api('GET', `/api/projects/${id}/receipt-items`).catch(() => ({ receipts: [], lines: [] })) : { receipts: [], lines: [] },
+    }).map(async ([k, call]) => [k, await call])));
+  jobLoaded = { id, data };
+  const { job, statuses, crew, files, folderFiles, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books, boardMoney, jobRx } = data;
+  // Redrawing after a change keeps the reader where they were. reloadSteps: after a change to the steps only.
   const reload = async () => {
     const y = window.scrollY;
     await jobScreen(me, id);
+    window.scrollTo(0, y);
+  };
+  const reloadSteps = async () => {
+    const y = window.scrollY;
+    await jobScreen(me, id, null, 'steps');
     window.scrollTo(0, y);
   };
   const canEditMoney = me.current.permissions.includes('financials.edit');
@@ -4357,7 +4378,7 @@ async function jobScreen(me, id, message) {
       crewCard(job, crew, canEdit, reload),
       canEdit && textsSentCard(job.id),
     ]],
-    ['schedule', 'To Do', [schedule(job, canEdit, reload, files, crew)]],
+    ['schedule', 'To Do', [schedule(job, canEdit, reloadSteps, files, crew)]],
     (money || documents) && ['money', 'Money', [
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
       ...(estimate && !(money?.contractAmountCents > 0) ? estimateCards(job, estimate, canEditMoney, reload) : []),

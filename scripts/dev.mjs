@@ -10,6 +10,7 @@
 //     two-factor rule from src/auth still run, so the screens behave as they
 //     do in production. Never copy this stand-in into the Worker.
 
+import { readFileSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { PGlite } from '@electric-sql/pglite';
@@ -180,6 +181,13 @@ app.get('/dev/sign-in', (c) => {
   return c.html(`<!doctype html><title>Dev sign-in</title><body style="font-family:system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem"><h1 style="font-size:1.25rem">Dev sign-in (not WorkOS)</h1><p>Choose who to sign in as.</p><ul>${links}</ul></body>`);
 });
 
+// The live site's security headers (public/_headers) on the app's own pages here too, so a screen that relies on
+// something they block, such as an inline style, fails on this machine as it would on the phone.
+const liveHeaders = Object.fromEntries(readFileSync('./public/_headers', 'utf8').split('\n').filter((l) => /^\s+[\w-]+:\s/.test(l)).map((l) => { const [k, ...v] = l.trim().split(': '); return [k, v.join(': ')]; }));
+app.use('/*', async (c, next) => {
+  await next();
+  if ((c.res.headers.get('content-type') ?? '').includes('text/html')) c.res.headers.set('Content-Security-Policy', liveHeaders['Content-Security-Policy']);
+});
 app.use('/*', serveStatic({ root: './public' }));
 // Same as "single-page-application" in wrangler.jsonc: unknown paths such as
 // /invite get the app shell.

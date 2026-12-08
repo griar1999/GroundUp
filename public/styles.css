@@ -1426,11 +1426,6 @@ div.db-tile { cursor: default; }
 .pay-head .link { min-height: 40px; justify-self: auto; }
 
 /* Amount card on a job's Money tab: what the total is made of (contract, change orders). */
-.amt-parts { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 2px 0 6px; }
-.amt-part { display: grid; gap: 0; min-width: 0; }
-.amt-part .jc-lab { padding: 0; }
-.amt-part b { font-size: 16px; font-variant-numeric: tabular-nums; }
-.amt-part > b { min-height: 40px; display: inline-flex; align-items: center; }
 .amt-edit { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 
 /* "Send to" sheet (whoToSend): the client's people as tick rows, each a 44px touch row. */
@@ -1655,3 +1650,35 @@ button.link, a.link { color: var(--green); }
 .cl-step > a { flex: 1 1 auto; min-width: 0; display: grid; color: var(--text); text-decoration: none; padding: 4px 0; }
 .cl-step > a .meta { font-size: 13px; }
 .cl-step .icon-btn { flex: none; border: 0; background: none; box-shadow: none; }
+/* Job To Do: the heading with "4 of 9", the person on each step (a picker for people who may edit), the visible
+   bin, the tags that show what the one-line entry understood, and the Undo toast. Served by schedule() in app.js. */
+.td-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.line .what .sub { display: block; color: var(--muted); font-size: 14px; }
+.line .what .sub span { font-size: 14px; }
+.line .what .who { display: inline-block; color: var(--text); font-weight: 600; border-radius: 6px; }
+.line .what .who.none { color: var(--muted); font-weight: 400; }
+.line .icon-btn.del { color: var(--muted); }
+.line .icon-btn.del:hover { color: var(--danger); }
+.qa-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.qa-tags:empty { display: none; }
+.qa-tag { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 10px; border-radius: 999px; background: var(--soft); color: var(--green); font-size: 14px; font-weight: 700; }
+.qa-tag svg { width: 16px; height: 16px; }
+.toast.undo { pointer-events: auto; display: flex; align-items: center; gap: 14px; text-align: left; }
+.toast.undo button { min-height: 40px; padding: 0 12px; border: 0; border-radius: 10px; background: rgba(255, 255, 255, .16); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+/* Job Money: the strip that says where the job stands (paymentsCard in app.js), and each change order's chain of
+   steps from Priced to Paid. */
+.ms { display: grid; gap: 10px; }
+.ms-hero { display: grid; }
+.ms-hero small, .ms-fig small { color: var(--muted); font-size: 13px; }
+.ms-hero b { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ms-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+@media (min-width: 700px) { .ms-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.ms-fig { display: grid; min-width: 0; }
+.ms-fig b { font-size: 17px; font-variant-numeric: tabular-nums; min-height: 28px; display: inline-flex; align-items: center; }
+.ms-fig .amt-edit { min-height: 40px; justify-content: flex-start; }
+.ms-fig.peach b { color: var(--wash-text); }
+.ms-fig.over b { color: var(--danger); }
+.chain { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.line .what .chain .step { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 600; }
+.line .what .chain .step.ok { background: var(--soft); border-color: var(--soft); color: var(--green); }
+.line .what .chain .step.on { background: var(--wash); border-color: var(--wash); color: var(--wash-text); }

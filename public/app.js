@@ -3154,7 +3154,8 @@ function dateButton(date, time, label, onPick) {
     const [d, t] = input.value.split('T');
     onPick(d ? { dueDate: d, dueTime: t.slice(0, 5) } : { dueDate: null });
   };
-  return el('span', { class: 'date-wrap' }, el('span', { class: 'date-btn', 'aria-hidden': 'true' }, date ? day(date) : '—'), input);
+  // The day, with the time small under it, so the line beside it stays short.
+  return el('span', { class: 'date-wrap' }, el('span', { class: 'date-btn', 'aria-hidden': 'true' }, date ? day(date) : '—', date && time && el('small', {}, clock(time))), input);
 }
 
 /** The heading row of a job card: title, extras, then the add and edit icons. */
@@ -3512,12 +3513,15 @@ function schedule(job, canEdit, reload, files, crew = []) {
     // One tap switches the kind; the date itself still opens its picker.
     const kind = canEdit && !task.isDone && task.dueDate && el('button', { type: 'button', class: noted ? 'kind-chip' : 'kind-chip due', 'aria-label': `${task.title}: the date is ${noted ? 'noted' : 'due'}. Switch to ${noted ? 'due' : 'noted'}.`, onclick: () => patch(task, { dateKind: noted ? 'due' : 'noted' }) }, el('span', {}, noted ? 'Noted' : 'Due'));
     const state = task.dueTime && !task.isDone ? `${word} · ${clock(task.dueTime)}` : word;
+    // Under the name, for people who see the date button (day and time) and the Due/Noted tag: only what those
+    // do not say (Done, Late, Today), so the line stays short.
+    const brief = task.isDone ? 'Done' : late ? 'Late' : task.dueDate === today() ? 'Today' : '';
     // Held, a step's name opens as a box.
     const rowKey = `task:${task.id}`;
     const isEditing = canEdit && editing.has(rowKey);
     const node = el(
       'li',
-      { class: 'line' },
+      { class: 'line step-line' },
       // The bin is in the row, so the row is not slid sideways to delete as other lines are.
       lineSwipe(false, task.title, [
         tick(
@@ -3525,7 +3529,7 @@ function schedule(job, canEdit, reload, files, crew = []) {
           canEdit ? (task.isDone ? `Mark ${task.title} not done` : `Mark ${task.title} done`) : `${task.title}: ${state}`,
           canEdit && (() => patch(task, { isDone: !task.isDone })),
         ),
-        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: 'sub' }, who(task), assigns && canEdit && ' · ', el('span', { class: late ? 'flag' : '' }, state))),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: 'sub' }, who(task), assigns && canEdit && (canEdit ? brief : state) && ' · ', el('span', { class: late ? 'flag' : '' }, canEdit ? brief : state))),
         kind,
         canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
         !task.isDone && iconButton('mail', `E-mail about ${task.title}`, { href: mailAbout(job, task.title) }),
@@ -5086,9 +5090,10 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
   const changeRow = (link.projectId || jobs) && !crew && el(
     'div',
     { class: 'rx-change' },
-    el('label', { class: 'who-row' }, isChange, el('span', {}, el('b', {}, 'Change order'))),
     el('div', { class: 'row rx-sum rx-markup', hidden: true }, el('span', {}, 'Markup (%)'), markup, el('span', { class: 'spacer' }), billed),
   );
+  // "Reimburse me" and "Change order" share one line; the markup opens under them when Change order is ticked.
+  const changeBox = changeRow && el('label', { class: 'who-row' }, isChange, el('span', {}, el('b', {}, 'Change order')));
   const rows = el('div', { class: 'rx-lines', role: 'group', 'aria-label': 'Items' });
   const tag = el('span', { class: 'db-tag' });
   const sum = el('b', {});
@@ -5140,7 +5145,7 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
     el('div', { class: 'row' }, iconButton('plus', 'Add an item', { onclick: () => { addRow(); check(); } }), el('span', { class: 'spacer' })),
     el('div', { class: 'grid-2' }, tax, paidBy || el('span', {})),
     el('div', { class: 'row rx-sum' }, el('span', {}, 'Items + tax '), sum, el('span', { class: 'spacer' }), tag),
-    mineRow,
+    (mineRow || changeBox) && el('div', { class: 'rx-checks' }, mineRow, changeBox),
     changeRow,
     el('div', { class: 'row' }, el('button', { type: 'submit', value: 'save', class: 'primary' }, 'Save'), el('button', { type: 'submit', value: 'cancel', formnovalidate: true }, 'Cancel')),
   );

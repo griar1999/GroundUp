@@ -307,6 +307,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // --- Members and invitations ---------------------------------------------
 
   app.get('/api/members', tenant('members.view', (c, tx) => members.listMembers(tx)));
+  app.get('/api/members/:id/jobs', tenant('members.manage', (c, tx) => members.memberJobs(tx, idParam(c, 'member_not_found'))));
   // Text alerts: which ones the company has on (owner and office), and the texts sent about a job.
   app.get('/api/settings/texts', tenant('settings.manage', (c, tx) => sms.getAlerts(tx, texter)));
   app.put('/api/settings/texts', tenant('settings.manage', async (c, tx) => sms.saveAlerts(tx, await jsonBody(c), texter)));

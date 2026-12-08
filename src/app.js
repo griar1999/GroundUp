@@ -950,7 +950,9 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     // Refuse an oversize upload from its declared length before reading it.
     if (Number(c.req.header('content-length') ?? 0) > folders.MAX_FILE_BYTES) throw new HttpError(400, 'invalid_file', 'Files can be up to 25 MB.');
     const bytes = new Uint8Array(await c.req.arrayBuffer());
-    return folders.addFile(tx, ctx, { kind, id: idParam(c, notFoundCode) }, { folder: c.req.query('folder'), fileName: c.req.query('name'), bytes }, files);
+    // labels: comma-separated label ids for a job file (an old folder name still works and means its label).
+    const labelIds = (c.req.query('labels') ?? '').split(',').filter(Boolean);
+    return folders.addFile(tx, ctx, { kind, id: idParam(c, notFoundCode) }, { folder: c.req.query('folder'), labelIds, fileName: c.req.query('name'), bytes }, files);
   });
   // After a job file is saved, send it (and a few still waiting) to the
   // company's Dropbox if they switched that on. It runs after the upload's own
@@ -980,6 +982,13 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.delete('/api/projects/:id/estimate/lines/:lineId', tenant('financials.edit', (c, tx, ctx) => estimates.removeLine(tx, ctx, idParam(c, 'project_not_found'), lineParam(c))));
 
   app.get('/api/projects/:id/files', tenant('projects.view', (c, tx) => folders.listJobFiles(tx, idParam(c, 'project_not_found'))));
+  // File labels: the list for everyone who sees jobs; Settings people add, change and delete them.
+  const labelParam = (c) => { const id = c.req.param('id'); if (!/^[0-9a-f-]{36}$/i.test(id)) throw new HttpError(404, 'label_not_found'); return id; };
+  app.get('/api/file-labels', tenant('projects.view', (c, tx) => folders.listLabels(tx)));
+  app.post('/api/file-labels', tenant('settings.manage', async (c, tx, ctx) => folders.createLabel(tx, ctx, await jsonBody(c))));
+  app.patch('/api/file-labels/:id', tenant('settings.manage', async (c, tx, ctx) => folders.updateLabel(tx, ctx, labelParam(c), await jsonBody(c))));
+  app.delete('/api/file-labels/:id', tenant('settings.manage', (c, tx, ctx) => folders.deleteLabel(tx, ctx, labelParam(c))));
+  app.put('/api/files/:id/labels', tenant('projects.edit', async (c, tx, ctx) => folders.setFileLabels(tx, ctx, idParam(c, 'file_not_found'), (await jsonBody(c)).labelIds)));
   app.post('/api/projects/:id/files', thenCopy(upload('job', 'project_not_found')));
   // Open to everyone who runs jobs: row-level security leaves out what each may not see.
   app.get('/api/clients/:id/files', tenant('projects.edit', (c, tx) => folders.listClientFiles(tx, idParam(c, 'client_not_found'))));

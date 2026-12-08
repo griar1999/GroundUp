@@ -975,6 +975,7 @@ async function route() {
     if (!section && ['crew', 'guest'].includes(me.current.role)) return await dashboardScreen(me, message);
     if (section === 'reports' || section === 'schedule') return await reportsScreen(me, section === 'reports' ? id : null);
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
+    if (section === 'settings' && id === 'file-labels') return await fileLabelsScreen(me);
     if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'money') return await moneyScreen(me);
@@ -4416,6 +4417,7 @@ async function jobScreen(me, id, message, only = null) {
       crew: api('GET', `/api/projects/${id}/crew`),
       files: api('GET', `/api/projects/${id}/attachments`),
       folderFiles: api('GET', `/api/projects/${id}/files`),
+      fileLabels: api('GET', '/api/file-labels').catch(() => []),
       money: moneyCall('money', 'payments'),
       payments: moneyCall('payments', 'payments'),
       costs: moneyCall('costs', 'payments'),
@@ -4436,7 +4438,7 @@ async function jobScreen(me, id, message, only = null) {
       jobRx: canSeeMoney && has('payments') ? api('GET', `/api/projects/${id}/receipt-items`).catch(() => ({ receipts: [], lines: [] })) : { receipts: [], lines: [] },
     }).map(async ([k, call]) => [k, await call])));
   jobLoaded = { id, data };
-  const { job, statuses, crew, files, folderFiles, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books, boardMoney, jobRx } = data;
+  const { job, statuses, crew, files, folderFiles, fileLabels, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books, boardMoney, jobRx } = data;
   // Redrawing after a change keeps the reader where they were. reloadSteps: after a change to the steps only.
   const reload = async () => {
     const y = window.scrollY;
@@ -4481,7 +4483,7 @@ async function jobScreen(me, id, message, only = null) {
       ...(books ? quickbooksCards(books) : []),
       ...(estimate && money?.contractAmountCents > 0 ? estimateCards(job, estimate, canEditMoney, reload) : []),
     ]],
-    ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, reload)]],
+    ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, fileLabels, reload)]],
     // E-mail whose subject names this job, from the person's own Gmail; a new message starts with the job's name.
     canEdit && ['mail', 'E-mail', [mailCard(`/api/projects/${id}/mail`, `${job.name} - `)]],
     // Without a Money tab (nobody here sees money yet the bid is shown) the estimate keeps a tab of its own.
@@ -5398,14 +5400,15 @@ const FOLDER_FILE_BYTES = 25 * 1024 * 1024;
 // Which folder each Files card is filtered to, by card key ('' or missing = all).
 const filesView = {};
 
-/** Sends one file as its raw bytes; the folder and name ride in the address. */
-async function uploadFile(path, folder, file) {
+/** Sends one file as its raw bytes; the folder (or, for a job, `labels=` ids) and name ride in the address. */
+async function uploadFile(path, folder, file, labelIds = null) {
   const headers = { accept: 'application/json', 'content-type': 'application/octet-stream' };
   const companyId = localStorage.getItem(COMPANY_KEY);
   if (companyId) headers['x-company-id'] = companyId;
   let res;
   try {
-    res = await fetch(`${path}?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file });
+    const where = labelIds ? `labels=${labelIds.map(encodeURIComponent).join(',')}` : `folder=${encodeURIComponent(folder)}`;
+    res = await fetch(`${path}?${where}&name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file });
   } catch {
     throw new ApiError(0, 'offline', 'Tectura could not be reached. Check your connection and try again.');
   }
@@ -5487,26 +5490,174 @@ function filesCard(o) {
   );
 }
 
-/** The Files card of a job, cut to the folders this person's role reaches. */
-function jobFilesCard(me, job, files, documents, reload) {
+// --- Job files with labels ----------------------------------------------------------
+// A job's Files tab: a search box with the labels behind its filter icon, each file with its coloured label tags,
+// and a sheet to tick a file's labels. Labels are the company's own (Settings > File labels). Reads
+// /api/projects/:id/files and /api/file-labels; writes POST /api/projects/:id/files?labels=, PUT /api/files/:id/labels.
+// Who sees a file follows its strictest label, decided by the server (src/services/files.js, 0052).
+
+// Per job: the label being shown ('' all) and the search words.
+const fileView = {};
+
+/** A small coloured tag. Its colour is set through the style object: the live site allows no style attributes. */
+function labelTag(label, attrs = {}) {
+  const tag = el(attrs.onclick ? 'button' : 'span', { ...(attrs.onclick ? { type: 'button' } : {}), class: 'ftag', ...attrs }, label.name);
+  tag.style.setProperty('--tag', label.color);
+  return tag;
+}
+const labelDot = (label) => { const d = el('span', { class: 'fdot', 'aria-hidden': 'true' }); d.style.setProperty('--tag', label.color); return d; };
+
+/** The sheet that ticks a file's labels (one or more), and adds a new one for Settings people. */
+function labelSheet(file, labels, canManage, onSaved) {
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Labels for ${file.fileName}` });
+  const chosen = new Set(file.labelIds);
+  const list = el('div', { class: 'fl-list' });
+  const draw = () => list.replaceChildren(...labels.map((l) => el('label', { class: 'check fl-opt' },
+    el('input', { type: 'checkbox', checked: chosen.has(l.id), onchange: (e) => { if (e.target.checked) chosen.add(l.id); else chosen.delete(l.id); } }),
+    labelDot(l), el('span', {}, l.name), l.access !== 'job' && el('small', {}, l.access === 'money' ? 'Money only' : 'Office only'))));
+  draw();
+  const adding = canManage && el('form', { class: 'row fl-new', onsubmit: async (e) => {
+    e.preventDefault();
+    const name = adding.name.value.trim();
+    if (!name) return;
+    try {
+      const made = await api('POST', '/api/file-labels', { name, color: LABEL_COLORS[labels.length % LABEL_COLORS.length], access: 'job' });
+      labels.push(made); chosen.add(made.id); adding.name.value = ''; draw();
+    } catch (err) { toast(err.message); }
+  } }, el('input', { name: 'name', maxlength: 40, placeholder: 'New label', 'aria-label': 'New label', autocomplete: 'off' }), iconButton('plus', 'Add label', { type: 'submit' }));
+  sheet.append(el('div', { class: 'form' },
+    el('b', {}, `Labels for “${file.fileName}”`),
+    list, adding,
+    el('div', { class: 'row' },
+      el('button', { type: 'button', class: 'primary', onclick: async () => {
+        if (chosen.size === 0) return toast('Choose at least one label.');
+        try { await api('PUT', `/api/files/${file.id}/labels`, { labelIds: [...chosen] }); sheet.close(); await onSaved(); } catch (err) { toast(err.message); }
+      } }, 'Save'),
+      el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel'))));
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
+// The tag colours (the same list the server accepts, LABEL_COLORS in src/services/files.js).
+const LABEL_COLORS = ['#0b57d0', '#0d652d', '#8a4b00', '#a50e3c', '#5b2d90', '#004a77', '#b3261e', '#444746', '#4285f4', '#188038', '#e37400', '#d01884', '#9334e6', '#12b5cb', '#e8710a', '#5f6368'];
+const ACCESS_WORDS = { job: 'Everyone on the job', office: 'Office only', money: 'Money only' };
+
+function jobFilesCard(me, job, files, documents, labels, reload) {
   const can = (p) => me.current.permissions.includes(p);
-  const money = ['bids', 'contracts'];
-  const seen = Object.keys(JOB_FOLDERS).filter((k) => (money.includes(k) ? can('financials.view') : k === 'other' ? can('projects.edit') : true));
-  return filesCard({
-    key: `${job.id}:files`,
-    title: 'Files',
-    bare: true,
-    path: `/api/projects/${job.id}/files`,
-    folders: Object.fromEntries(seen.map((k) => [k, JOB_FOLDERS[k]])),
-    files,
-    canAdd: seen.filter((k) => (money.includes(k) ? can('financials.edit') : true)),
-    // Crew add files but never remove them.
-    canRemove: (f) => (money.includes(f.folder) ? can('financials.edit') : can('projects.edit')),
-    hidden: money,
-    // Signed contracts and change orders are already kept by Documents; they are listed here, not copied.
-    extra: (documents ?? []).filter((d) => d.status === 'signed').map((d) => ({ folder: 'contracts', fileName: d.title, sub: 'Contracts · Signed · Hidden from crew', href: `#/jobs/${job.id}/docs/${d.id}` })),
-    reload,
-  });
+  const view = (fileView[job.id] ??= { label: '', q: '' });
+  const byId = new Map(labels.map((l) => [l.id, l]));
+  // Signed contracts and change orders are already kept by Documents; they are listed here, not copied.
+  const contractsLabel = labels.find((l) => l.legacyFolder === 'contracts');
+  const extra = (documents ?? []).filter((d) => d.status === 'signed').map((d) => ({ fileName: d.title, labelIds: contractsLabel ? [contractsLabel.id] : [], access: 'money', sub: 'Signed', href: `#/jobs/${job.id}/docs/${d.id}` }));
+  const all = [...files, ...extra];
+  const problem = el('div', {});
+  const list = el('ul', { class: 'lines', 'aria-label': 'Files' });
+  // Who may relabel: people who run jobs; money files need money rights too (the server checks again).
+  const mayRelabel = (f) => !f.href && can('projects.edit') && (f.access !== 'money' || can('financials.edit'));
+  const mayRemove = (f) => (f.access === 'money' ? can('financials.edit') : can('projects.edit'));
+  const count = (id) => all.filter((f) => f.labelIds.includes(id)).length;
+
+  const row = (file) => {
+    const tags = file.labelIds.map((id) => byId.get(id)).filter(Boolean);
+    const relabel = mayRelabel(file) ? () => labelSheet(file, labels, can('settings.manage'), reload) : null;
+    const meta = el('span', { class: 'fl-meta' },
+      tags.map((l) => labelTag(l, relabel ? { onclick: (e) => { e.stopPropagation(); relabel(); }, 'aria-label': `${l.name}: change the labels of ${file.fileName}` } : {})),
+      relabel && tags.length === 0 && el('button', { type: 'button', class: 'ftag none', onclick: (e) => { e.stopPropagation(); relabel(); } }, 'Add label'),
+      el('span', {}, [file.sub, file.addedOn && day(file.addedOn), file.access && file.access !== 'job' ? 'Hidden from crew' : file.addedBy].filter(Boolean).join(' · ')));
+    const words = el('div', { class: 'what' }, el('b', { class: 'wrap' }, file.fileName), meta);
+    const mark = el('span', { class: `file-icon ${file.mime === 'application/pdf' || file.href ? 'pdf' : file.mime?.startsWith('image/') ? 'img' : ''}`.trim() }, icon('file'));
+    if (file.href) return el('li', {}, el('a', { class: 'line', href: file.href }, mark, words));
+    const open = () => openFile(`/api/files/${file.id}/file`, file.fileName).catch((err) => problem.replaceChildren(notice(err.message, 'error')));
+    return el('li', {}, lineSwipe(mayRemove(file), file.fileName, [el('div', { class: 'file-open', role: 'button', tabindex: '0', 'aria-label': `Open ${file.fileName}`, onclick: (e) => { if (!e.target.closest('.ftag')) open(); }, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) open(); } }, mark, words)], async () => {
+      if (!confirm(`Remove "${file.fileName}"?`)) return;
+      try { await api('DELETE', `/api/files/${file.id}`); await reload(); } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+    }));
+  };
+
+  const search = el('input', { type: 'search', 'aria-label': 'Search files', value: view.q, oninput: () => { view.q = search.value; draw(); } });
+  const slot = el('span', { class: 'filter-slot' });
+  const draw = () => {
+    if (view.label && !byId.has(view.label)) view.label = '';
+    const q = view.q.trim().toLowerCase();
+    const inLabel = view.label ? all.filter((f) => f.labelIds.includes(view.label)) : all;
+    const shown = q ? inLabel.filter((f) => [f.fileName, ...f.labelIds.map((id) => byId.get(id)?.name ?? '')].some((v) => v.toLowerCase().includes(q))) : inLabel;
+    search.placeholder = view.label ? `Search ${byId.get(view.label).name} · ${inLabel.length}` : `Search files · ${all.length}`;
+    // Every label with its count behind the filter icon; Settings people also get "Edit labels".
+    slot.replaceChildren(filterIcon('Filter by label', [['', `All (${all.length})`], ...labels.map((l) => [l.id, `${l.name} (${count(l.id)})`]), ...(can('settings.manage') ? [['__edit', 'Edit labels…']] : [])], view.label, (v) => { if (v === '__edit') return go('#/settings/file-labels'); view.label = v; draw(); }));
+    list.replaceChildren(...(shown.length ? shown.map(row) : [el('li', { class: 'meta' }, q ? 'No files match.' : 'No files yet.')]));
+  };
+  draw();
+
+  // Adding: the plus opens the file chooser. New files get the label being shown, if this person may add with it;
+  // otherwise Site photos (or the first label everyone on the job sees), which crew may always use.
+  const allowed = (l) => (l.access === 'job' ? true : l.access === 'office' ? can('projects.edit') : can('financials.edit'));
+  const into = () => (view.label && allowed(byId.get(view.label)) ? byId.get(view.label) : labels.find((l) => l.legacyFolder === 'photos' && allowed(l)) ?? labels.find(allowed));
+  const picker = el('input', { type: 'file', multiple: true, hidden: true, accept: CLIP_TYPES, 'aria-label': 'Files', onchange: async () => {
+    const label = into();
+    if (!label) return;
+    try {
+      for (const chosen of picker.files) {
+        const file = await shrinkPhoto(chosen);
+        if (file.size > FOLDER_FILE_BYTES) throw new Error(`${file.name} is over 25 MB.`);
+        await uploadFile(`/api/projects/${job.id}/files`, null, file, [label.id]);
+      }
+      toast(`Saved as ${label.name}`);
+      await reload();
+    } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+  } });
+  return el('section', { class: 'card files-card', 'aria-label': 'Files' },
+    el('div', { class: 'search-wrap' }, search, slot),
+    problem,
+    list,
+    into() && el('div', { class: 'quick-add' }, picker, el('button', { type: 'button', class: 'qa-words', onclick: () => picker.click() }, 'Add a file'), iconButton('plus', 'Add files', { onclick: () => picker.click() })));
+}
+
+/**
+ * Settings > File labels: the company's labels, each with its tag, who sees files with it, rename, a colour
+ * from the palette and delete; and New label. POST/PATCH/DELETE /api/file-labels. Deleting a label takes it
+ * off every file but never makes a file easier to see.
+ */
+async function fileLabelsScreen(me, editing) {
+  if (!me.current.permissions.includes('settings.manage')) return go('#/jobs');
+  const labels = await api('GET', '/api/file-labels');
+  const again = (id = null) => fileLabelsScreen(me, id);
+  const form = (l) => {
+    let color = l?.color ?? LABEL_COLORS[labels.length % LABEL_COLORS.length];
+    const swatches = el('div', { class: 'fl-pal', role: 'radiogroup', 'aria-label': 'Colour' });
+    const drawPal = () => swatches.replaceChildren(...LABEL_COLORS.map((c) => { const b = el('button', { type: 'button', class: 'fl-sw', role: 'radio', 'aria-checked': String(c === color), 'aria-label': `Colour ${c}`, onclick: () => { color = c; drawPal(); } }); b.style.setProperty('--tag', c); return b; }));
+    drawPal();
+    const f = el('form', { class: 'form', onsubmit: (e) => {
+      e.preventDefault();
+      submitting(f, async () => {
+        const body = { name: f.name.value, color, access: f.access.value };
+        if (l) await api('PATCH', `/api/file-labels/${l.id}`, body); else await api('POST', '/api/file-labels', body);
+        toast('Saved');
+        await again();
+      });
+    } },
+    el('b', {}, l ? `Edit “${l.name}”` : 'New label'),
+    el('label', {}, 'Name', el('input', { name: 'name', required: true, maxlength: 40, value: l?.name ?? '', autocomplete: 'off' })),
+    swatches,
+    el('label', {}, 'Who sees files with this label', el('select', { name: 'access' }, Object.entries(ACCESS_WORDS).map(([v, w]) => el('option', { value: v, selected: v === (l?.access ?? 'job') }, w)))),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => again() }, 'Cancel')),
+    l && el('button', { type: 'button', class: 'link danger', onclick: async () => {
+      if (!confirm(`Delete the label "${l.name}"? It comes off every file; the files stay, and keep who can see them.`)) return;
+      try { await api('DELETE', `/api/file-labels/${l.id}`); toast('Label deleted'); await again(); } catch (err) { toast(err.message); }
+    } }, icon('trash'), 'Delete label'));
+    return el('section', { class: 'card' }, f);
+  };
+  const open = editing === 'new' ? 'new' : labels.find((l) => l.id === editing);
+  show(
+    header('File labels', me, { href: '#/settings', label: 'Settings' }),
+    nav('settings'),
+    el('main', { class: 'main' },
+      el('section', { class: 'card', 'aria-label': 'File labels' },
+        el('ul', { class: 'lines' }, labels.map((l) => el('li', {}, el('button', { type: 'button', class: 'line as-row fl-row', onclick: () => again(l.id) }, labelDot(l), labelTag(l), el('small', {}, ACCESS_WORDS[l.access]), icon('pencil'))))),
+        el('button', { type: 'button', class: 'link', onclick: () => again('new') }, icon('plus'), 'New label')),
+      open && form(open === 'new' ? null : open)),
+  );
 }
 
 // --- Contracts and change orders (same audience as the money) -----------------
@@ -7247,6 +7398,7 @@ async function settingsScreen(me, message, jumpTo) {
     ['company', 'Company', 'Name, logo, address, modules and text alerts.', cardsOf.company],
     ['jobs', 'Job steps', 'Statuses, phases, types and the steps every new job starts with.', cardsOf.jobs],
     ['money', 'Money', [invoicing && 'Invoicing', milestones && 'milestone payments', has('checks') && 'the check register'].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase()).concat('.') || 'Money settings.', cardsOf.money.filter(Boolean)],
+    ['file-labels', 'File labels', 'The labels on job files: names, colours and who sees them.', null, '#/settings/file-labels'],
     has('documents') && ['templates', 'Templates', 'Change order, invoice and e-mail wording.', null, '#/settings/templates'],
     me.current.permissions.includes('members.view') && ['team', 'Team', 'People, roles and who sees money.', null, '#/team'],
     ['connections', 'Connections', `QuickBooks, Gmail, Google Drive, Dropbox${connected ? ` · ${connected} connected` : ''}.`, connectionsPanel(linked)],

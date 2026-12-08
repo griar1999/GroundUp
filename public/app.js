@@ -2166,22 +2166,49 @@ function jobGrid(job, money, may, redraw, estimate) {
     )),
   )))));
   if (may.edit) {
-    // The last row is a box for a new step: Enter or the plus adds it (POST /api/projects/:id/tasks).
+    // The last row adds a step, in the same columns as the steps above it: its name, its date and its files.
+    // Enter or the plus saves it (POST /api/projects/:id/tasks, then each file to /api/projects/:id/attachments).
     const input = el('input', { 'aria-label': `New step for ${job.name}`, placeholder: 'Add a step', maxlength: '200' });
+    const when = el('input', { type: 'date', 'aria-label': `Date of the new step for ${job.name}` });
+    const picked = el('span', { class: 'jc-clip', hidden: true });
+    const filePick = el('input', { type: 'file', multiple: true, hidden: true, accept: 'image/*,application/pdf', 'aria-label': `Files for the new step for ${job.name}`, onchange: () => {
+      picked.hidden = filePick.files.length === 0;
+      picked.replaceChildren(icon('clip'), String(filePick.files.length));
+    } });
     const add = async () => {
       const title = input.value.trim();
       if (!title) return input.focus();
       try {
-        held.tasks.push(await api('POST', `/api/projects/${job.id}/tasks`, { title }));
+        const task = await api('POST', `/api/projects/${job.id}/tasks`, { title, dueDate: when.value || null, dueTime: null });
+        held.tasks.push(task);
         recountSteps(job, held.tasks);
         jobsView.typing = job.id;
+        // The step is saved first; a file that will not attach is said so and the rest carry on.
+        for (const file of [...filePick.files].slice(0, 10)) {
+          try {
+            await api('POST', `/api/projects/${job.id}/attachments`, { ownerKind: 'task', ownerId: task.id, fileName: file.name, fileBase64: await fileBase64(file) });
+            held.files.push({ taskId: task.id });
+          } catch (err) {
+            toast(`${file.name}: ${err.message}`);
+          }
+        }
       } catch (err) {
         toast(err.message);
       }
       redraw();
     };
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
-    rows.push(el('tr', { class: 'add' }, el('td', {}), el('td', { colspan: '5' }, input), el('td', { class: 'acts' }, el('span', {}, iconButton('plus', `Add step to ${job.name}`, { onclick: add })))));
+    for (const box of [input, when]) box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    rows.push(el(
+      'tr',
+      { class: 'add' },
+      el('td', {}),
+      el('td', {}, input),
+      el('td', {}, when),
+      el('td', {}),
+      el('td', {}),
+      el('td', {}, el('span', { class: 'add-files' }, iconButton('clip', `Attach files to the new step for ${job.name}`, { onclick: () => filePick.click() }), picked, filePick)),
+      el('td', { class: 'acts' }, el('span', {}, iconButton('plus', `Add step to ${job.name}`, { onclick: add }))),
+    ));
     if (jobsView.typing === job.id) {
       jobsView.typing = null;
       setTimeout(() => input.focus(), 0);

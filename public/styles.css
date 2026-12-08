@@ -1511,3 +1511,7 @@ div.db-tile { cursor: default; }
 /* Reconcile: what became of each file of a bulk upload. A saved one links to its statement in the page's own colours. */
 section[aria-label="Upload results"] .lines { list-style: none; margin: 8px 0 0; padding: 0; }
 section[aria-label="Upload results"] a.what { color: inherit; text-decoration: none; }
+
+/* Jobs board, the "add a step" row: step, date and files sit in the columns of the steps above. */
+.jb-inner tr.add input[type="date"] { max-width: 170px; min-height: 40px; }
+.jb-inner tr.add .add-files { display: inline-flex; align-items: center; gap: 4px; }

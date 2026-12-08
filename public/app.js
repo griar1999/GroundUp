@@ -1229,6 +1229,16 @@ function iconButton(name, label, attrs = {}) {
     : el('button', { type: 'button', ...attrs, ...base }, icon(name));
 }
 
+/**
+ * A filter icon that sits inside a search box: tapping it opens the phone's own list of choices straight away (the
+ * select lies invisibly over the icon), so the choices take no room on screen. It turns green when a choice other
+ * than the first is picked. `options`: [[value, label], ...].
+ */
+function filterIcon(label, options, value, onPick) {
+  const pick = el('select', { 'aria-label': label, onchange: () => onPick(pick.value) }, options.map(([v, words]) => el('option', { value: v, selected: v === value }, words)));
+  return el('span', { class: `icon-btn pick-over filter-pick${value !== options[0]?.[0] ? ' on' : ''}`, title: label }, icon('filter'), pick);
+}
+
 /** A label chip tinted with the label's own color, as on the board. */
 function tintChip(label) {
   if (!label) return null;
@@ -2445,9 +2455,10 @@ async function jobsScreen(me, message) {
       toast(err.message);
     }
   };
-  // The statuses as chips that stay in view (the competitor research: hidden filters were the top complaint).
-  // Archived jobs are a separate list from the server, so its chip loads the screen again; a status only redraws.
-  const chips = el('div', { class: 'jb-chips', role: 'group', 'aria-label': 'Status' });
+  // The statuses behind a filter icon in the search box (a row of chips slid sideways on a phone). The box's
+  // placeholder says which one is showing and how many. Archived jobs are a separate list from the server, so
+  // choosing it loads the screen again; a status only redraws.
+  const filterSlot = el('span', { class: 'filter-slot' });
   const pickFilter = (key) => {
     const wantArchived = key === 'archived';
     if (!wantArchived) jobsView.filter = key;
@@ -2495,13 +2506,12 @@ async function jobsScreen(me, message) {
     const count = (key) => found.filter(matches(key)).length;
     // In the archive every archived job shows together, so the statuses carry no counts there.
     const old = jobsView.archived;
-    // Each chip carries its count; "Needs attention" turns peach when anything is late.
-    const chip = (key, label, n, extra = '') => el('button', { type: 'button', class: `jb-chip${extra}`, 'aria-pressed': String(key === 'archived' ? old : !old && !q && jobsView.filter === key), onclick: () => pickFilter(key) }, label, n !== null && el('span', { class: 'n' }, String(n)));
-    chips.replaceChildren(
-      ...entries.map(([key, label]) => chip(key, label, old ? null : count(key), key === 'attention' && !old && count('attention') > 0 ? ' late' : '')),
-      chip('archived', 'Archived', old ? found.length : null),
-    );
+    // Each choice carries its count; the icon shows a red dot when anything needs attention.
     const current = entries.find(([key]) => key === jobsView.filter);
+    const pickIcon = filterIcon('Status', [...entries.map(([key, label]) => [key, old ? label : `${label} (${count(key)})`]), ['archived', old ? `Archived (${found.length})` : 'Archived']], old ? 'archived' : jobsView.filter, pickFilter);
+    pickIcon.classList.toggle('flagged', !old && count('attention') > 0);
+    filterSlot.replaceChildren(pickIcon);
+    search.placeholder = old ? `Search archived jobs · ${found.length}` : jobsView.filter === 'active' ? `Search jobs, clients, cities · ${count('active')}` : `Search ${current?.[1] ?? ''} · ${count(jobsView.filter)}`;
     const shown = q || old ? found : found.filter(matches(jobsView.filter));
     if (jobsView.view === 'calendar') return drawCalendar(shown);
     if (jobsView.view === 'board') return drawBoard(shown, q || old ? null : jobsView.filter === 'active' ? boardGroups.filter((g) => !finished.has(g.id)) : null);
@@ -2680,7 +2690,7 @@ async function jobsScreen(me, message) {
       el(
         'div',
         { class: 'toolbar' },
-        el('span', { class: 'search-wrap' }, search),
+        el('span', { class: 'search-wrap' }, search, filterSlot),
         // On a phone this floats at the bottom right, within reach of the thumb.
         reviewChip,
         rx.picker,
@@ -2689,7 +2699,6 @@ async function jobsScreen(me, message) {
           ? iconButton('plus', 'Add', { class: 'primary fab', onclick: () => addSheet(rx.open, jobs.filter((j) => !finished.has(j.groupId)), () => route()) })
           : iconButton('camera', 'Receipt', { class: 'primary fab', onclick: rx.open })),
       ),
-      chips,
       viewRow,
       board,
     ),
@@ -6309,7 +6318,8 @@ async function dashboardScreen(me, message, loaded) {
       message,
       el('h1', { class: 'hm-hello' }, greeting),
       el('section', { class: 'card hm-card', 'aria-label': 'My work' },
-        el('div', { class: 'hm-tiles', style: `grid-template-columns:repeat(${tiles.length},minmax(0,1fr))` }, tiles),
+        // One row of tiles. The column count is a class: the live site's content rules do not allow inline styles.
+        el('div', { class: `hm-tiles n${tiles.length}` }, tiles),
         el('div', { class: 'hm-list' }, lists[dashView.tile]()),
       ),
       money && el('section', { class: 'card hm-card', 'aria-label': 'Received and revenue' },
@@ -6412,15 +6422,16 @@ async function checksScreen(me, message) {
     });
   };
 
-  // One filter per job that has checks, plus "No job" when some are untagged.
+  // One choice per job that has checks, plus "No job" when some are untagged, behind a filter icon in the search box.
   const jobsWithChecks = [...new Map(checks.filter((c) => c.projectId).map((c) => [c.projectId, c.projectName])).entries()];
-  const filter = (key, label, flagged) =>
-    el('button', { type: 'button', class: flagged ? 'filter flagged' : 'filter', 'aria-pressed': String(checksView.job === key), onclick: () => { checksView.job = key; redraw(); } }, label);
+  const jobPick = (jobsWithChecks.length > 0 || checks.some((c) => !c.projectId)) && filterIcon('Job', [['', 'All jobs'], ...jobsWithChecks, ...(checks.some((c) => !c.projectId) ? [['none', 'No job']] : [])], checksView.job, (v) => { checksView.job = v; redraw(); });
+  const chosen = checksView.job === 'none' ? 'No job' : jobsWithChecks.find(([id]) => id === checksView.job)?.[1];
 
   const search = el('input', {
     type: 'search',
     value: checksView.query,
-    placeholder: 'Search payee, check #, invoice',
+    // The placeholder names the job chosen behind the filter icon.
+    placeholder: chosen ? `${chosen} · search payee, check #` : 'Search payee, check #, invoice',
     'aria-label': 'Search checks',
     oninput: () => {
       checksView.query = search.value;
@@ -6479,16 +6490,8 @@ async function checksScreen(me, message) {
       'main',
       { class: 'main' },
       message,
-      el('div', { class: 'toolbar' }, search, canEdit && iconButton('plus', 'Add a check', { class: 'primary', 'aria-pressed': String(checksView.adding), onclick: () => { checksView.adding = !checksView.adding; checksView.editing = null; redraw(); } })),
+      el('div', { class: 'toolbar' }, el('span', { class: 'search-wrap' }, search, jobPick), canEdit && iconButton('plus', 'Add a check', { class: 'primary', 'aria-pressed': String(checksView.adding), onclick: () => { checksView.adding = !checksView.adding; checksView.editing = null; redraw(); } })),
       canEdit && checksView.adding && el('section', { class: 'card', 'aria-label': 'Add a check' }, checkForm({ projectId: checksView.job && checksView.job !== 'none' ? checksView.job : null }, jobs, done)),
-      (jobsWithChecks.length > 0 || checks.some((c) => !c.projectId)) &&
-        el(
-          'div',
-          { class: 'filters', role: 'group', 'aria-label': 'Show' },
-          filter('', 'All jobs'),
-          jobsWithChecks.map(([id, name]) => filter(id, name)),
-          checks.some((c) => !c.projectId) && filter('none', 'No job', true),
-        ),
       problem,
       list,
     ),

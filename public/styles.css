@@ -1718,3 +1718,18 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .line .what span.chain { margin-top: 6px; }
 .line .what .chain span.step { margin-top: 0; line-height: 1.4; }
 .line .what .sub span { margin-top: 0; }
+/* A filter icon inside the search box (filterIcon in app.js): Jobs' statuses and Checks' jobs, so no row of chips
+   slides sideways on a phone. Green when a filter is on; a red dot when a job needs attention. */
+.search-wrap > input[type="search"] { padding-right: 48px; }
+.search-wrap .filter-pick, .search-wrap .filter-slot { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); }
+.search-wrap .filter-slot .filter-pick { position: relative; right: auto; top: auto; transform: none; }
+.filter-pick { border: 0; background: none; box-shadow: none; color: var(--muted); }
+.filter-pick.on { color: #fff; background: var(--green); border-radius: 10px; }
+.filter-pick.flagged::after { content: ""; position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+/* Home: the three tiles on one line, compact, as in the mock-up and Tobi. */
+.hm-tiles.n1 { grid-template-columns: minmax(0, 1fr); }
+.hm-tiles.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.hm-tiles.n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hm-tiles .hm-tile { padding: 8px 4px; gap: 4px; min-height: 64px; align-content: center; }
+.hm-tiles .hm-tile b { font-size: 15px; }
+.hm-tiles .hm-pill { font-size: 12px; padding: 2px 8px; white-space: nowrap; }

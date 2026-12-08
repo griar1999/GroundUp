@@ -3371,10 +3371,13 @@ function schedule(job, canEdit, reload, files, crew = []) {
 
   const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
 
-  // Everyone active in the company can be given a step; those on the job come first.
-  const people = [...crew].sort((a, b) => Number(b.assigned) - Number(a.assigned));
+  // Everyone active in the company can be given a step; those on the job come first. Steps carry a person only
+  // once the server has the assignee column (migration 0051); until then the person picker and "@name" stay off.
+  const assigns = job.tasks.some((t) => 'assigneeId' in t);
+  const people = assigns ? [...crew].sort((a, b) => Number(b.assigned) - Number(a.assigned)) : [];
   // The person on a step, shown first in its line ("Adi · Due Fri"); people who may edit pick another there.
   const who = (task) => {
+    if (!assigns) return null;
     const name = task.assigneeName ?? (canEdit ? 'Unassigned' : '');
     if (!canEdit) return name && el('span', {}, name, ' · ');
     const pick = el('select', { 'aria-label': `Who does ${task.title}`, onchange: () => patch(task, { assigneeId: pick.value || null }) },
@@ -3404,7 +3407,7 @@ function schedule(job, canEdit, reload, files, crew = []) {
           canEdit ? (task.isDone ? `Mark ${task.title} not done` : `Mark ${task.title} done`) : `${task.title}: ${state}`,
           canEdit && (() => patch(task, { isDone: !task.isDone })),
         ),
-        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: 'sub' }, who(task), canEdit && ' · ', el('span', { class: late ? 'flag' : '' }, state))),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: 'sub' }, who(task), assigns && canEdit && ' · ', el('span', { class: late ? 'flag' : '' }, state))),
         kind,
         canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
         !task.isDone && iconButton('mail', `E-mail about ${task.title}`, { href: mailAbout(job, task.title) }),

@@ -73,8 +73,7 @@ const PROJECT_COLUMNS = `
 // "dateKind": what the step's date means (0043). 'due' is a reminder or deadline (it can be late and
 // shows on the Dashboard); 'noted' only records when something happened and is never late.
 const TASK_COLUMNS = `id, title, is_done AS "isDone", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", to_char(due_time, 'HH24:MI') AS "dueTime", date_kind AS "dateKind", sort_order AS "sortOrder",
-  order_status AS "orderStatus", (title ~* '(floor|fixture|deliver)' OR title ~* '^order') AS "tracksOrder",
-  assigned_to AS "assigneeId", (SELECT COALESCE(NULLIF(u.full_name, ''), u.email) FROM users u WHERE u.id = assigned_to) AS "assigneeName"`;
+  order_status AS "orderStatus", (title ~* '(floor|fixture|deliver)' OR title ~* '^order') AS "tracksOrder"`;
 const ORDER_STATUSES = ['paid', 'ordered', 'in_transit', 'delivered'];
 
 function invalid(message) {
@@ -297,39 +296,28 @@ function cleanTitle(title) {
   return value;
 }
 
-/** A step's person (0051): null, or an active member of this company. Row-level security limits memberships to this company. */
-async function cleanAssignee(tx, assigneeId) {
-  if (assigneeId === undefined || assigneeId === null || assigneeId === '') return assigneeId === undefined ? undefined : null;
-  if (!UUID.test(String(assigneeId)) || (await tx.query("SELECT 1 FROM memberships WHERE user_id = $1 AND status = 'active'", [assigneeId])).rows.length === 0) {
-    throw new HttpError(400, 'invalid_task', 'Choose someone on your team.');
-  }
-  return assigneeId;
-}
-
-export async function addTask(tx, ctx, projectId, { title, dueDate, dueTime, assigneeId }) {
+export async function addTask(tx, ctx, projectId, { title, dueDate, dueTime }) {
   const clean = cleanTitle(title);
   const when = cleanWhen(dueDate ?? null, dueTime) ?? { date: null, time: null };
-  const who = (await cleanAssignee(tx, assigneeId)) ?? null;
   // The job must be visible to this company before anything is attached to it.
   if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0) {
     throw new HttpError(404, 'project_not_found');
   }
   // New items go to the end of the list.
   const { rows } = await tx.query(
-    `INSERT INTO project_tasks (company_id, project_id, title, due_date, due_time, assigned_to, sort_order)
-     VALUES ($1, $2, $3, $4, $5::time, $6, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_tasks WHERE project_id = $2))
+    `INSERT INTO project_tasks (company_id, project_id, title, due_date, due_time, sort_order)
+     VALUES ($1, $2, $3, $4, $5::time, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_tasks WHERE project_id = $2))
      RETURNING ${TASK_COLUMNS}`,
-    [ctx.companyId, projectId, clean, when.date, when.time, who],
+    [ctx.companyId, projectId, clean, when.date, when.time],
   );
   return rows[0];
 }
 
-export async function updateTask(tx, id, { title, isDone, dueDate, dueTime, orderStatus, dateKind, assigneeId }) {
+export async function updateTask(tx, id, { title, isDone, dueDate, dueTime, orderStatus, dateKind }) {
   if (dateKind !== undefined && !['due', 'noted'].includes(dateKind)) throw new HttpError(400, 'invalid_task', 'A date is either due or noted.');
   if (isDone !== undefined && typeof isDone !== 'boolean') throw new HttpError(400, 'invalid_task', 'Done must be true or false.');
   if (orderStatus !== undefined && orderStatus !== null && !ORDER_STATUSES.includes(orderStatus)) throw new HttpError(400, 'invalid_task', 'Choose paid, ordered, in transit or delivered.');
   const when = cleanWhen(dueDate, dueTime);
-  const who = await cleanAssignee(tx, assigneeId);
   // A delivered order is a finished step: nobody should have to tick it as well.
   const done = orderStatus === 'delivered' ? true : isDone ?? null;
   const { rows } = await tx.query(
@@ -339,10 +327,9 @@ export async function updateTask(tx, id, { title, isDone, dueDate, dueTime, orde
         due_time = CASE WHEN $4 THEN $6::time ELSE due_time END,
         -- A date someone picks is a reminder ('due') unless the same request says otherwise; the kind alone can be switched too.
         date_kind = COALESCE($9, CASE WHEN $4 THEN 'due' ELSE date_kind END),
-        order_status = CASE WHEN $7 THEN $8 ELSE order_status END,
-        assigned_to = CASE WHEN $10 THEN $11::uuid ELSE assigned_to END
+        order_status = CASE WHEN $7 THEN $8 ELSE order_status END
       WHERE id = $1 RETURNING ${TASK_COLUMNS}`,
-    [id, title === undefined ? null : cleanTitle(title), done, when !== undefined, when?.date ?? null, when?.time ?? null, orderStatus !== undefined, orderStatus ?? null, dateKind ?? null, who !== undefined, who ?? null],
+    [id, title === undefined ? null : cleanTitle(title), done, when !== undefined, when?.date ?? null, when?.time ?? null, orderStatus !== undefined, orderStatus ?? null, dateKind ?? null],
   );
   if (rows.length === 0) throw new HttpError(404, 'task_not_found');
   return rows[0];

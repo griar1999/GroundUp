@@ -505,7 +505,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   app.post('/api/projects/:id/tasks', tenant('projects.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
-    const task = await projects.addTask(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, dueDate: body.dueDate, dueTime: body.dueTime, assigneeId: body.assigneeId });
+    const task = await projects.addTask(tx, ctx, idParam(c, 'project_not_found'), { title: body.title, dueDate: body.dueDate, dueTime: body.dueTime });
     if (task?.dueDate && sms.isDelivery(task.title)) c.set('after', () => text(ctx.companyId, 'delivery_scheduled', { projectId: c.req.param('id'), values: { step: task.title, date: textDay(task.dueDate) }, occasion: `${task.id}:${task.dueDate}` }));
     return task;
   }));
@@ -522,7 +522,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const { task, step } = await withTenant(db, ctx, async (tx) => {
       // A delivered order ticks its step too, so it counts as a tick here.
       const before = (body.isDone === true || body.orderStatus === 'delivered') && ctx.modules.includes('invoicing') ? await invoices.stepOfTask(tx, id) : null;
-      const task = await projects.updateTask(tx, id, { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime, orderStatus: body.orderStatus, dateKind: body.dateKind, assigneeId: body.assigneeId });
+      const task = await projects.updateTask(tx, id, { title: body.title, isDone: body.isDone, dueDate: body.dueDate, dueTime: body.dueTime, orderStatus: body.orderStatus, dateKind: body.dateKind });
       // A delivery given a date (or a new date): the client is told, once per date.
       const delivery = body.dueDate && task.dueDate && !task.isDone && sms.isDelivery(task.title) ? (await tx.query('SELECT project_id AS "projectId" FROM project_tasks WHERE id = $1', [id])).rows[0] : null;
       return { task, step: before && !before.wasDone ? before : null, delivery };

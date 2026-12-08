@@ -563,7 +563,9 @@ async function installApp() {
 let flash = null;
 /** Board filters, kept while moving between screens so a search is not lost. */
 // open: job ids whose card is opened; later: those showing their later payments; detail: what an opened card loaded.
-const jobsView = { archived: false, query: '', filter: '', open: new Set(), later: new Set(), detail: new Map(), dragging: null, typing: null };
+// view: how the Jobs screen lays the jobs out (list, board or calendar), kept on this device between visits.
+// week: the Monday the calendar shows, "YYYY-MM-DD".
+const jobsView = { archived: false, query: '', filter: '', view: localStorage.getItem('tectura.jobsView') || 'list', week: '', open: new Set(), later: new Set(), detail: new Map(), dragging: null, typing: null };
 // The computer board's optional columns. Which ones a person has switched off is remembered on their own device
 // (localStorage), since it is a matter of taste and screen width, not company data. Job and the icons always show.
 const JOB_COLUMNS = [['date', 'Const. date'], ['pm', 'PM'], ['city', 'City'], ['signature', 'Signature'], ['payment', 'Payment'], ['phase', 'Phase'], ['next', 'Next to do']];
@@ -1049,6 +1051,7 @@ const ICONS = {
   pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
   left: 'M15 6l-6 6 6 6',
+  chevRight: 'M9 6l6 6-6 6',
   jobs: 'M4 8h16v11H4zM9 8V5h6v3',
   calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
   person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
@@ -2291,30 +2294,39 @@ async function jobsScreen(me, message) {
       toast(err.message);
     }
   };
-  // One icon instead of a row of pills: tapping it opens the phone's own
-  // picker, because the (invisible) select sits exactly on top of the icon.
-  const showing = el('p', { class: 'showing', 'aria-live': 'polite' });
-  const filterPick = el('select', {
-    'aria-label': 'Status',
-    onchange: () => {
-      // Archived jobs are a separate list from the server, so choosing it
-      // (or leaving it) loads the screen again; a status only redraws.
-      const wantArchived = filterPick.value === 'archived';
-      if (!wantArchived) jobsView.filter = filterPick.value;
-      jobsView.query = '';
-      if (wantArchived !== jobsView.archived) {
-        jobsView.archived = wantArchived;
-        return go('#/jobs');
-      }
-      search.value = '';
+  // The statuses as chips that stay in view (the competitor research: hidden filters were the top complaint).
+  // Archived jobs are a separate list from the server, so its chip loads the screen again; a status only redraws.
+  const chips = el('div', { class: 'jb-chips', role: 'group', 'aria-label': 'Status' });
+  const pickFilter = (key) => {
+    const wantArchived = key === 'archived';
+    if (!wantArchived) jobsView.filter = key;
+    jobsView.query = '';
+    if (wantArchived !== jobsView.archived) {
+      jobsView.archived = wantArchived;
+      return go('#/jobs');
+    }
+    search.value = '';
+    draw();
+  };
+  // List, Board or Calendar: the same jobs, the same chips and search.
+  const views = [['list', 'List'], ['board', 'Board'], ['calendar', 'Calendar']];
+  if (!views.some(([k]) => k === jobsView.view)) jobsView.view = 'list';
+  const viewRow = el('div', { class: 'jb-views', role: 'group', 'aria-label': 'View' }, views.map(([key, label]) => el('button', {
+    type: 'button',
+    'aria-pressed': String(jobsView.view === key),
+    onclick: (e) => {
+      jobsView.view = key;
+      localStorage.setItem('tectura.jobsView', key);
+      viewRow.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === e.currentTarget)));
       draw();
     },
-  });
-  const filterWrap = el('span', { class: 'icon-btn pick-over', title: 'Status' }, icon('filter'), filterPick);
+  }, label)));
+  // The calendar's steps (GET /api/schedule: every dated step not yet done), asked for the first time it is shown.
+  let schedule = null;
 
-  // The company's statuses are the choices behind the filter icon, plus "Needs
-  // attention" for anything late. One status shows at a time, so a phone
-  // screen holds jobs, not headings. A search looks through every group.
+  // The company's statuses are the chips, plus "Needs attention" for anything
+  // late. One status shows at a time; a search looks through every group.
+  // List, board and calendar all draw from the jobs chosen here.
   const draw = () => {
     const q = jobsView.query.trim().toLowerCase();
     const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm].some((v) => v.toLowerCase().includes(q)));
@@ -2325,19 +2337,21 @@ async function jobsScreen(me, message) {
     // Archived), so the first screen is the work in hand.
     if (!keys.includes(jobsView.filter)) jobsView.filter = 'active';
     const matches = (key) => (j) => (key === 'active' ? !finished.has(j.groupId) : key === 'attention' ? needsLook(j) : key === 'none' ? !inGroup(j) : j.groupId === key);
-    // The statuses live behind the filter icon; the line under the toolbar says which one is showing.
-    const entries = [['active', 'Active'], ...byLabel(boardGroups).map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
+    // The chips, in the order set in Settings.
+    const entries = [['active', 'Active'], ...boardGroups.map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
     const count = (key) => found.filter(matches(key)).length;
     // In the archive every archived job shows together, so the statuses carry no counts there.
     const old = jobsView.archived;
-    filterPick.replaceChildren(
-      ...entries.map(([key, label]) => el('option', { value: key, selected: !old && !q && jobsView.filter === key }, old ? label : `${label} (${count(key)})`)),
-      el('option', { value: 'archived', selected: old }, old ? `Archived (${found.length})` : 'Archived'),
+    // Each chip carries its count; "Needs attention" turns peach when anything is late.
+    const chip = (key, label, n, extra = '') => el('button', { type: 'button', class: `jb-chip${extra}`, 'aria-pressed': String(key === 'archived' ? old : !old && !q && jobsView.filter === key), onclick: () => pickFilter(key) }, label, n !== null && el('span', { class: 'n' }, String(n)));
+    chips.replaceChildren(
+      ...entries.map(([key, label]) => chip(key, label, old ? null : count(key), key === 'attention' && !old && count('attention') > 0 ? ' late' : '')),
+      chip('archived', 'Archived', old ? found.length : null),
     );
-    filterWrap.classList.toggle('flagged', !old && count('attention') > 0);
     const current = entries.find(([key]) => key === jobsView.filter);
-    showing.replaceChildren(q ? 'Search results' : old ? 'Archived' : current?.[1] ?? '', el('span', { class: 'count' }, String(q || old ? found.length : count(jobsView.filter))));
     const shown = q || old ? found : found.filter(matches(jobsView.filter));
+    if (jobsView.view === 'calendar') return drawCalendar(shown);
+    if (jobsView.view === 'board') return drawBoard(shown, q || old ? null : jobsView.filter === 'active' ? boardGroups.filter((g) => !finished.has(g.id)) : null);
     if (shown.length === 0) {
       const text = jobs.length === 0
         ? jobsView.archived
@@ -2373,10 +2387,106 @@ async function jobsScreen(me, message) {
     board.replaceChildren(...shown.map(card));
   };
 
+  // Board: one column per status, the jobs in queue order. Dragging a card to another column, or choosing from the
+  // status on the card (phones, keyboards), changes the job's status (PATCH /api/projects/:id groupId).
+  // `columns`: every column to show, empty ones included so a job can be dropped there; null shows only those in use.
+  const drawBoard = (shown, columns) => {
+    const lists = (columns ?? boardGroups.filter((g) => shown.some((j) => j.groupId === g.id))).map((g) => [g.id, g.label, shown.filter((j) => j.groupId === g.id)]);
+    const loose = shown.filter((j) => !inGroup(j));
+    if (loose.length > 0) lists.push(['', 'No status', loose]);
+    const setStatus = async (job, groupId) => {
+      if ((job.groupId ?? '') === groupId) return;
+      const before = job.groupId;
+      job.groupId = groupId || null;
+      draw();
+      try {
+        await api('PATCH', `/api/projects/${job.id}`, { groupId: groupId || null });
+        toast(`${job.name}: ${labelById(labels, groupId)?.label ?? 'No status'}`);
+      } catch (err) {
+        job.groupId = before;
+        draw();
+        toast(err.message);
+      }
+    };
+    const card = (job) => {
+      const status = canEdit && !jobsView.archived && el('select', { 'aria-label': `Status of ${job.name}`, onchange: (e) => setStatus(job, e.target.value) },
+        el('option', { value: '' }, 'No status'),
+        byLabel(boardGroups).map((g) => el('option', { value: g.id, selected: g.id === job.groupId }, g.label)));
+      const late = job.nextDue && job.nextDue < today();
+      const place = [job.clientName, job.city].filter(Boolean).join(' · ');
+      return el('article', {
+        class: 'bd-card',
+        draggable: String(Boolean(status)),
+        ondragstart: (e) => { jobsView.dragging = job.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', job.name); },
+        ondragend: () => { jobsView.dragging = null; },
+      },
+      el('div', { class: 'bd-top' }, el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name), status && el('span', { class: 'icon-btn pick-over', title: 'Status' }, icon('chevDown'), status)),
+      place && el('div', { class: 'meta' }, place),
+      job.nextTitle && el('div', { class: `bd-next${late ? ' late' : ''}` }, `${job.nextTitle} · ${day(job.nextDue)}`));
+    };
+    board.replaceChildren(el('div', { class: 'bd' }, lists.map(([id, label, list]) => el('section', {
+      class: 'bd-col',
+      'aria-label': label,
+      ondragover: (e) => { if (jobsView.dragging) { e.preventDefault(); e.currentTarget.classList.add('over'); } },
+      ondragleave: (e) => e.currentTarget.classList.remove('over'),
+      ondrop: (e) => { e.preventDefault(); e.currentTarget.classList.remove('over'); const job = jobs.find((j) => j.id === jobsView.dragging); if (job) setStatus(job, id); },
+    }, el('h2', { class: 'bd-head' }, el('span', {}, label), el('span', { class: 'n' }, String(list.length))), list.map(card)))));
+  };
+
+  // Calendar: a week of the shown jobs' dated steps, day by day. The week's dates open the date picker straight away;
+  // a step's date does too, and a new date is saved at once (PATCH /api/tasks/:id; a delivery still texts the client).
+  const monday = (text) => { const [y, m, d] = text.split('-').map(Number); const t = new Date(y, m - 1, d); t.setDate(t.getDate() - ((t.getDay() + 6) % 7)); return iso(t); };
+  const iso = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  const plus = (text, n) => { const [y, m, d] = text.split('-').map(Number); return iso(new Date(y, m - 1, d + n)); };
+  const drawCalendar = async (shown) => {
+    if (!jobsView.week) jobsView.week = monday(today());
+    if (!schedule) {
+      board.replaceChildren(el('p', { class: 'card meta center' }, 'Loading…'));
+      try { schedule = await api('GET', '/api/schedule'); } catch (err) { board.replaceChildren(el('p', { class: 'card meta center' }, err.message)); return; }
+      if (jobsView.view !== 'calendar') return;
+    }
+    const ids = new Set(shown.map((j) => j.id));
+    const start = jobsView.week;
+    const days = Array.from({ length: 7 }, (_, i) => plus(start, i));
+    const steps = schedule.filter((t) => ids.has(t.projectId) && t.dueDate >= start && t.dueDate <= days[6]);
+    const late = schedule.filter((t) => ids.has(t.projectId) && t.dueDate < today()).length;
+    const pickWeek = el('input', { type: 'date', 'aria-label': 'Week', value: start, onchange: (e) => { if (e.target.value) { jobsView.week = monday(e.target.value); draw(); } } });
+    const step = (t) => {
+      const move = canEdit && el('input', { type: 'date', 'aria-label': `Date of ${t.title}, ${t.projectName}`, value: t.dueDate, onchange: async (e) => {
+        const to = e.target.value;
+        if (!to || to === t.dueDate) return;
+        const was = t.dueDate;
+        t.dueDate = to;
+        draw();
+        try { await api('PATCH', `/api/tasks/${t.id}`, { dueDate: to, dueTime: t.dueTime ?? null }); toast(`${t.title}: ${day(to)}`); } catch (err) { t.dueDate = was; draw(); toast(err.message); }
+      } });
+      return el('div', { class: `cl-step${t.dueDate < today() ? ' late' : ''}` },
+        el('a', { href: `#/jobs/${t.projectId}` }, el('b', {}, t.title), el('span', { class: 'meta' }, [t.dueTime && clock(t.dueTime), t.projectName].filter(Boolean).join(' · '))),
+        move && el('span', { class: 'icon-btn pick-over', title: 'Move' }, icon('calendar'), move));
+    };
+    board.replaceChildren(
+      el('div', { class: 'cl-bar' },
+        iconButton('left', 'Previous week', { onclick: () => { jobsView.week = plus(start, -7); draw(); } }),
+        el('span', { class: 'cl-week pick-over' }, `${day(start)} – ${day(days[6])}`, pickWeek),
+        iconButton('chevRight', 'Next week', { onclick: () => { jobsView.week = plus(start, 7); draw(); } }),
+        start !== monday(today()) && el('button', { type: 'button', class: 'button small', onclick: () => { jobsView.week = monday(today()); draw(); } }, 'Today'),
+        late > 0 && el('span', { class: 'jb-chip late static' }, `${late} late`)),
+      el('div', { class: 'cl' }, days.map((d) => {
+        const list = steps.filter((t) => t.dueDate === d);
+        const [, , n] = d.split('-').map(Number);
+        const [y, m] = d.split('-').map(Number);
+        const name = new Date(y, m - 1, n).toLocaleDateString(undefined, { weekday: 'short' });
+        return el('section', { class: `cl-day${d === today() ? ' today' : ''}${list.length ? '' : ' empty'}`, 'aria-label': `${name} ${day(d)}` },
+          el('div', { class: 'cl-when' }, el('span', {}, name), el('b', {}, String(n))),
+          el('div', { class: 'cl-list' }, list.length ? list.map(step) : el('span', { class: 'meta' }, '—')));
+      })),
+    );
+  };
+
   const search = el('input', {
     type: 'search',
     'aria-label': 'Search jobs',
-    placeholder: 'Search jobs',
+    placeholder: 'Search jobs, clients, cities',
     value: jobsView.query,
     oninput: (e) => {
       jobsView.query = e.target.value;
@@ -2396,7 +2506,7 @@ async function jobsScreen(me, message) {
       el(
         'div',
         { class: 'toolbar' },
-        el('span', { class: 'search-wrap' }, search, filterWrap),
+        el('span', { class: 'search-wrap' }, search),
         // On a phone this floats at the bottom right, within reach of the thumb.
         reviewChip,
         rx.picker,
@@ -2405,7 +2515,8 @@ async function jobsScreen(me, message) {
           ? iconButton('plus', 'Add', { class: 'primary fab', onclick: () => addSheet(rx.open) })
           : iconButton('camera', 'Receipt', { class: 'primary fab', onclick: rx.open })),
       ),
-      showing,
+      chips,
+      viewRow,
       board,
     ),
   );

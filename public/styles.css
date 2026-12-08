@@ -1599,3 +1599,30 @@ button.link, a.link { color: var(--green); }
 @media (min-width: 900px) { .menu { padding-top: 84px; } }
 /* A passing confirmation must never block a tap on what is under it (the tabs now sit right below the header). */
 .toast { pointer-events: none; }
+
+/* Home (approved mock-up): a greeting, a card of tiles whose list opens beneath them, and the money card with a
+   dark summary strip edged in orange, as on Tobi's dashboard. */
+.hm-hello { margin: 4px 0 2px; font-size: 28px; letter-spacing: -.6px; }
+.hm-card { border-top: 4px solid var(--accent); }
+.hm-tiles { display: grid; gap: 8px; }
+.hm-tile { display: grid; justify-items: center; gap: 6px; padding: 10px 6px; min-height: 40px; border: 1px solid var(--border); border-radius: 12px; background: #f7fbf6; color: var(--text); font: inherit; cursor: pointer; }
+.hm-tile[aria-pressed="true"] { border: 2px solid var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
+.hm-pill { padding: 2px 10px; border-radius: 999px; background: var(--soft); color: var(--green); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.hm-pill.warn { background: var(--wash); color: var(--wash-text); }
+.hm-list { display: grid; margin-top: 6px; }
+.hm-list .js-row { border-top: 1px solid #e7efe6; }
+.hm-list .js-row:first-child { border-top: 0; }
+.hm-sub { margin-top: 8px; padding: 6px 0 2px; font-size: 14px; font-weight: 700; color: var(--muted); }
+.hm-empty { margin: 10px 0 4px; color: var(--muted); }
+.hm-hero { display: grid; gap: 2px; padding: 12px 16px; border-radius: 12px; background: var(--accent); color: #fff; border-left: 6px solid var(--action); }
+.hm-hero small { color: #cfe0d4; font-size: 15px; }
+.hm-hero b { font-size: 26px; }
+.hm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.hm-grid a { display: grid; gap: 1px; color: inherit; text-decoration: none; }
+.hm-grid small { color: var(--muted); font-size: 14px; }
+.hm-grid b { font-size: 20px; }
+.hm-grid b.warn { color: var(--wash-text); }
+.hm-grid span { color: var(--muted); font-size: 14px; }
+.db-period { background: var(--soft); }
+.db-seg { color: var(--muted); }
+.db-seg[aria-pressed="true"] { color: var(--text); }

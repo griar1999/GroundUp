@@ -596,7 +596,7 @@ function nav(active) {
   return el(
     'nav',
     { class: 'menu', 'aria-label': 'Sections' },
-    item('dashboard', 'Dashboard', 'home'),
+    item('dashboard', 'Home', 'home'),
     item('jobs', 'Jobs', 'jobs'),
     // People who run jobs get Mail here (their own Gmail); Reports is then under More. Everyone
     // else has no mailbox in Tectura and keeps Reports.
@@ -5791,7 +5791,8 @@ function oneWord(category) {
 
 // The Dashboard's money period: one month ('2026-12'), the year so far or last year.
 // Kept while the app is open so coming back to the Dashboard shows the same period.
-const dashView = { mode: 'month', month: null };
+// tile: which of Home's three tiles is open (todo, money or receipts); its list shows under the tiles.
+const dashView = { mode: 'month', month: null, tile: 'todo' };
 
 async function dashboardScreen(me, message, loaded) {
   // Changing the period redraws from the rows already loaded; anything else loads afresh.
@@ -5874,23 +5875,61 @@ async function dashboardScreen(me, message, loaded) {
     seg('ytd', 'Year to date', 'Year to date'),
     seg('ly', 'Last year', 'Last year'),
   );
+  // Receipts sent in by crew that nobody has looked over (people who see money only). Asked for once per visit.
+  if (money && data.toReview === undefined) data.toReview = await api('GET', '/api/supplier-receipts/review').catch(() => []);
+  const toReview = data.toReview ?? [];
+  // Payments billed and not yet in, oldest first: what the office chases.
+  const unpaid = money ? money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).sort((a, b) => a.billedOn.localeCompare(b.billedOn)) : [];
+  const first = (me.user?.fullName || me.signedInAs?.name || '').trim().split(/\s+/)[0];
+  const hour = new Date().getHours();
+  const greeting = `${hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'}${first ? `, ${first}` : ''}`;
+  // A tile: its name, and a pill saying how things stand (peach when something needs a person).
+  const hmTile = (key, name, pill, needs) => el('button', { type: 'button', class: 'hm-tile', 'aria-pressed': String(dashView.tile === key), onclick: () => { dashView.tile = key; dashboardScreen(me, null, data); } }, el('b', {}, name), el('span', { class: needs ? 'hm-pill warn' : 'hm-pill' }, pill));
+  const todoCount = dueToday.length;
+  const tiles = [
+    hmTile('todo', 'To do', todoCount > 0 ? `${todoCount} today` : 'Caught up', todoCount > 0),
+    money && hmTile('money', 'Money', unpaid.length > 0 ? `${unpaid.length} unpaid` : 'All paid', unpaid.length > 0),
+    money && hmTile('receipts', 'Receipts', toReview.length > 0 ? `${toReview.length} to check` : 'All checked', toReview.length > 0),
+  ].filter(Boolean);
+  if (!tiles.some((t) => t.getAttribute('aria-pressed') === 'true')) { dashView.tile = 'todo'; tiles[0].setAttribute('aria-pressed', 'true'); }
+  const line = (href, words, under, right) => el('a', { class: 'js-row', href }, el('span', { class: 'js-words' }, words, el('small', {}, under)), right);
+  const lists = {
+    todo: () => [
+      ...dueToday.map((t) => step(t)),
+      week.length > 0 && el('div', { class: 'hm-sub' }, `This week · ${week.length}`),
+      ...week.map((t) => step(t, weekday(t.dueDate))),
+      dueToday.length + week.length === 0 && el('p', { class: 'hm-empty' }, 'Nothing due this week.'),
+    ],
+    money: () => [
+      ...unpaid.slice(0, 6).map((l) => line(`#/jobs/${l.projectId}`, l.title, `${jobs.get(l.projectId)?.name ?? ''} · billed ${day(l.billedOn)}`, el('b', {}, whole(l.amountCents - l.paidCents)))),
+      unpaid.length > 6 && el('a', { class: 'link', href: '#/reports/revenue-list' }, `See all ${unpaid.length} ›`),
+      unpaid.length === 0 && el('p', { class: 'hm-empty' }, 'Everything billed is paid.'),
+    ],
+    receipts: () => [
+      ...toReview.slice(0, 6).map((r) => line(`#/jobs/${r.projectId}`, r.supplier, [r.jobName, r.sentBy, r.reimbursement && 'Reimburse'].filter(Boolean).join(' · '), el('b', {}, whole(r.totalCents)))),
+      toReview.length === 0 && el('p', { class: 'hm-empty' }, 'No receipts waiting.'),
+    ],
+  };
   show(
-    // A greeting by the time of day, as in the approved design; the menu still says which section this is.
-    header(new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening', me),
+    header('Home', me),
     nav('dashboard'),
     el(
       'main',
       { class: 'main' },
       message,
-      period,
-      el(
-        'div',
-        { class: 'db-tiles' },
-        money && tile(whole(revenue), 'Revenue', '#/reports/contracts', '', [words(`${pct(billed, revenue)} billed`)]),
-        money && tile(whole(received), 'Received', '#/reports/revenue-list', 'ok', [words(`${whole(owed)} outstanding`)]),
+      el('h1', { class: 'hm-hello' }, greeting),
+      el('section', { class: 'card hm-card', 'aria-label': 'My work' },
+        el('div', { class: 'hm-tiles', style: `grid-template-columns:repeat(${tiles.length},minmax(0,1fr))` }, tiles),
+        el('div', { class: 'hm-list' }, lists[dashView.tile]()),
       ),
-      [el('h2', { class: 'jc-sec' }, el('span', {}, `Today · ${new Date(...now.split('-').map((n, i) => (i === 1 ? n - 1 : Number(n)))).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}`), el('span', {}, String(dueToday.length))), dueToday.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Today' }, dueToday.map((t) => step(t, t.dueDate < now ? weekday(t.dueDate) : undefined)))],
-      section('This week', week.length, week.map((t) => step(t, weekday(t.dueDate)))),
+      money && el('section', { class: 'card hm-card', 'aria-label': 'Received and revenue' },
+        period,
+        el('div', { class: 'hm-hero' }, el('small', {}, 'Received'), el('b', {}, whole(received))),
+        el('div', { class: 'hm-grid' },
+          el('a', { href: '#/reports/contracts' }, el('small', {}, 'Revenue'), el('b', {}, whole(revenue)), el('span', {}, `${pct(billed, revenue)} billed`)),
+          el('a', { href: '#/reports/revenue-list' }, el('small', {}, 'Outstanding'), el('b', { class: owed > 0 ? 'warn' : '' }, whole(owed)), el('span', {}, `${unpaid.length} ${unpaid.length === 1 ? 'payment' : 'payments'}`)),
+        ),
+      ),
     ),
   );
 }

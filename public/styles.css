@@ -1771,3 +1771,12 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .loading { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .loading img { width: min(220px, 60vw); height: auto; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Job cards: pressed in while a finger is on them, then marked with a moving bar along the top while the job's
+   screen loads (jobCard in app.js). The focus ring shows for the keyboard. */
+.card.job.jc { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: transform .1s ease, background-color .1s ease, border-color .1s ease, box-shadow .1s ease; }
+.card.job.jc.pressing, .card.job.jc.opening { transform: scale(0.985); background: var(--soft); border-color: var(--green); box-shadow: 0 0 0 2px var(--green); }
+.card.job.jc.opening { overflow: hidden; }
+.card.job.jc.opening::before { content: ""; position: absolute; top: 0; left: -40%; width: 40%; height: 4px; background: var(--action); animation: jc-opening 0.9s ease-in-out infinite; }
+@keyframes jc-opening { to { left: 100%; } }
+.card.job.jc:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .card.job.jc { transition: none; } .card.job.jc.pressing, .card.job.jc.opening { transform: none; } .card.job.jc.opening::before { animation: none; left: 0; width: 100%; } }

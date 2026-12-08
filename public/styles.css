@@ -6,25 +6,24 @@
    this one-handed on phones, so everything stacks in a single column first
    and only widens on larger screens. */
 
+/* Colours (Tectura look, taken from the owner's Tobi app): a calm green page, white cards with a light green
+   border, a dark green for headings and summary strips, and orange kept for the one main action on a screen. */
 :root {
-  /* Brand: midnight blue with orange for the one main action on a screen, the two colours of
-     the logo. Orange always carries midnight text (white on orange is too faint to read), and
-     where orange would be text or a thin icon on white, the deeper --action-ink is used. */
-  --bg: #f4f6fa;
+  --bg: #eef5ee;
   --surface: #ffffff;
-  --border: #dde3ec;
-  --text: #0a1230;
-  --muted: #566379;
-  --accent: #0a1230;
+  --border: #d6e5d6;
+  --text: #1e3a2c;
+  --muted: #5f7466;
+  --accent: #1c3f32;
   --accent-text: #ffffff;
-  --action: #f97316;
-  --action-text: #0a1230;
-  --action-ink: #c2410c;
-  /* A light wash of the action color, for "next" and "selected" backgrounds. */
-  --wash: #fff1e6;
-  --wash-text: #9a3412;
-  --danger: #a4262c;
-  --focus: #c2410c;
+  --green: #2f7d3e;
+  --soft: #e6f2e4;
+  --action: #f47722;
+  --action-text: #ffffff;
+  --action-ink: #b2560f;
+  --wash: #fdeedd;
+  --wash-text: #a24d0d;
+  --focus: #f47722;
 }
 
 * { box-sizing: border-box; }
@@ -235,12 +234,12 @@ label.check input { width: 22px; height: 22px; min-height: 0; padding: 0; flex: 
 .toolbar { display: flex; flex-wrap: wrap; gap: 10px; }
 .toolbar input { flex: 1 1 180px; width: auto; }
 .groups, .group { display: grid; gap: 10px; }
-.group-title { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; font-size: 15px; }
+
 .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--border); flex: 0 0 auto; }
 .card.job { cursor: pointer; }
 a.card.job { color: inherit; text-decoration: none; gap: 2px; }
 .card.job:hover { border-color: var(--muted); }
-.center-self { justify-self: center; }
+
 a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height: 40px; display: inline-flex; align-items: center; justify-self: start; }
 
 /* One job. */
@@ -251,7 +250,7 @@ a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height
 .notes { white-space: pre-wrap; }
 .tasks .task { display: flex; align-items: center; gap: 10px; }
 .tasks .task .check { flex: 1 1 auto; min-width: 0; }
-.task-title.done { text-decoration: line-through; color: var(--muted); }
+
 .due { display: block; }
 
 /* Settings: one phase per row; colour and name on top, actions underneath. */
@@ -269,7 +268,7 @@ a.back { color: var(--muted); font-size: 14px; text-decoration: none; min-height
 /* On phones the logo alone stands for the brand, leaving the header's one row
    to the page name and the company. */
 @media (max-width: 479px) {
-  .brand-name { display: none; }
+
 }
 
 /* A label chip with its colour dot (phase on a job card). */
@@ -534,17 +533,17 @@ button.wide { width: 100%; }
 .milestone-when select { width: auto; max-width: 62%; min-height: 40px; }
 .card.invoice { display: grid; gap: 6px; }
 .card.invoice > b { margin-top: 8px; }
-.inv-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); font-size: 15px; }
-.inv-row:first-of-type { margin-top: 8px; }
-.inv-row.total { font-weight: 700; }
-.inv-row span:last-child { white-space: nowrap; }
+
+
+
+
 .setting-row input.short { width: 110px; flex: 0 0 auto; text-align: right; }
 /* Clients list: the search box and its plus stay on one line. */
 .row.search-row { flex-wrap: nowrap; }
 .row.search-row input { flex: 1 1 0; min-width: 0; }
 
 /* Files cards: a tinted file mark, and the whole row opens the file. */
-.file-icon { flex: 0 0 auto; width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; background: #eef1f2; color: var(--muted); }
+.file-icon { flex: 0 0 auto; width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center; background: var(--soft); color: var(--muted); }
 .file-icon.pdf { background: #fdecea; color: #b3261e; }
 .file-icon.img { background: #e7f3ec; color: #1f6b43; }
 .file-icon.dir { background: #fdf3dc; color: #8a5a00; }
@@ -566,7 +565,7 @@ body:has(.menu) .main { padding-bottom: calc(84px + env(safe-area-inset-bottom))
   .phone-only { display: none !important; }
   .menu { top: 0; right: auto; width: 200px; flex-direction: column; gap: 2px; padding: 68px 10px 10px; border-top: 0; border-right: 1px solid var(--border); }
   .menu-item { flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: 10px; padding: 0 12px; font-size: 15px; min-height: 44px; }
-  .menu-item[aria-current="page"] { background: #eef1f2; }
+  .menu-item[aria-current="page"] { background: var(--soft); }
   body:has(.menu) { padding-left: 200px; }
   body:has(.menu) .main { padding-bottom: 16px; }
   /* The header spans the full width, over the top of the side menu. */
@@ -591,7 +590,7 @@ button.as-row { width: 100%; border: 0; background: none; text-align: left; font
 .service-mark.gdrive { background: #1e8e3e; }
 .service-mark.gmail { background: #d93025; }
 .service-mark.quickbooks { background: #2ca01c; }
-.service-mark.plaid { background: #111; }
+
 .chip.ok { color: #17592f; border-color: #bfe3cb; background: #e6f4ea; }
 button.danger { color: var(--danger); }
 /* A card on the board never grows past its column. */
@@ -675,26 +674,26 @@ button.jc-undate svg { width: 13px; height: 13px; stroke-width: 2.6; }
 .jc-who { font-size: 13.5px; color: var(--muted); padding-right: 8px; overflow-wrap: anywhere; }
 .jc-who b { color: var(--text); font-weight: 600; }
 .jc-who small { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; margin-right: 4px; }
-.jc-stats { display: flex; align-items: center; gap: 8px; margin: 4px 8px 2px 0; min-height: 30px; min-width: 0; }
-.jc-slot { flex: none; min-width: 0; display: flex; }
+
+
 /* The phase and the status are words: they share what room is left and cut off with "…" before the row overflows. */
-.jc-slot:nth-child(3) { flex: 0 1 auto; }
+
 .jc-status { position: relative; flex: 0 3 auto; min-width: 56px; margin-left: auto; height: 28px; padding: 0 9px; border-radius: 999px; border: 1.5px solid #b9c5d8; background: var(--surface); display: inline-flex; align-items: center; font-size: 12px; font-weight: 700; }
 .jc-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jc-status.none { border-style: dashed; color: var(--muted); font-weight: 600; }
-.jc-ico, .jc-phase { position: relative; flex: none; }
+.jc-phase { position: relative; flex: none; }
 /* The select lying over an icon reaches past it, so the target is 40px tall. */
-.jc-ico.pick-over select { inset: -6px -3px; width: calc(100% + 6px); height: calc(100% + 12px); max-width: none; }
+
 .jc-status.pick-over select, .jc-phase.pick-over select { inset: -8px 0; width: 100%; height: calc(100% + 16px); }
-.jc-ico { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; }
+
 /* Sheet and mark share the one grid cell, the mark on top, a little below the sheet's folded corner. */
-.jc-ico svg { grid-area: 1 / 1; width: 12px; height: 12px; stroke-width: 3.4; margin-top: 4px; }
-.jc-ico svg.sheet { width: 21px; height: 21px; stroke-width: 1.5; margin-top: 0; opacity: .5; }
-.jc-ico.sign.yes { background: #dff3ea; color: #12805c; }
-.jc-ico.sign.sent { background: #fdebd0; color: #c2620a; }
-.jc-ico.sign.no { background: #fbe3e4; color: var(--danger); }
-.jc-ico.pay b { width: 19px; height: 19px; border-radius: 50%; background: var(--surface); display: grid; place-items: center; font-size: 12px; font-weight: 800; color: var(--muted); }
-.jc-ico.pay.full b { color: #12805c; }
+
+
+
+
+
+
+
 .jc-phase { flex: 0 1 auto; min-width: 0; max-width: 100%; height: 28px; padding: 0 9px; border-radius: 999px; display: inline-flex; align-items: center; font-size: 12px; font-weight: 700; background: var(--wash); }
 .jc-phase > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jc-phase.none { background: transparent; border: 1.5px dashed var(--border); color: var(--muted); font-weight: 600; }
@@ -709,8 +708,8 @@ button.jc-undate svg { width: 13px; height: 13px; stroke-width: 2.6; }
 .jc-track i { height: 8px; border-radius: 4px; background: var(--border); flex: 1 1 0; min-width: 4px; }
 .jc-track i.on { background: #12805c; }
 .jc-track i.bill { background: #f2b530; }
-.jc-money { display: flex; justify-content: space-between; gap: 8px; margin-right: 8px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.jc-money b { color: var(--text); }
+
+
 .jc-foot { display: flex; align-items: center; gap: 2px; min-height: 40px; }
 .jc-next { flex: 1 1 auto; min-width: 0; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jc-next b { color: var(--text); font-weight: 600; }
@@ -905,7 +904,7 @@ button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
 .main { padding: 10px 12px; }
 /* The job card on the board. */
 .card.job.jc { gap: 2px; padding: 6px 8px 2px 14px; }
-.jc-stats { margin: 0 8px 0 0; }
+
 .jc-track { margin-top: 2px; }
 .jc-body { margin-bottom: -2px; padding-bottom: 2px; }
 .jc-bid { padding: 2px 8px 2px 0; }
@@ -924,12 +923,12 @@ button.primary.wide { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
    Body: the "later payments" toggle and the open-job icon ride on the section headings.
    Buttons keep their 40px tap height; negative margins let the row around them be shorter. */
 .card.job.jc { padding-top: 2px; gap: 0; }
-.jc-stats { min-height: 30px; margin-bottom: 4px; }
+
 .jc-foot { min-height: 0; margin-top: 2px; align-items: center; }
 .jc-foot .icon-btn { margin-top: -3px; margin-bottom: -3px; }
-.jc-info { flex: 1 1 auto; min-width: 0; display: grid; gap: 0; align-content: center; }
-.jc-info .jc-money { margin-right: 4px; }
-.jc-info .jc-next { font-size: 12.5px; }
+
+
+
 .jc-bid { padding: 0 8px 0 0; }
 .jc-bid button.jc-amount, .jc-bid input.jc-amount { margin: -3px 0; }
 .jc-labrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; padding: 4px 8px 0 0; }
@@ -990,13 +989,10 @@ tr.grid-edit .jc-edit .when { flex: 3 1 0; }
 .jc-filed > ul.files { margin: 0 0 4px 36px; padding: 0; list-style: none; }
 .jc-step .clip { margin: 0; flex: none; }
 
-/* Group separators on the job board (Construction, Planned, …): a band that
-   fades from light to the header's navy, the owner's pick. The name sits on
-   the light end in navy, the count on the dark end in white. */
-.jc-sec { align-items: center; min-height: 30px; margin: 6px 0 0; padding: 0 12px; border-radius: 9px; color: #0a1230; background: linear-gradient(90deg, #dfe6f3, #0a1230); }
-.jc-sec > span:last-child { color: #fff; }
-.jb-title { background: linear-gradient(90deg, #dfe6f3 30%, #0a1230); border-radius: 11px 11px 0 0; color: #0a1230; }
-.jb-title .count { color: #33415c; }
+/* Group separators on the phone job list and Home (Construction, Planned, This week…): a soft green strip with
+   the name and its count in green (the Tectura look; see the colour block at the end). */
+.jc-sec { align-items: center; min-height: 30px; margin: 6px 0 0; padding: 0 12px; border-radius: 9px; }
+.jb-title .count { color: var(--muted); }
 
 /* The Job tab (jobSummary): rows of 40px with the words left and icons right. */
 .job-sum { gap: 0; }
@@ -1039,7 +1035,7 @@ button.js-jump > svg { flex: none; width: 20px; height: 20px; transform: rotate(
 .est-head label.sf input { width: 76px; text-align: right; }
 .est-head label.due { margin-left: auto; }
 .est-head label.due input { width: auto; }
-.est-sf b { color: var(--text, #0a1230); }
+.est-sf b { color: var(--text, var(--accent)); }
 .est-total { font-size: 22px; }
 .card[aria-label="Amount"] .pay { flex-wrap: wrap; }
 
@@ -1048,15 +1044,15 @@ button.js-jump > svg { flex: none; width: 20px; height: 20px; transform: rotate(
 .db-tile { display: block; min-width: 0; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; color: inherit; text-decoration: none; }
 .db-tile b { display: block; font-size: 20px; overflow-wrap: anywhere; }
 .db-tile small { color: var(--muted); font-size: 12.5px; }
-.db-sub { display: flex; justify-content: space-between; gap: 6px; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
-.db-sub > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.db-sub > :last-child { flex: none; color: #0a1230; font-weight: 600; }
+
+
+
 .db-tile.ok b { color: #12805c; }
 .db-tile.bad b, .rp-amt.bad { color: var(--danger, #b3261e); }
 .db-period { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
 .db-seg { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 40px; padding: 0 8px; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .db-seg + .db-seg { border-left: 1px solid var(--border); }
-.db-seg[aria-pressed="true"] { background: #0a1230; color: #fff; }
+.db-seg[aria-pressed="true"] { background: var(--accent); color: #fff; }
 .db-seg.pick-over { gap: 6px; }
 .db-seg.pick-over::after { content: ""; width: 0; height: 0; border: 4px solid transparent; border-top-color: currentColor; border-bottom: 0; }
 .db-seg.pick-over:focus-within, .db-seg:focus-visible { outline-offset: -3px; }
@@ -1110,7 +1106,7 @@ textarea.inplace { padding-top: 4px; padding-bottom: 4px; }
 /* --- Clients | Coordinators switch at the top of both lists (peopleSwitch) ------------------ */
 .db-period.two { grid-template-columns: 1fr 1fr; }
 a.db-seg { text-decoration: none; }
-.db-seg[aria-current="page"] { background: #0a1230; color: #fff; }
+.db-seg[aria-current="page"] { background: var(--accent); color: #fff; }
 /* A long tab strip (six or more): each tab as wide as its word, the strip slides sideways. */
 .subtabs.many { overflow-x: auto; scrollbar-width: none; }
 .subtabs.many::-webkit-scrollbar { display: none; }
@@ -1142,7 +1138,7 @@ a.db-seg { text-decoration: none; }
 .mail-folders { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; }
 .mail-folders::-webkit-scrollbar { display: none; }
 .mail-folder { flex: none; min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.mail-folder[aria-pressed="true"] { background: #0a1230; border-color: #0a1230; color: #fff; }
+.mail-folder[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 .mail-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; padding: 9px 0; min-height: 40px; border-bottom: 1px solid var(--border); color: inherit; text-decoration: none; font-size: 14.5px; }
 .mail-list > .mail-row:last-child { border-bottom: 0; }
 .mail-who, .mail-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1180,8 +1176,8 @@ span.mail-file { cursor: default; }
 .mail-files:empty { display: none; }
 
 /* --- Text alerts: switches in Settings, a member's mobile on Team --------------------------- */
-.text-switch { justify-content: space-between; cursor: pointer; }
-.text-switch input { order: 2; }
+
+
 .member-texts { gap: 10px; flex-wrap: wrap; }
 .member-texts input[type="tel"] { flex: 1 1 150px; min-width: 0; max-width: 220px; }
 
@@ -1208,7 +1204,7 @@ span.mail-file { cursor: default; }
 .jc-kv .jc-undate { display: none; }
 .jc-prog { display: grid; gap: 5px; padding-right: 8px; min-width: 0; }
 .jc-prog .jc-track { margin: 0; }
-.jc-bar { display: block; height: 8px; border-radius: 999px; background: #e8ecf3; overflow: hidden; }
+.jc-bar { display: block; height: 8px; border-radius: 999px; background: #e3ece2; overflow: hidden; }
 .jc-bar i { display: block; height: 100%; border-radius: 999px; background: var(--action); }
 .jc-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 0; }
 .jc-meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1243,10 +1239,10 @@ span.mail-file { cursor: default; }
 .db-tile b { font-size: 22px; }
 .db-tile small { font-size: 11.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
 .db-tiles { gap: 12px; }
-.db-period { border: 0; border-radius: 12px; padding: 3px; gap: 0; background: #e8ecf3; }
+.db-period { border: 0; border-radius: 12px; padding: 3px; gap: 0; background: #e3ece2; }
 .db-seg { min-height: 40px; border-radius: 10px; color: var(--muted); }
 .db-seg + .db-seg { border-left: 0; }
-.db-seg[aria-pressed="true"], .db-seg[aria-current="page"] { background: #0a1230; color: #fff; box-shadow: 0 1px 2px rgba(10, 18, 48, .2); }
+.db-seg[aria-pressed="true"], .db-seg[aria-current="page"] { background: var(--accent); color: #fff; box-shadow: 0 1px 2px rgba(10, 18, 48, .2); }
 .mail-folder { border-color: transparent; box-shadow: 0 1px 2px rgba(10, 18, 48, .08); }
 input[type="search"] { border-color: transparent; border-radius: 14px; box-shadow: 0 1px 2px rgba(10, 18, 48, .08); }
 .db-seg { font-size: 13.5px; white-space: nowrap; padding: 0 4px; }
@@ -1352,7 +1348,7 @@ input[type="search"] { padding-left: 40px; background: var(--surface) url("data:
 .mo-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -12px; padding: 2px 12px; }
 .mo-chips::-webkit-scrollbar { display: none; }
 .mo-chip { flex: none; min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 14px; font-weight: 600; box-shadow: 0 1px 2px rgba(10, 18, 48, .06); white-space: nowrap; }
-.mo-chip[aria-pressed="true"] { background: #0a1230; color: #fff; }
+.mo-chip[aria-pressed="true"] { background: var(--accent); color: #fff; }
 .card.mo-list { padding: 4px 16px; border: 0; border-radius: 16px; box-shadow: 0 1px 2px rgba(10, 18, 48, .06), 0 2px 8px rgba(10, 18, 48, .05); }
 .mo-line { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid var(--border); color: inherit; text-decoration: none; min-height: 40px; }
 .mo-line:last-child, .mo-row:last-child { border-bottom: 0; }
@@ -1443,20 +1439,20 @@ div.db-tile { cursor: default; }
 .who-sheet::backdrop { background: rgba(10, 18, 48, .45); }
 .who-sheet .form { display: grid; gap: 4px; }
 .who-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
-.who-row input { flex: none; width: 22px; height: 22px; accent-color: #0a1230; }
+.who-row input { flex: none; width: 22px; height: 22px; accent-color: var(--accent); }
 .who-row span { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .who-row small { color: var(--muted); font-size: 13px; }
 .who-sheet .row { gap: 8px; margin-top: 10px; }
 .who-sheet .row button { flex: 1; min-height: 44px; }
 
 /* Clients list, selecting several (clientsScreen): each card is a tick row, and a bar says how many are ticked. */
-.pick-bar { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 4px 6px 4px 14px; border-radius: 12px; background: #0a1230; color: #fff; position: sticky; top: 8px; z-index: 5; }
+.pick-bar { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 4px 6px 4px 14px; border-radius: 12px; background: var(--accent); color: #fff; position: sticky; top: 8px; z-index: 5; }
 .pick-bar[hidden] { display: none; }
 .pick-bar .spacer { flex: 1; }
 .pick-bar .icon-btn { color: #fff; border-color: transparent; background: transparent; }
 .pick-bar .icon-btn:disabled { opacity: .4; }
 .card.job.pick { display: flex; align-items: center; gap: 12px; cursor: pointer; }
-.card.job.pick > input { flex: none; width: 22px; height: 22px; accent-color: #0a1230; }
+.card.job.pick > input { flex: none; width: 22px; height: 22px; accent-color: var(--accent); }
 .card.job.pick.on { box-shadow: inset 0 0 0 2px var(--action); }
 .pick-face { flex: 1 1 0; min-width: 0; display: grid; gap: 4px; }
 
@@ -1523,23 +1519,7 @@ section[aria-label="Upload results"] a.what { color: inherit; text-decoration: n
    kept for the one main action. Placed last so it wins over the older midnight-blue rules above;
    those stay for layout. Controls stay at least 40px tall (owner's decision, 2026-12-08).
    --------------------------------------------------------------------------------------------- */
-:root {
-  --bg: #eef5ee;
-  --surface: #ffffff;
-  --border: #d6e5d6;
-  --text: #1e3a2c;
-  --muted: #5f7466;
-  --accent: #1c3f32;
-  --accent-text: #ffffff;
-  --green: #2f7d3e;
-  --soft: #e6f2e4;
-  --action: #f47722;
-  --action-text: #ffffff;
-  --action-ink: #b2560f;
-  --wash: #fdeedd;
-  --wash-text: #a24d0d;
-  --focus: #f47722;
-}
+
 /* Header: white, wordmark, a thin rule, the page name; icons in green. */
 .header { background: #fff; color: var(--text); border-bottom: 1px solid var(--border); }
 .header :focus-visible { outline-color: var(--focus); }

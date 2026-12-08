@@ -5827,10 +5827,6 @@ async function dashboardScreen(me, message, loaded) {
       t.dueDate && (t.dueDate < now || (t.dueDate === now && t.dueTime && t.dueTime < clockNow)) ? el('span', { class: 'db-tag late' }, 'Late') : /(floor|fixture|deliver)/i.test(t.title) && el('span', { class: 'db-tag' }, 'Delivery'),
     );
   };
-  const section = (title, count, body) => count > 0 && [el('h2', { class: 'jc-sec' }, el('span', {}, title), el('span', {}, String(count))), el('section', { class: 'card job-sum', 'aria-label': title }, body)];
-  const tile = (value, label, to, tone = '', under = []) => el('a', { class: `db-tile ${tone}`.trim(), href: to }, el('small', {}, label), el('b', {}, value), ...under);
-  // One plain line under a figure.
-  const words = (text) => el('span', { class: 'db-words' }, text);
   const pct = (part, of) => (of > 0 ? `${Math.round((part / of) * 100)}%` : '0%');
   // Whole dollars from cents, for the narrow category lines.
   const whole = (cents) => `$${Math.round(cents / 100).toLocaleString()}`;

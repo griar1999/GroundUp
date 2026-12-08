@@ -822,7 +822,34 @@ async function route() {
   }
 }
 
-window.addEventListener('hashchange', () => route());
+// Picking up a new version. Metivo is one page that people leave open for days (often as an installed window), so
+// without this they keep running the code from whenever they opened it. The page asks, at most every two minutes,
+// whether /app.js has changed (its ETag) and, once it has, reloads at the next safe moment: when the person moves
+// to another screen, or comes back to the window with nothing open or being typed. The address is kept, so they
+// land where they were going.
+const version = { tag: null, checked: 0, stale: false };
+async function checkVersion() {
+  if (version.stale || Date.now() - version.checked < 120000) return;
+  version.checked = Date.now();
+  try {
+    const tag = (await fetch('/app.js', { method: 'HEAD', cache: 'no-store' })).headers.get('etag');
+    if (!tag) return;
+    if (version.tag === null) version.tag = tag;
+    else if (tag !== version.tag) version.stale = true;
+  } catch { /* offline: ask again later */ }
+}
+checkVersion();
+window.addEventListener('hashchange', () => {
+  if (version.stale) return location.reload();
+  checkVersion();
+  route();
+});
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible') return;
+  await checkVersion();
+  const busy = document.querySelector('dialog[open]') || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  if (version.stale && !busy) location.reload();
+});
 
 // --- Pull down to refresh ------------------------------------------------------
 // Like a phone app: at the top of a screen, pull down (finger) or keep

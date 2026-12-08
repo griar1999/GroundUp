@@ -1754,3 +1754,20 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .mo-group > summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 8px; }
 .mo-group[open] > summary { margin-bottom: 6px; }
 .mo-group .line .chip { margin-left: auto; }
+/* Home lists (dashboardScreen in app.js): a payment or receipt links to its job in the page's own colours, with
+   its amount and an acknowledge check that takes it off Home. */
+.hm-row { display: flex; align-items: center; gap: 8px; }
+.hm-row > a.js-words { flex: 1 1 auto; min-width: 0; color: var(--text); text-decoration: none; }
+.hm-row > a.js-words small { color: var(--muted); }
+.hm-amt { flex: none; font-variant-numeric: tabular-nums; }
+.hm-ack { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--green); cursor: pointer; }
+.hm-ack:hover, .hm-ack:focus-visible { background: var(--soft); outline: 3px solid var(--focus); outline-offset: 1px; }
+/* Team: a pending invitation's address and role on the left, re-send and cancel side by side on the right. */
+.inv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px; }
+.inv-what { display: grid; gap: 4px; min-width: 0; }
+.inv-what .name { overflow-wrap: anywhere; }
+.inv-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+/* The loading page: the Tectura logo in the middle of the screen, as Tobi does. */
+.loading { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
+.loading img { width: min(220px, 60vw); height: auto; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

@@ -6214,7 +6214,18 @@ function oneWord(category) {
 // The Dashboard's money period: one month ('2026-12'), the year so far or last year.
 // Kept while the app is open so coming back to the Dashboard shows the same period.
 // tile: which of Home's three tiles is open (todo, money or receipts); its list shows under the tiles.
-const dashView = { mode: 'month', month: null, tile: 'todo' };
+// tile: the Home tile whose list is open, or null with all three closed (they open and close with a tap).
+const dashView = { mode: 'month', month: null, tile: null };
+
+/**
+ * What a person has acknowledged on Home: payments waiting and receipts they have seen, which then leave Home
+ * (the Money section still lists them). Kept on this device, per company and person, as "pay:<id>" / "rx:<id>".
+ */
+const homeSeen = {
+  key: () => `tectura.seen.${session?.current?.companyId}.${session?.user?.id}`,
+  all() { try { return new Set(JSON.parse(localStorage.getItem(this.key()) || '[]')); } catch { return new Set(); } },
+  add(id) { const seen = this.all(); seen.add(id); localStorage.setItem(this.key(), JSON.stringify([...seen].slice(-500))); },
+};
 
 async function dashboardScreen(me, message, loaded) {
   // Changing the period redraws from the rows already loaded; anything else loads afresh.
@@ -6233,7 +6244,8 @@ async function dashboardScreen(me, message, loaded) {
   const dueToday = [...late, ...open.filter((t) => t.dueDate === now)].sort(byTime);
   // The time of day now, as HH:MM, to tell when one of today's timed steps has passed.
   const clockNow = `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
-  const week = open.filter((t) => t.dueDate > now && t.dueDate <= addDays(now, 7));
+  // Home shows only what is late, due today or due tomorrow, so the list stays short.
+  const tomorrow = open.filter((t) => t.dueDate === addDays(now, 1)).sort(byTime);
   const place = (j) => [j.city, j.state].filter(Boolean).join(', ');
 
   const step = (t, when) => {
@@ -6295,36 +6307,48 @@ async function dashboardScreen(me, message, loaded) {
   );
   // Receipts sent in by crew that nobody has looked over (people who see money only). Asked for once per visit.
   if (money && data.toReview === undefined) data.toReview = await api('GET', '/api/supplier-receipts/review').catch(() => []);
-  const toReview = data.toReview ?? [];
-  // Payments billed and not yet in, oldest first: what the office chases.
-  const unpaid = money ? money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn).sort((a, b) => a.billedOn.localeCompare(b.billedOn)) : [];
+  const seen = homeSeen.all();
+  const toReview = (data.toReview ?? []).filter((r) => !seen.has(`rx:${r.id}`));
+  // Payments billed and not yet in, oldest first: what the office chases. One acknowledged here leaves Home.
+  const unpaid = money ? money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn && !seen.has(`pay:${l.id}`)).sort((a, b) => a.billedOn.localeCompare(b.billedOn)) : [];
+  const canMark = me.current.permissions.includes('financials.edit');
+  // The check on a payment or receipt: the person has seen it. A receipt is marked reviewed for everyone when they
+  // may change money (POST /api/supplier-receipts/:id/reviewed); otherwise, and for payments, it leaves this person's Home.
+  const ack = (key, words, after = null) => el('button', { type: 'button', class: 'hm-ack', 'aria-label': `Acknowledge ${words}`, title: 'Acknowledge', onclick: async () => {
+    try { if (after) await after(); else homeSeen.add(key); } catch (err) { return toast(err.message); }
+    dashboardScreen(me, null, data);
+  } }, icon('check'));
   const first = (me.user?.fullName || me.signedInAs?.name || '').trim().split(/\s+/)[0];
   const hour = new Date().getHours();
   const greeting = `${hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'}${first ? `, ${first}` : ''}`;
   // A tile: its name, and a pill saying how things stand (peach when something needs a person).
-  const hmTile = (key, name, pill, needs) => el('button', { type: 'button', class: 'hm-tile', 'aria-pressed': String(dashView.tile === key), onclick: () => { dashView.tile = key; dashboardScreen(me, null, data); } }, el('b', {}, name), el('span', { class: needs ? 'hm-pill warn' : 'hm-pill' }, pill));
+  // Tapping a tile opens its list; tapping it again closes it.
+  const hmTile = (key, name, pill, needs) => el('button', { type: 'button', class: 'hm-tile', 'aria-expanded': String(dashView.tile === key), 'aria-pressed': String(dashView.tile === key), onclick: () => { dashView.tile = dashView.tile === key ? null : key; dashboardScreen(me, null, data); } }, el('b', {}, name), el('span', { class: needs ? 'hm-pill warn' : 'hm-pill' }, pill));
   const todoCount = dueToday.length;
   const tiles = [
     hmTile('todo', 'To do', todoCount > 0 ? `${todoCount} today` : 'Caught up', todoCount > 0),
     money && hmTile('money', 'Money', unpaid.length > 0 ? `${unpaid.length} unpaid` : 'All paid', unpaid.length > 0),
     money && hmTile('receipts', 'Receipts', toReview.length > 0 ? `${toReview.length} to check` : 'All checked', toReview.length > 0),
   ].filter(Boolean);
-  if (!tiles.some((t) => t.getAttribute('aria-pressed') === 'true')) { dashView.tile = 'todo'; tiles[0].setAttribute('aria-pressed', 'true'); }
-  const line = (href, words, under, right) => el('a', { class: 'js-row', href }, el('span', { class: 'js-words' }, words, el('small', {}, under)), right);
+  if (dashView.tile && !tiles.some((t) => t.getAttribute('aria-pressed') === 'true')) dashView.tile = null;
+  // A payment or receipt: what it is (a link to its job) and its amount, with the acknowledge check at the right.
+  const line = (href, words, under, amount, check) => el('div', { class: 'js-row hm-row' }, el('a', { class: 'js-words', href }, words, el('small', {}, under)), el('b', { class: 'hm-amt' }, amount), check);
   const lists = {
     todo: () => [
       ...dueToday.map((t) => step(t)),
-      week.length > 0 && el('div', { class: 'hm-sub' }, `This week · ${week.length}`),
-      ...week.map((t) => step(t, weekday(t.dueDate))),
-      dueToday.length + week.length === 0 && el('p', { class: 'hm-empty' }, 'Nothing due this week.'),
+      tomorrow.length > 0 && el('div', { class: 'hm-sub' }, `Tomorrow · ${tomorrow.length}`),
+      ...tomorrow.map((t) => step(t)),
+      dueToday.length + tomorrow.length === 0 && el('p', { class: 'hm-empty' }, 'Nothing late or due today or tomorrow.'),
     ],
     money: () => [
-      ...unpaid.slice(0, 6).map((l) => line(`#/jobs/${l.projectId}`, l.title, `${jobs.get(l.projectId)?.name ?? ''} · billed ${day(l.billedOn)}`, el('b', {}, whole(l.amountCents - l.paidCents)))),
-      unpaid.length > 6 && el('a', { class: 'link', href: '#/reports/revenue-list' }, `See all ${unpaid.length} ›`),
-      unpaid.length === 0 && el('p', { class: 'hm-empty' }, 'Everything billed is paid.'),
+      ...unpaid.slice(0, 6).map((l) => line(`#/jobs/${l.projectId}`, l.title, `${jobs.get(l.projectId)?.name ?? ''} · billed ${day(l.billedOn)}`, whole(l.amountCents - l.paidCents), ack(`pay:${l.id}`, l.title))),
+      unpaid.length > 6 && el('a', { class: 'link', href: '#/money' }, `See all ${unpaid.length} ›`),
+      unpaid.length === 0 && el('p', { class: 'hm-empty' }, 'Nothing waiting.'),
     ],
     receipts: () => [
-      ...toReview.slice(0, 6).map((r) => line(`#/jobs/${r.projectId}`, r.supplier, [r.jobName, r.sentBy, r.reimbursement && 'Reimburse'].filter(Boolean).join(' · '), el('b', {}, whole(r.totalCents)))),
+      ...toReview.slice(0, 6).map((r) => line(r.projectId ? `#/jobs/${r.projectId}` : '#/money', r.supplier, [r.jobName, r.sentBy, r.reimbursement && 'Reimburse'].filter(Boolean).join(' · '), whole(r.totalCents),
+        ack(`rx:${r.id}`, r.supplier, canMark ? async () => { await api('POST', `/api/supplier-receipts/${r.id}/reviewed`); data.toReview = data.toReview.filter((x) => x.id !== r.id); } : null))),
+      toReview.length > 6 && el('a', { class: 'link', href: '#/money' }, `See all ${toReview.length} ›`),
       toReview.length === 0 && el('p', { class: 'hm-empty' }, 'No receipts waiting.'),
     ],
   };
@@ -6339,7 +6363,7 @@ async function dashboardScreen(me, message, loaded) {
       el('section', { class: 'card hm-card', 'aria-label': 'My work' },
         // One row of tiles. The column count is a class: the live site's content rules do not allow inline styles.
         el('div', { class: `hm-tiles n${tiles.length}` }, tiles),
-        el('div', { class: 'hm-list' }, lists[dashView.tile]()),
+        dashView.tile && el('div', { class: 'hm-list' }, lists[dashView.tile]()),
       ),
       money && el('section', { class: 'card hm-card', 'aria-label': 'Received and revenue' },
         period,
@@ -8733,14 +8757,16 @@ function inviteSection(reload, invitations, created, jobs) {
         // An invitation is cancelled by sliding its row.
         invitations.map((inv) =>
           el('li', {}, lineSwipe(true, `invitation for ${inv.email}`, [
+            // The address, its role and how long it lasts on the left; re-send and cancel side by side on the right.
             el(
               'div',
-              { class: 'row' },
-              el('span', { class: 'name' }, inv.email),
-              el('span', { class: 'chip' }, ROLE_LABELS[inv.role] ?? inv.role),
-              inv.role === 'crew' && el('span', { class: 'chip' }, SCOPE_LABELS[inv.jobScope]),
-              inv.jobName && el('span', { class: 'chip' }, inv.jobName),
-              el('span', { class: 'spacer' }),
+              { class: 'inv-row' },
+              el('div', { class: 'inv-what' },
+                el('span', { class: 'name' }, inv.email),
+                el('span', { class: 'inv-chips' }, el('span', { class: 'chip' }, ROLE_LABELS[inv.role] ?? inv.role),
+                  inv.role === 'crew' && el('span', { class: 'chip' }, SCOPE_LABELS[inv.jobScope]),
+                  inv.jobName && el('span', { class: 'chip' }, inv.jobName)),
+                el('span', { class: 'meta' }, `Pending · expires ${new Date(inv.expiresAt).toLocaleDateString()}`)),
               // Re-send makes a new link (the old one stops working) and e-mails it; when the
               // e-mail cannot be sent the new link is shown instead, as for a new invitation.
               iconButton('send', `Re-send the invitation to ${inv.email}`, { onclick: async () => {
@@ -8758,7 +8784,6 @@ function inviteSection(reload, invitations, created, jobs) {
                 await reload();
               } }),
             ),
-            el('span', { class: 'meta' }, `Pending · expires ${new Date(inv.expiresAt).toLocaleDateString()}`),
           ], async () => {
             await api('DELETE', `/api/invitations/${inv.id}`).catch(() => {});
             await reload();

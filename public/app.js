@@ -2481,14 +2481,16 @@ async function jobsScreen(me, message) {
     const q = jobsView.query.trim().toLowerCase();
     const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm].some((v) => v.toLowerCase().includes(q)));
     const loose = found.filter((j) => !inGroup(j));
-    const keys = ['active', ...boardGroups.map((g) => g.id), ...(loose.length ? ['none'] : []), 'attention'];
+    // "Mine": the active jobs this person is on the crew of, offered once they are on any.
+    const anyMine = found.some((j) => j.mine);
+    const keys = ['active', ...(anyMine ? ['mine'] : []), ...boardGroups.map((g) => g.id), ...(loose.length ? ['none'] : []), 'attention'];
     // The board opens on "Active": every job still being worked on. A finished
     // or cancelled job stays under its own status (and archived ones under
     // Archived), so the first screen is the work in hand.
     if (!keys.includes(jobsView.filter)) jobsView.filter = 'active';
-    const matches = (key) => (j) => (key === 'active' ? !finished.has(j.groupId) : key === 'attention' ? needsLook(j) : key === 'none' ? !inGroup(j) : j.groupId === key);
+    const matches = (key) => (j) => (key === 'active' ? !finished.has(j.groupId) : key === 'mine' ? j.mine && !finished.has(j.groupId) : key === 'attention' ? needsLook(j) : key === 'none' ? !inGroup(j) : j.groupId === key);
     // The chips, in the order set in Settings.
-    const entries = [['active', 'Active'], ...boardGroups.map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
+    const entries = [['active', 'Active'], ...(anyMine ? [['mine', 'Mine']] : []), ...boardGroups.map((g) => [g.id, g.label]), ...(loose.length ? [['none', 'No status']] : []), ['attention', 'Needs attention']];
     const count = (key) => found.filter(matches(key)).length;
     // In the archive every archived job shows together, so the statuses carry no counts there.
     const old = jobsView.archived;

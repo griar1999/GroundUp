@@ -183,7 +183,9 @@ export async function listProjects(tx, { archived = false } = {}) {
             -- Steps whose day has passed without being done. The company works on Pacific time, so "today" is the Pacific day.
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND NOT t.is_done AND t.date_kind = 'due'
                 AND t.due_date < (now() AT TIME ZONE 'America/Los_Angeles')::date) AS "lateCount",
-            n.title AS "nextTitle", to_char(n.due_date, 'YYYY-MM-DD') AS "nextDue", to_char(n.due_time, 'HH24:MI') AS "nextTime"
+            n.title AS "nextTitle", to_char(n.due_date, 'YYYY-MM-DD') AS "nextDue", to_char(n.due_time, 'HH24:MI') AS "nextTime",
+            -- The person asking is on this job's crew: the Jobs screen's "Mine" chip.
+            EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine
        FROM projects p
        -- The earliest dated step not yet done: the card's "Next" line, or its
        -- "Late" line when that day has passed (the screen compares with today).

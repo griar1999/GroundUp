@@ -61,6 +61,60 @@ export async function createSession(db, { subject, email, name, authMethod, prov
   return { token, maxAgeSeconds };
 }
 
+// A sign-in waiting for its text-message code (src/auth/text-codes.js) is a session row with two_factor = false
+// that lasts 10 minutes. Its token lives in its own cookie, never the session cookie, and the API refuses any
+// session without two-factor anyway (src/app.js), so a waiting row opens nothing. auth_method holds the first
+// factor and the "remember me" choice until the code is confirmed ("Password:pending" or "Password:pending:remember").
+const PENDING_SECONDS = 10 * 60;
+
+/** Stores a sign-in that has passed its password and waits for a text-message code. Returns the waiting token. */
+export async function createPendingSession(db, { subject, email, name, authMethod, providerSessionId, remember = false }) {
+  const token = randomToken();
+  await withSystem(db, async (tx) => tx.query(
+    `INSERT INTO sessions (token_hash, auth_subject, email, full_name, auth_method, two_factor, provider_session_id, expires_at, idle_timeout_seconds)
+     VALUES ($1, $2, $3, $4, $5, false, $6, now() + make_interval(secs => $7), $7)`,
+    [await sha256Hex(token), subject, email.trim().toLowerCase(), (name ?? '').trim(), `${authMethod}:pending${remember ? ':remember' : ''}`, providerSessionId ?? '', PENDING_SECONDS],
+  ));
+  return token;
+}
+
+/** The person a waiting sign-in belongs to, or null when it is unknown, used, cancelled or older than 10 minutes. */
+export async function findPendingSession(db, token) {
+  if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null;
+  const tokenHash = await sha256Hex(token);
+  return withSystem(db, async (tx) => (await tx.query(
+    `SELECT auth_subject AS subject, provider_session_id AS "providerSessionId" FROM sessions
+      WHERE token_hash = $1 AND two_factor = false AND revoked_at IS NULL AND expires_at > now()`,
+    [tokenHash],
+  )).rows[0] ?? null);
+}
+
+/**
+ * Turns a waiting sign-in into a full session once its code was right: a new token (the waiting one stops
+ * working), two_factor on, and the usual lifetime. Returns the cookie value, or null if it was no longer waiting.
+ */
+export async function confirmPendingSession(db, token) {
+  if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null;
+  const fresh = randomToken();
+  return withSystem(db, async (tx) => {
+    const row = (await tx.query(
+      `SELECT id, auth_method FROM sessions WHERE token_hash = $1 AND two_factor = false AND revoked_at IS NULL AND expires_at > now() FOR UPDATE`,
+      [await sha256Hex(token)],
+    )).rows[0];
+    if (!row) return null;
+    const [first, , remembered] = row.auth_method.split(':');
+    const remember = remembered === 'remember';
+    const idleSeconds = remember ? REMEMBERED_SECONDS : IDLE_TIMEOUT_SECONDS;
+    const maxAgeSeconds = remember ? REMEMBERED_SECONDS : MAX_LIFETIME_SECONDS;
+    await tx.query(
+      `UPDATE sessions SET token_hash = $2, two_factor = true, auth_method = $3, last_seen_at = now(),
+              expires_at = now() + make_interval(secs => $4), idle_timeout_seconds = $5 WHERE id = $1`,
+      [row.id, await sha256Hex(fresh), `${first}+Text`, maxAgeSeconds, idleSeconds],
+    );
+    return { token: fresh, maxAgeSeconds };
+  });
+}
+
 /**
  * Returns the signed-in person for a cookie value, or null if the session is
  * unknown, ended, expired or idle for too long.

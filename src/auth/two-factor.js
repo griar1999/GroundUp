@@ -19,6 +19,9 @@
 //     (checked against the live API on 2026-12-04: a factor that was started
 //     but never confirmed is not listed), so a half-finished setup does not
 //     count.
+//   * Password with no authenticator app: refused here, but src/auth/routes.js may then finish the sign-in
+//     with a code texted to the mobile number on the person's Team profile (Twilio Verify). Only a session
+//     whose code was confirmed is ever given two_factor = true.
 //   * Everything else (Google and other social sign-in, company SSO, support
 //     impersonation, migrated sessions): refused until someone has confirmed
 //     how WorkOS applies two-factor to that method and added it here on

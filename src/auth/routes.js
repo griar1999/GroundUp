@@ -8,6 +8,8 @@
 //                         (?remember=1 keeps this device signed in for 30 days)
 //   GET  /auth/signup     same page, opened on "create account" (reached from an invitation)
 //   POST /auth/forgot     asks WorkOS to e-mail a password-reset link
+//   GET/POST /auth/text   the code texted after a password when there is no authenticator app (./text-codes.js)
+//   POST /auth/text/resend  a new code
 //   GET  /auth/callback   WorkOS sends the browser back here with a one-time code
 //   POST /auth/logout     end our session and the WorkOS session (JSON
 //                         { redirect } when the caller asks for JSON)
@@ -30,7 +32,9 @@
 
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { HttpError } from '../errors.js';
-import { createSession, findSession, revokeSession, randomToken, sha256Hex } from './sessions.js';
+import { createSession, findSession, revokeSession, randomToken, sha256Hex, createPendingSession, findPendingSession, confirmPendingSession } from './sessions.js';
+import { withSystem } from '../db/tenant.js';
+import { e164 } from '../services/sms.js';
 import { checkTwoFactor } from './two-factor.js';
 
 const LOGIN_COOKIE = 'gu_login';
@@ -77,7 +81,9 @@ const PAGE_FOOT = '<p><a href="/auth/login">Try signing in again</a></p></body><
 // Fixed text only. Nothing from the request or from WorkOS is placed in these
 // pages, so they cannot be used to inject markup.
 const FAILURE_PAGES = {
-  no_second_factor: ['Two-factor sign-in is required', 'Your account does not have an authenticator app set up yet. Sign in again and follow the steps to add one, or use a passkey.'],
+  no_second_factor: ['Two-factor sign-in is required', 'Your account has no second step yet. Ask your company owner to put your mobile number on your Team profile so a code can be texted to you, or set up an authenticator app or a passkey when you sign in.'],
+  code_not_sent: ['The code could not be sent', 'The text with your sign-in code did not go out. Wait a minute and sign in again.'],
+  code_expired: ['That code can no longer be used', 'The code is too old or was tried too many times. Sign in again for a new one.'],
   sign_in_method_not_allowed: ['That sign-in method is not available', 'Please sign in with a passkey, or with your email and password plus your authenticator app code.'],
   impersonation_not_allowed: ['Sign-in not allowed', 'This kind of sign-in is not permitted in Metivo.'],
   email_not_verified: ['Confirm your email first', 'Your email address has not been confirmed yet. Check your inbox for the confirmation message, then sign in again.'],
@@ -88,7 +94,34 @@ const FAILURE_PAGES = {
  * @param {{ db: object, workos: object }} deps workos is createWorkos() from ./workos.js
  * @returns {{ resolveSession: (req: Request) => Promise<object|null>, mount: (app: object) => void }}
  */
-export function createAuth({ db, workos }) {
+// The waiting-for-a-text-code cookie (see createPendingSession in ./sessions.js): its own name, HttpOnly, 10 minutes.
+const PENDING_COOKIE = 'gu_pending';
+const pendingCookieName = (url) => (isHttps(url) ? `__Host-${PENDING_COOKIE}` : PENDING_COOKIE);
+
+/** The mobile number on any of the person's active memberships (Team profile), as +15551234567, or null. */
+export async function profileMobile(db, subject) {
+  const rows = await withSystem(db, async (tx) => (await tx.query(
+    `SELECT m.mobile FROM memberships m JOIN users u ON u.id = m.user_id
+      WHERE u.auth_subject = $1 AND m.status = 'active' AND coalesce(m.mobile, '') <> '' ORDER BY m.created_at`,
+    [subject],
+  )).rows);
+  for (const r of rows) { const n = e164(r.mobile); if (n) return n; }
+  return null;
+}
+
+/** The page that asks for the texted code. Only fixed words and the last two digits of the number are shown. */
+function codePage(lastDigits, problem = '') {
+  return `${PAGE_HEAD}<h1 style="font-size:1.25rem">Enter your sign-in code</h1>`
+    + `<p>We texted a 6-digit code to your mobile ending in ${lastDigits}.</p>`
+    + (problem ? `<p role="alert" style="color:#b42318">${problem}</p>` : '')
+    + '<form method="post" action="/auth/text"><label style="display:grid;gap:6px;font-weight:600">Code'
+    + '<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="10" required autofocus style="font-size:1.5rem;letter-spacing:.2em;padding:10px;min-height:40px;border:1px solid #dbe1d1;border-radius:10px"></label>'
+    + '<button type="submit" style="margin-top:12px;min-height:44px;width:100%;border:0;border-radius:10px;background:#f47722;color:#fff;font-size:1rem;font-weight:700">Sign in</button></form>'
+    + '<form method="post" action="/auth/text/resend" style="margin-top:12px"><button type="submit" style="min-height:40px;border:1px solid #dbe1d1;border-radius:10px;background:#fff;padding:0 14px">Text me a new code</button></form>'
+    + PAGE_FOOT;
+}
+
+export function createAuth({ db, workos, textCodes = null, mobileFor = (subject) => profileMobile(db, subject) }) {
   const fail = (c, reason, status = 403) => {
     const [title, text] = FAILURE_PAGES[reason] ?? FAILURE_PAGES.sign_in_failed;
     c.header('Cache-Control', 'no-store');
@@ -160,6 +193,25 @@ export function createAuth({ db, workos }) {
       }
     }
     const twoFactor = checkTwoFactor({ method: signIn.authenticationMethod, impersonated: signIn.impersonated, factors });
+    // A password sign-in with no authenticator app can still finish with a code texted to the mobile number on the
+    // person's Team profile (Twilio Verify, ./text-codes.js). Nothing else is let through this way.
+    if (!twoFactor.ok && twoFactor.reason === 'no_second_factor' && textCodes?.configured) {
+      const mobile = await mobileFor(user.id);
+      if (mobile) {
+        if (!(await textCodes.start(mobile))) return refuse('code_not_sent');
+        const pendingToken = await createPendingSession(db, {
+          subject: user.id,
+          email: user.email,
+          name: [user.first_name, user.last_name].filter(Boolean).join(' '),
+          authMethod: signIn.authenticationMethod,
+          providerSessionId: sid,
+          remember: remember === '1',
+        });
+        setCookie(c, pendingCookieName(c.req.url), pendingToken, cookieOptions(c.req.url, 10 * 60));
+        c.header('Cache-Control', 'no-store');
+        return c.redirect('/auth/text', 302);
+      }
+    }
     if (!twoFactor.ok) return refuse(twoFactor.reason);
 
     const { token, maxAgeSeconds } = await createSession(db, {
@@ -173,6 +225,56 @@ export function createAuth({ db, workos }) {
     setCookie(c, sessionCookieName(c.req.url), token, cookieOptions(c.req.url, maxAgeSeconds));
     c.header('Cache-Control', 'no-store');
     return c.redirect('/', 302);
+  }
+
+  // The texted-code step. Each handler starts from the waiting cookie; without a live waiting sign-in it goes
+  // back to the start. POSTs refuse other sites, like sign-out does.
+  const sameSite = (c) => { const origin = c.req.header('origin'); return !origin || new URL(origin).host === new URL(c.req.url).host; };
+  const waiting = async (c) => {
+    const token = getCookie(c, pendingCookieName(c.req.url));
+    const row = await findPendingSession(db, token);
+    if (!row) return null;
+    const mobile = await mobileFor(row.subject);
+    return mobile ? { token, row, mobile } : null;
+  };
+  const endWaiting = async (c, w, reason) => {
+    await revokeSession(db, w.token);
+    if (w.row.providerSessionId) await workos.revokeSession(w.row.providerSessionId).catch(() => {});
+    deleteCookie(c, pendingCookieName(c.req.url), { path: '/', secure: isHttps(c.req.url) });
+    return fail(c, reason);
+  };
+  const codeScreen = (c, w, problem, status = 200) => { c.header('Cache-Control', 'no-store'); return c.html(codePage(w.mobile.slice(-2), problem), status); };
+
+  async function textPage(c) {
+    const w = await waiting(c);
+    if (!w) return c.redirect('/auth/login', 302);
+    return codeScreen(c, w);
+  }
+
+  async function textCheck(c) {
+    if (!sameSite(c)) throw new HttpError(403, 'cross_site_request');
+    const w = await waiting(c);
+    if (!w) return c.redirect('/auth/login', 303);
+    const form = await c.req.parseBody().catch(() => ({}));
+    const code = String(form.code ?? '').replace(/\s/g, '');
+    const answer = await textCodes.check(w.mobile, code);
+    if (answer === 'expired') return endWaiting(c, w, 'code_expired');
+    if (answer !== 'approved') return codeScreen(c, w, 'That code is not right. Check the text and try again.', 400);
+    const session = await confirmPendingSession(db, w.token);
+    if (!session) return c.redirect('/auth/login', 303);
+    deleteCookie(c, pendingCookieName(c.req.url), { path: '/', secure: isHttps(c.req.url) });
+    setCookie(c, sessionCookieName(c.req.url), session.token, cookieOptions(c.req.url, session.maxAgeSeconds));
+    c.header('Cache-Control', 'no-store');
+    return c.redirect('/', 303);
+  }
+
+  async function textResend(c) {
+    if (!sameSite(c)) throw new HttpError(403, 'cross_site_request');
+    const w = await waiting(c);
+    if (!w) return c.redirect('/auth/login', 303);
+    // Twilio limits how often one number gets codes; a refusal there is shown, not hidden.
+    if (!(await textCodes.start(w.mobile))) return codeScreen(c, w, 'A new code could not be sent just now. Wait a minute and try again.', 429);
+    return codeScreen(c, w, 'A new code is on its way.');
   }
 
   async function logout(c) {
@@ -227,6 +329,9 @@ export function createAuth({ db, workos }) {
       app.get('/auth/login', start('sign-in'));
       app.get('/auth/signup', start('sign-up'));
       app.get('/auth/callback', callback);
+      app.get('/auth/text', textPage);
+      app.post('/auth/text', textCheck);
+      app.post('/auth/text/resend', textResend);
       app.post('/auth/logout', logout);
     },
   };

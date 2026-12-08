@@ -18,6 +18,8 @@
 //                              connected services (src/services/connections.js)
 //   OPEN_SIGNUP                    '1' lets anyone signed in make a new company; unset (the live site), people join
 //                                  by invitation and only the platform admin makes companies
+//   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_VERIFY_SID  Twilio account and its Verify service: sign-in
+//                                  codes by text (src/auth/text-codes.js); with TWILIO_FROM also text alerts
 //   BREVO_API_KEY / BREVO_SMS_SENDER  secret key and sender number of Metivo's Brevo
 //                              account, for text alerts (src/services/sms.js); without
 //                              them no text is sent
@@ -41,6 +43,7 @@
 import { Pool } from '@neondatabase/serverless';
 import { createApp } from './app.js';
 import { createAuth } from './auth/routes.js';
+import { createTextCodes } from './auth/text-codes.js';
 import { createWorkos } from './auth/workos.js';
 import { poolDb } from './db/postgres.js';
 import { createConnectors } from './services/connections.js';
@@ -61,7 +64,7 @@ export default {
     const db = poolDb(new Pool({ connectionString: env.DATABASE_URL }));
     try {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
-      const auth = createAuth({ db, workos });
+      const auth = createAuth({ db, workos, textCodes: createTextCodes(env) });
       const app = createApp({ db, resolveSession: auth.resolveSession, auth, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1' });
       return await app.fetch(request, env, ctx);
     } finally {

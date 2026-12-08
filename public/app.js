@@ -2845,7 +2845,7 @@ async function newJobScreen(me) {
     const job = await api('POST', '/api/projects', body);
     go(`#/jobs/${job.id}`);
   }, el('a', { class: 'button', href: '#/jobs' }, 'Cancel'));
-  show(header('New job', me), nav('jobs'), el('main', { class: 'main' }, el('section', { class: 'card' }, form)));
+  show(header('New job', me, { href: '#/jobs', label: 'Jobs' }), nav('jobs'), el('main', { class: 'main' }, el('section', { class: 'card' }, form)));
   form.querySelector('input').focus();
 }
 
@@ -2864,7 +2864,7 @@ async function editJobScreen(me, id) {
     go(`#/jobs/${job.id}`, notice('Saved.'));
   }, el('a', { class: 'button', href: `#/jobs/${job.id}` }, 'Cancel'));
   show(
-    header(job.name, me),
+    header(job.name, me, { href: `#/jobs/${job.id}`, label: 'Back to job' }),
     nav('jobs'),
     el(
       'main',
@@ -2872,7 +2872,6 @@ async function editJobScreen(me, id) {
       el(
         'div',
         { class: 'row' },
-        el('a', { class: 'back', href: `#/jobs/${job.id}` }, '‹ Back to job'),
         el('span', { class: 'spacer' }),
         // Archiving keeps the job and its history; it only leaves the board.
         iconButton(job.archived ? 'restore' : 'archive', job.archived ? 'Restore job' : 'Archive job', { onclick: () => setArchived(!job.archived).catch(() => {}) }),
@@ -5018,8 +5017,10 @@ async function moneyOutScreen(me, split, key) {
         el('div', { class: 'db-tile' }, el('small', {}, 'Spent'), el('b', {}, whole(total(rows))), el('span', { class: 'db-words' }, counted(rows))),
         el('a', { class: open.length > 0 ? 'db-tile bad' : 'db-tile', href: '#/money-out/look' }, el('small', {}, 'Not explained'), el('b', {}, whole(total(open))), el('span', { class: 'db-words' }, `${open.length} to look at`)),
       ),
-      el('div', { class: 'mo-chips', role: 'group', 'aria-label': 'Split by' }, OUT_SPLITS.map(([k, words]) => chip(words, outView.by === k, () => { outView.by = k; redraw(); }))),
-      groups.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': 'Spending' }, groups.map(line)) : el('section', { class: 'card', 'aria-label': 'Spending' }, el('p', { class: 'empty' }, 'Nothing spent in this period')),
+      // What the spending is grouped by, picked from the card's heading (a row of chips slid sideways on a phone).
+      el('section', { class: 'card mo-list', 'aria-label': 'Spending' },
+        el('div', { class: 'td-head' }, el('b', {}, `By ${OUT_SPLITS.find(([k]) => k === outView.by)[1].toLowerCase()}`), filterIcon('Group by', OUT_SPLITS, outView.by, (k) => { outView.by = k; redraw(); })),
+        groups.length > 0 ? groups.map(line) : el('p', { class: 'empty' }, 'Nothing spent in this period')),
     ),
   );
 }
@@ -5685,12 +5686,11 @@ async function documentScreen(me, jobId, id) {
   };
 
   show(
-    header(doc.title, me),
+    header(doc.title, me, { href: `#/jobs/${jobId}`, label: 'Back to job' }),
     nav('jobs'),
     el(
       'main',
       { class: 'main' },
-      el('a', { class: 'back', href: `#/jobs/${jobId}` }, '‹ Back to job'),
       el(
         'section',
         { class: 'card', 'aria-label': 'Document' },
@@ -6037,13 +6037,15 @@ function buildReports(data, view) {
     const changes = money.lines.filter((l) => l.isChangeOrder && jobOk(l.projectId) && inPeriod(l.addedOn));
     const activeContracts = money.contracts.filter((c) => jobOk(c.projectId) && jobs.has(c.projectId) && !isOver(jobs.get(c.projectId)));
 
+    // The highlight tiles show whole dollars so a large figure fits on one line on a phone; the reports keep cents.
+    const big = (cents) => `${cents < 0 ? '−' : ''}${USD.format(Math.round(Math.abs(cents) / 100)).replace(/\.00$/, '')}`;
     out.highlights = [
-      ['Revenue', cash(revenue), 'revenue-job', 'ok'],
-      ['Costs', cash(spent), 'costs-job', ''],
-      ['Profit', revenue ? `${cash(revenue - spent)} · ${Math.round(((revenue - spent) / revenue) * 100)}%` : cash(revenue - spent), 'profit-month', revenue - spent < 0 ? 'bad' : 'ok'],
-      ['Billed, waiting', cash(waitingTotal), 'waiting', ''],
-      ['Open contracts', cash(activeContracts.reduce((s, c) => s + c.contractCents, 0)), 'contracts', ''],
-      ['Change orders', cash(changes.reduce((s, c) => s + c.amountCents, 0)), 'change-orders', ''],
+      ['Revenue', big(revenue), 'revenue-job', 'ok'],
+      ['Costs', big(spent), 'costs-job', ''],
+      ['Profit', revenue ? `${big(revenue - spent)} · ${Math.round(((revenue - spent) / revenue) * 100)}%` : big(revenue - spent), 'profit-month', revenue - spent < 0 ? 'bad' : 'ok'],
+      ['Billed, waiting', big(waitingTotal), 'waiting', ''],
+      ['Open contracts', big(activeContracts.reduce((s, c) => s + c.contractCents, 0)), 'contracts', ''],
+      ['Change orders', big(changes.reduce((s, c) => s + c.amountCents, 0)), 'change-orders', ''],
     ];
 
     add('revenue-job', 'Revenue', 'Revenue by job', cash(revenue), lines(sumBy(income, (r) => r.projectId), name, href, (v) => `${v.count} ${v.count === 1 ? 'payment' : 'payments'}`), ['Job', 'Payments', 'Received']);
@@ -6612,7 +6614,7 @@ async function templatesScreen(me, which, message) {
         iconButton('external', 'Preview', { onclick: showPreview }),
       ),
     );
-    return show(...top, el('main', { class: 'main' }, el('a', { class: 'back', href: '#/settings/templates' }, '‹ Templates'), el('section', { class: 'card', 'aria-label': adding ? 'New template' : `Template ${t.name}` }, form), preview));
+    return show(header(adding ? 'New template' : t.name, me, { href: '#/settings/templates', label: 'Templates' }), nav('settings'), el('main', { class: 'main' }, el('section', { class: 'card', 'aria-label': adding ? 'New template' : `Template ${t.name}` }, form), preview));
   }
 
   const tab = templatesView.tab;
@@ -8084,7 +8086,8 @@ async function mailScreen(me, id) {
   if (id) return mailThreadScreen(me, id);
 
   const list = el('section', { class: 'card job-sum mail-list', 'aria-label': 'Conversations', 'aria-busy': 'true' });
-  const chips = el('div', { class: 'mail-folders', role: 'group', 'aria-label': 'Folder' });
+  // The folders behind a filter icon in the search box (a row of chips slid sideways on a phone).
+  const chips = el('span', { class: 'filter-slot' });
   let shown = [];
   let more = false;
   const row = (t) => el(
@@ -8099,13 +8102,10 @@ async function mailScreen(me, id) {
   const draw = (got) => {
     mailBadge.unread = got.counts.inbox;
     mailBadge.at = Date.now();
-    chips.replaceChildren(...MAIL_FOLDERS.map(([key, label]) => el(
-      'button',
-      { type: 'button', class: 'mail-folder', 'aria-pressed': String(!mailView.q && mailView.folder === key), onclick: () => { mailView.folder = key; mailView.q = ''; search.value = ''; load(); } },
-      label,
-      key === 'inbox' && got.counts.inbox > 0 && ` ${got.counts.inbox}`,
-      key === 'drafts' && got.counts.drafts > 0 && ` ${got.counts.drafts}`,
-    )));
+    const counted = (key, label) => (key === 'inbox' && got.counts.inbox > 0 ? `${label} (${got.counts.inbox})` : key === 'drafts' && got.counts.drafts > 0 ? `${label} (${got.counts.drafts})` : label);
+    chips.replaceChildren(filterIcon('Folder', MAIL_FOLDERS.map(([key, label]) => [key, counted(key, label)]), mailView.folder, (key) => { mailView.folder = key; mailView.q = ''; search.value = ''; load(); }));
+    // The box's placeholder names the folder showing.
+    search.placeholder = `Search ${counted(mailView.folder, MAIL_FOLDERS.find(([k]) => k === mailView.folder)?.[1] ?? 'mail').toLowerCase()}`;
     list.replaceChildren(...(!got.connected
       ? [el('a', { class: 'js-row rp-row', href: '#/settings/connections/gmail' }, el('span', { class: 'js-words' }, 'Connect Gmail'), icon('chevDown'))]
       : [
@@ -8156,7 +8156,7 @@ async function mailScreen(me, id) {
   };
   let typing = null;
   const search = el('input', { type: 'search', 'aria-label': 'Search mail', placeholder: 'Search mail', value: mailView.q, oninput: () => { clearTimeout(typing); typing = setTimeout(() => { mailView.q = search.value.trim(); list.setAttribute('aria-busy', 'true'); load(); }, 400); } });
-  show(header('Mail', me), nav('mail'), el('main', { class: 'main' }, el('div', { class: 'row search-row' }, search, iconButton('plus', 'New e-mail', { href: '#/mail/new' })), chips, list));
+  show(header('Mail', me), nav('mail'), el('main', { class: 'main' }, el('div', { class: 'row search-row' }, el('span', { class: 'search-wrap' }, search, chips), iconButton('plus', 'New e-mail', { href: '#/mail/new' })), list));
   await load();
   sync();
   mailTimer = setInterval(() => { if (list.isConnected) sync(); else clearInterval(mailTimer); }, 60000);

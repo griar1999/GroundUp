@@ -1133,10 +1133,6 @@ a.db-seg { text-decoration: none; }
 .menu-item { position: relative; }
 .menu-badge { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--action); color: var(--action-text); font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; }
 @media (min-width: 900px) { .menu-badge { position: static; margin-left: auto; } }
-.mail-folders { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; }
-.mail-folders::-webkit-scrollbar { display: none; }
-.mail-folder { flex: none; flex: none; white-space: nowrap; min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.mail-folder[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 .mail-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; padding: 9px 0; min-height: 40px; border-bottom: 1px solid var(--border); color: inherit; text-decoration: none; font-size: 14.5px; }
 .mail-list > .mail-row:last-child { border-bottom: 0; }
 .mail-who, .mail-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1239,7 +1235,6 @@ span.mail-file { cursor: default; }
 .db-seg { min-height: 40px; border-radius: 10px; color: var(--muted); }
 .db-seg + .db-seg { border-left: 0; }
 .db-seg[aria-pressed="true"], .db-seg[aria-current="page"] { background: var(--accent); color: #fff; box-shadow: 0 1px 2px rgba(10, 18, 48, .2); }
-.mail-folder { border-color: transparent; box-shadow: 0 1px 2px rgba(10, 18, 48, .08); }
 input[type="search"] { border-color: transparent; border-radius: 14px; box-shadow: 0 1px 2px rgba(10, 18, 48, .08); }
 .db-seg { font-size: 13.5px; white-space: nowrap; padding: 0 4px; }
 /* Every control on the card keeps a 40px touch area (the app's rule), with the rows pulled together so the card stays compact. */
@@ -1733,3 +1728,5 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .hm-tiles .hm-tile { padding: 8px 4px; gap: 4px; min-height: 64px; align-content: center; }
 .hm-tiles .hm-tile b { font-size: 15px; }
 .hm-tiles .hm-pill { font-size: 12px; padding: 2px 8px; white-space: nowrap; }
+/* Money tabs wrap into rows of three on a phone instead of sliding sideways, like the job page's tabs. */
+@media (max-width: 899px) { .mtabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; } .mtabs a { padding: 0 4px; } }

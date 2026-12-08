@@ -1,5 +1,5 @@
 // public/app.js
-// All Metivo screens so far, drawn in the browser from the API:
+// All Tectura screens so far, drawn in the browser from the API:
 //   signed out            -> Welcome: Sign in / Create account (links to
 //                            /auth/login and /auth/signup)
 //   signed in, no company -> Set up, step 1: company details (POST /api/signup)
@@ -42,7 +42,7 @@
 //   #/reconcile/<id>      -> one statement, line by line
 //   job page, paper clips -> files on a step, payment or cost
 //                            (/api/projects/:id/attachments, /api/attachments/:id)
-//   #/admin, #/admin/plans -> Metivo admin (platform admin only): companies
+//   #/admin, #/admin/plans -> Tectura admin (platform admin only): companies
 //                            and plans (/api/admin/*)
 //   #/settings/templates  -> Templates: the company's wording for documents
 //                            and emails (/api/templates)
@@ -148,7 +148,7 @@ async function api(method, path, body) {
     try {
       res = await send();
     } catch {
-      throw new ApiError(0, 'offline', 'Metivo could not be reached. Check your connection and try again.');
+      throw new ApiError(0, 'offline', 'Tectura could not be reached. Check your connection and try again.');
     }
   }
   if (res.status === 204) return null;
@@ -191,8 +191,9 @@ async function signOut() {
   location.assign(data?.redirect ?? '/');
 }
 
+// The wordmark, as Tobi shows its own: the name in bold green, then a thin rule before the page name.
 function brand() {
-  return el('span', { class: 'brand' }, el('img', { src: '/logo-dark.svg', alt: 'Metivo', width: 28, height: 28 }), el('span', { class: 'brand-name', 'aria-hidden': 'true' }, 'Metivo'));
+  return el('span', { class: 'brand' }, el('span', { class: 'brand-word' }, 'tectura'), el('span', { class: 'brand-rule', 'aria-hidden': 'true' }));
 }
 
 /** True when the company can use a module right now (its plan includes it
@@ -226,13 +227,13 @@ function header(pageName, me, back = null, tag = '') {
       ),
     // Inside a job the right side says where the job is at (its phase); elsewhere, whose company this is.
     tag ? el('span', { class: 'head-tag' }, tag) : me && me.current && el('span', { class: many ? 'who phone-only' : 'who', title: me.current.companyName }, me.current.companyName),
-    // Only the Metivo admin has this; the server checks again on every admin route.
-    me?.admin && el('a', { class: 'icon-btn wide-only', href: '#/admin', 'aria-label': 'Metivo admin', title: 'Metivo admin' }, icon('shield')),
+    // Only the Tectura admin has this; the server checks again on every admin route.
+    me?.admin && el('a', { class: 'icon-btn wide-only', href: '#/admin', 'aria-label': 'Tectura admin', title: 'Tectura admin' }, icon('shield')),
     // The installed desktop app has no browser reload button, and a mouse cannot
     // pull down; this loads the current screen's data again. Left off the
     // new/edit forms, where a redraw would wipe what is half typed.
     me?.current && !/\/(new|edit)$/.test(location.hash) && iconButton('restore', 'Refresh', { class: 'wide-only', onclick: () => canRefresh() && pullRefresh() }),
-    me && iconButton('down', 'Install Metivo on this computer', { class: 'wide-only install-app', hidden: !installOffer, onclick: installApp }),
+    me && iconButton('down', 'Install Tectura on this computer', { class: 'wide-only install-app', hidden: !installOffer, onclick: installApp }),
     me && iconButton('signout', 'Sign out', { class: 'wide-only', onclick: signOut }),
   );
 }
@@ -270,7 +271,7 @@ function welcomeScreen(hasInvite) {
         'section',
         { class: 'card hero' },
         el('img', { class: 'hero-mark', src: '/logo.svg', alt: '', width: 56, height: 56 }),
-        el('h1', { class: 'hero-title' }, hasInvite ? 'You have been invited to Metivo' : 'Metivo'),
+        el('h1', { class: 'hero-title' }, hasInvite ? 'You have been invited to Tectura' : 'Tectura'),
         el(
           'p',
           { class: 'hero-lead' },
@@ -399,7 +400,7 @@ function companyStep(me, message) {
         el('p', { class: 'meta' }, `Signed in as ${me.signedInAs.email}. You will be the owner.`),
         form,
       ),
-      el('p', { class: 'meta center' }, 'Joining a company that already uses Metivo? Open the invitation link you were sent instead.'),
+      el('p', { class: 'meta center' }, 'Joining a company that already uses Tectura? Open the invitation link you were sent instead.'),
     ),
   );
   fields.first.focus();
@@ -533,7 +534,7 @@ function inviteStep(me) {
 /** The /api/me answer for the signed-in person; set by start(). */
 let session = null;
 
-// Installing Metivo as an app on a computer. Chrome and Edge announce that
+// Installing Tectura as an app on a computer. Chrome and Edge announce that
 // the site can be installed ("beforeinstallprompt") and hand over the one
 // object that can open their install box; it is kept until someone presses
 // the install icon. Browsers that never announce it (Safari, Firefox) show no
@@ -598,7 +599,7 @@ function nav(active) {
     item('dashboard', 'Dashboard', 'home'),
     item('jobs', 'Jobs', 'jobs'),
     // People who run jobs get Mail here (their own Gmail); Reports is then under More. Everyone
-    // else has no mailbox in Metivo and keeps Reports.
+    // else has no mailbox in Tectura and keeps Reports.
     can('projects.edit') ? mailItem(active) : item('reports', 'Reports', 'chart'),
     can('projects.edit') && item('clients', 'Clients', 'person'),
     extras.map(([key, label, glyph]) => item(key, label, glyph, 'wide-only')),
@@ -695,7 +696,7 @@ function moreSections() {
 }
 
 /** More (phone): the sections that are not on the bottom menu, then the
-    account: which company, the Metivo admin for its one user, and Sign out. */
+    account: which company, the Tectura admin for its one user, and Sign out. */
 function moreScreen(me) {
   const many = me.memberships.length > 1;
   const row = (href, label) => el('li', {}, el('a', { class: 'line', href }, el('div', { class: 'what' }, el('b', {}, label)), icon('right')));
@@ -718,7 +719,7 @@ function moreScreen(me) {
             },
           }, me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current.companyId }, m.companyName))))
           : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, me.current.companyName))),
-        el('ul', { class: 'lines' }, me.admin && row('#/admin', 'Metivo admin'), el('li', { class: 'install-app', hidden: !installOffer }, el('button', { type: 'button', class: 'line as-row', onclick: installApp }, el('div', { class: 'what' }, el('b', {}, 'Install app')), icon('down'))), el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
+        el('ul', { class: 'lines' }, me.admin && row('#/admin', 'Tectura admin'), el('li', { class: 'install-app', hidden: !installOffer }, el('button', { type: 'button', class: 'line as-row', onclick: installApp }, el('div', { class: 'what' }, el('b', {}, 'Install app')), icon('down'))), el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
       ),
     ),
   );
@@ -822,7 +823,7 @@ async function route() {
   }
 }
 
-// Picking up a new version. Metivo is one page that people leave open for days (often as an installed window), so
+// Picking up a new version. Tectura is one page that people leave open for days (often as an installed window), so
 // without this they keep running the code from whenever they opened it. The page asks, at most every two minutes,
 // whether /app.js has changed (its ETag) and, once it has, reloads at the next safe moment: when the person moves
 // to another screen, or comes back to the window with nothing open or being typed. The address is kept, so they
@@ -854,7 +855,7 @@ document.addEventListener('visibilitychange', async () => {
 // --- Pull down to refresh ------------------------------------------------------
 // Like a phone app: at the top of a screen, pull down (finger) or keep
 // scrolling up (trackpad or wheel) and the screen loads its data again. This
-// matters most when Metivo is opened from the home screen, where the
+// matters most when Tectura is opened from the home screen, where the
 // browser's own refresh is not available.
 
 const PULL_NEEDED = 70; // how far the marker must come down, in pixels
@@ -4560,7 +4561,7 @@ async function moneyOutScreen(me, split, key) {
     const kinds = [['all', 'All', open.filter((r) => OUT_OPEN.some((f) => r.flags.includes(f)))], ...Object.entries(OUT_FLAGS).map(([f, words]) => [f, words, open.filter((r) => r.flags.includes(f))])].filter(([k, , list]) => k === 'all' || list.length > 0);
     if (!kinds.some(([k]) => k === outView.look)) outView.look = 'all';
     const list = newest(kinds.find(([k]) => k === outView.look)[2]);
-    // Jobs the spreadsheet names that Metivo does not have: adding the job (or fixing its number) ties these payments to it on the next read.
+    // Jobs the spreadsheet names that Tectura does not have: adding the job (or fixing its number) ties these payments to it on the next read.
     const unknown = [...sumBy(list.filter((r) => r.jobText), (r) => r.jobText)];
     return show(
       header('To look at', me, { href: '#/money-out', label: 'Money out' }, periodWords),
@@ -4569,7 +4570,7 @@ async function moneyOutScreen(me, split, key) {
         'main',
         { class: 'main' },
         el('div', { class: 'mo-chips', role: 'group', 'aria-label': 'Show' }, kinds.map(([k, words, l]) => chip(`${words} ${l.length}`, outView.look === k, () => { outView.look = k; redraw(); }))),
-        unknown.length > 0 && [heading('Jobs not in Metivo', unknown.length), el('section', { class: 'card mo-list', 'aria-label': 'Jobs not in Metivo' }, unknown.map(([name, g]) => el('div', { class: 'mo-row' }, el('span', { class: 'mo-words' }, el('b', {}, name), el('small', {}, counted(g.rows))), el('span', { class: 'mo-side' }, el('b', {}, whole(g.total))))))],
+        unknown.length > 0 && [heading('Jobs not in Tectura', unknown.length), el('section', { class: 'card mo-list', 'aria-label': 'Jobs not in Tectura' }, unknown.map(([name, g]) => el('div', { class: 'mo-row' }, el('span', { class: 'mo-words' }, el('b', {}, name), el('small', {}, counted(g.rows))), el('span', { class: 'mo-side' }, el('b', {}, whole(g.total))))))],
         unknown.length > 0 && heading('Payments', list.length),
         list.length > 0 ? paged(list, 'To look at') : el('section', { class: 'card', 'aria-label': 'To look at' }, el('p', { class: 'empty' }, 'Nothing to look at')),
       ),
@@ -4940,7 +4941,7 @@ async function uploadFile(path, folder, file) {
   try {
     res = await fetch(`${path}?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file });
   } catch {
-    throw new ApiError(0, 'offline', 'Metivo could not be reached. Check your connection and try again.');
+    throw new ApiError(0, 'offline', 'Tectura could not be reached. Check your connection and try again.');
   }
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(res.status, data?.error, data?.message);
@@ -5156,7 +5157,7 @@ function documentsCard(job, documents, canEdit, templates, money, payments = [])
           el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
           el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
           el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
-          // Filled in from the job; with an address Metivo emails the signing link itself.
+          // Filled in from the job; with an address Tectura emails the signing link itself.
           el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '', list: `people-${job.id}` }), people),
           el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
           el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 6, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
@@ -5453,7 +5454,7 @@ async function invoiceScreen() {
   const issued = new Date(y, m - 1, d).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
   const town = (city, region, zip) => [city, [region, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   const stack = (...lines) => lines.filter(Boolean).map((text) => el('span', {}, text));
-  // Bill to: the client's own address when Metivo has one, else where the job is.
+  // Bill to: the client's own address when Tectura has one, else where the job is.
   const billTo = inv.clientAddress || inv.clientCity ? [inv.clientAddress, town(inv.clientCity, inv.clientRegion, inv.clientPostalCode)] : [inv.address, town(inv.city, inv.state, inv.zip)];
   const sum = (words, cents, cls = '') => el('div', { class: `inv-sum ${cls}`.trim() }, el('span', {}, words), el('span', {}, cents < 0 ? `-${dollars(-cents)}` : dollars(cents)));
   page(
@@ -6066,7 +6067,7 @@ async function checksScreen(me, message) {
 
 // --- Templates (Settings > Templates) -------------------------------------------
 // A company's own wording: documents it sends for signature, and the emails
-// Metivo sends for it. Fields are written {{Like this}}. Document fields are
+// Tectura sends for it. Fields are written {{Like this}}. Document fields are
 // filled in here when a template is picked on a job; message fields are
 // filled in by the server when the email goes out (src/services/templates.js,
 // which also holds the same two field lists). Reads/writes /api/templates.
@@ -6220,8 +6221,8 @@ async function templatesScreen(me, which, message) {
   );
 }
 
-// --- Modules (Settings) and the Metivo admin --------------------------------
-// Three levels (db/migrations/0018_plans_and_modules.sql): Metivo sets what
+// --- Modules (Settings) and the Tectura admin --------------------------------
+// Three levels (db/migrations/0018_plans_and_modules.sql): Tectura sets what
 // each plan includes, a company's owner switches included modules on or off,
 // and crew access stays with the company. The server enforces all of it
 // (src/modules.js, src/services/plans.js); these screens only show it.
@@ -6274,7 +6275,7 @@ function modulesCard(data, isOwner) {
 const adminView = { query: '', plan: null };
 
 /**
- * The Metivo admin: every client company with its plan, and what each plan
+ * The Tectura admin: every client company with its plan, and what each plan
  * includes. Only for the person flagged as platform admin; everyone else gets
  * "not found" from the server. Shows names, plans and counts only, never a
  * client's jobs, money or documents.
@@ -6286,7 +6287,7 @@ async function adminScreen(me, tab) {
   const problem = el('div', {});
   const fail = (err) => problem.replaceChildren(notice(err.message, 'error'));
   const top = [
-    el('header', { class: 'header' }, brand(), el('h1', { class: 'page-name' }, onPlans ? 'Plans' : 'Companies'), el('span', { class: 'spacer' }), el('span', { class: 'who' }, 'Metivo admin'), iconButton('signout', 'Sign out', { onclick: signOut })),
+    el('header', { class: 'header' }, brand(), el('h1', { class: 'page-name' }, onPlans ? 'Plans' : 'Companies'), el('span', { class: 'spacer' }), el('span', { class: 'who' }, 'Tectura admin'), iconButton('signout', 'Sign out', { onclick: signOut })),
     el(
       'nav',
       { class: 'tabs', 'aria-label': 'Admin sections' },
@@ -6703,7 +6704,7 @@ async function settingsScreen(me, message, jumpTo) {
         'section',
         { class: 'card', 'aria-label': 'Check register' },
         el('h2', {}, 'Check register'),
-        el('div', { class: 'opt on', role: 'img', 'aria-label': 'Kept in Metivo: selected' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Kept in Metivo'))),
+        el('div', { class: 'opt on', role: 'img', 'aria-label': 'Kept in Tectura: selected' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Kept in Tectura'))),
         el('div', { class: 'opt', role: 'img', 'aria-label': 'Synced from a Google Sheet: not connected yet' }, el('span', { class: 'radio' }), el('div', {}, el('b', {}, 'Synced from a Google Sheet'), el('span', { class: 'meta' }, 'Not connected'))),
       ),
     ],
@@ -6757,7 +6758,7 @@ function connectionsPanel(linked, base = '#/settings/connections') {
 /**
  * The QuickBooks part of its connection screen (GET /api/quickbooks): when it
  * last synced, sync now, and which QuickBooks customer or project each job is.
- * Metivo matches jobs by project number; a person can change any of them.
+ * Tectura matches jobs by project number; a person can change any of them.
  */
 /** The Google connection's check register: when the sheet was last read, and a sync icon (GET /api/sheets, POST /api/sheets/sync). */
 async function sheetSync(redraw) {
@@ -7420,7 +7421,7 @@ async function clientsScreen(me) {
  * the one card: the list of conversations, one conversation, and the form to write or answer.
  * `subject` starts a new message's subject (a job's name, so the message is filed with the job).
  * Nothing is asked of Gmail until the card is first on screen, so opening the page stays
- * quick, and nothing read is kept by Metivo. Message text is shown as plain text. Without a
+ * quick, and nothing read is kept by Tectura. Message text is shown as plain text. Without a
  * connected Gmail the card is one line that leads to the Gmail connection.
  */
 function mailCard(path, subject = '', opts = {}) {
@@ -7616,8 +7617,8 @@ function mailCard(path, subject = '', opts = {}) {
 }
 
 // --- Mail ----------------------------------------------------------------------------------------
-// The person's own Gmail as a section of Metivo (src/services/mailbox.js, /api/mail). The list
-// comes from Metivo's index of the mailbox, which a sync keeps in step with Gmail: on opening
+// The person's own Gmail as a section of Tectura (src/services/mailbox.js, /api/mail). The list
+// comes from Tectura's index of the mailbox, which a sync keeps in step with Gmail: on opening
 // the section, then once a minute while it is open, and in pieces while a mailbox is first
 // being read. Search is Gmail's own. Opening a conversation marks it read; archive, Trash,
 // star, unread and filing under a job change Gmail and the index together. Only people who
@@ -8345,4 +8346,4 @@ async function start() {
   return route();
 }
 
-start().catch(() => show(header('', null), el('main', { class: 'main narrow' }, notice('Metivo could not load. Check your connection and refresh the page.', 'error'))));
+start().catch(() => show(header('', null), el('main', { class: 'main narrow' }, notice('Tectura could not load. Check your connection and refresh the page.', 'error'))));

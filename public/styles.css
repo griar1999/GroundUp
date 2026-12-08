@@ -1,5 +1,5 @@
 /* public/styles.css
-   Styles for every Metivo screen (public/index.html + public/app.js).
+   Styles for every Tectura screen (formerly Metivo) (public/index.html + public/app.js).
    Follows the UI standard in AGENTS.md: compact white cards with a subtle
    border, 12px radius, 14px 16px padding, 10px gaps; controls at least 40px
    tall; visible keyboard focus; no horizontal scrolling at 320px. Crew use
@@ -1515,3 +1515,87 @@ section[aria-label="Upload results"] a.what { color: inherit; text-decoration: n
 /* Jobs board, the "add a step" row: step, date and files sit in the columns of the steps above. */
 .jb-inner tr.add input[type="date"] { max-width: 170px; min-height: 40px; }
 .jb-inner tr.add .add-files { display: inline-flex; align-items: center; gap: 4px; }
+
+/* ---------------------------------------------------------------------------------------------
+   Tectura look (approved mock-up, 2026-12-08), taken from the owner's Tobi app: a calm green page,
+   white cards with a light green border, a white header with the wordmark and the page name, a
+   bottom bar whose current place sits on a soft green pill, tabs as a grid of soft pills, and orange
+   kept for the one main action. Placed last so it wins over the older midnight-blue rules above;
+   those stay for layout. Controls stay at least 40px tall (owner's decision, 2026-12-08).
+   --------------------------------------------------------------------------------------------- */
+:root {
+  --bg: #eef5ee;
+  --surface: #ffffff;
+  --border: #d6e5d6;
+  --text: #1e3a2c;
+  --muted: #5f7466;
+  --accent: #1c3f32;
+  --accent-text: #ffffff;
+  --green: #2f7d3e;
+  --soft: #e6f2e4;
+  --action: #f47722;
+  --action-text: #ffffff;
+  --action-ink: #b2560f;
+  --wash: #fdeedd;
+  --wash-text: #a24d0d;
+  --focus: #f47722;
+}
+/* Header: white, wordmark, a thin rule, the page name; icons in green. */
+.header { background: #fff; color: var(--text); border-bottom: 1px solid var(--border); }
+.header :focus-visible { outline-color: var(--focus); }
+.header .icon-btn { color: var(--green); }
+.header .icon-btn:hover { background: var(--soft); color: var(--green); }
+.header .who, .header .head-tag { color: var(--muted); }
+.header .head-tag { background: var(--soft); color: var(--green); }
+.brand { gap: 12px; }
+.brand-word { font-weight: 900; font-size: 26px; letter-spacing: -1.2px; line-height: 1; color: #3f9a4c; }
+.brand-rule { width: 1px; height: 26px; background: var(--border); }
+.page-name { font-size: 18px; font-weight: 700; }
+/* Cards: white on green, light green border, 14px corners. */
+.card { border-color: var(--border); border-radius: 14px; }
+/* Buttons: the main action orange with white words; others white with green words. */
+button.primary, .button.primary, .icon-btn.primary { background: var(--action); border-color: var(--action); color: #fff; }
+button.link, a.link { color: var(--green); }
+/* Bottom bar (phone): icon over word, the current place on a soft green pill. */
+.menu { border-top-color: var(--border); padding-top: 6px; }
+.menu-item { color: var(--text); font-size: 13px; font-weight: 500; gap: 2px; }
+.menu-item svg { width: 52px; height: 30px; padding: 3px 14px; border-radius: 12px; box-sizing: border-box; }
+.menu-item[aria-current="page"] { color: var(--green); font-weight: 700; }
+.menu-item[aria-current="page"] svg { color: var(--green); background: var(--soft); }
+.menu-badge { background: var(--action); color: #fff; }
+@media (min-width: 900px) {
+  .menu { background: #fff; }
+  .menu-item svg { width: 22px; height: 22px; padding: 0; background: none !important; }
+  .menu-item[aria-current="page"] { background: var(--soft); }
+}
+/* Tabs: a white card holding soft pills; the chosen one is soft green. They wrap into rows rather than slide. */
+.subtabs { background: transparent; border-bottom: 0; padding: 12px 16px 0; }
+.subtabs:not(.many), .subtabs.many { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; max-width: 720px; margin: 0 auto; overflow: visible; }
+.subtabs button { border: 0; border-radius: 10px; min-height: 40px; color: var(--text); font-weight: 500; background: none; }
+.subtabs button[aria-selected="true"] { background: var(--soft); color: var(--green); font-weight: 700; }
+.subtabs { position: sticky; }
+.subtabs::before { content: ''; position: absolute; inset: 8px 12px -4px; background: #fff; border: 1px solid var(--border); border-radius: 14px; z-index: -1; }
+@media (max-width: 899px) { .subtabs:not(.many) button, .subtabs.many button { padding: 0 6px; font-size: 16px; flex: initial; } }
+@media (min-width: 900px) { .subtabs button { flex: initial; } }
+/* Status chips and small tags: soft green, or peach when something needs a person. */
+.chip.tint { background: var(--wash); border-color: var(--wash); color: var(--wash-text); }
+.db-tag { background: var(--soft); color: var(--green); }
+/* The floating plus on the Jobs screen: Tobi's orange square with rounded corners. */
+.fab { border-radius: 12px !important; }
+/* Tobi keeps its wordmark beside the page name on a phone too; only inside a job (back arrow) does it give way. */
+@media (max-width: 899px) { .header .brand:has(+ .page-name) { display: inline-flex; } .brand-word { font-size: 24px; } }
+/* Progress bars in the page's greens. */
+.bar, .progress, .jc-bar { background: #e3ece2; }
+.bar::-webkit-progress-bar { background: #e3ece2; }
+.bar::-webkit-progress-value, .bar::-moz-progress-bar { background: var(--green); }
+@media (max-width: 899px) { .page-name { font-size: 18px; } .header { padding-top: calc(12px + env(safe-area-inset-top)); padding-bottom: 12px; } }
+/* Board group headings: Tobi's card heading (a dark rule along the top, plain words), not a coloured band. */
+.jb-title, .jc-sec { background: #fff; color: var(--text); }
+.jb-title { border-top: 4px solid var(--accent); border-radius: 14px 14px 0 0; }
+.jb-title .count { color: var(--muted); }
+.jb-title .jb-cols { color: var(--green); }
+.jc-sec { background: var(--soft); color: var(--green); font-weight: 700; }
+/* The side menu (computer) starts below the taller white header. */
+@media (min-width: 900px) { .menu { padding-top: 84px; } }
+/* A passing confirmation must never block a tap on what is under it (the tabs now sit right below the header). */
+.toast { pointer-events: none; }

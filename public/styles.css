@@ -1788,3 +1788,6 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 :is(a.card, a.set-card).opening { position: relative; overflow: hidden; }
 :is(a.card, a.set-card).opening::before { content: ""; position: absolute; top: 0; left: -40%; width: 40%; height: 4px; background: var(--action); animation: jc-opening 0.9s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { :is(a.card, .hm-tile, .bd-card, a.db-tile, a.set-card):is(.pressing, .opening) { transform: none; } }
+.welcome .hero .actions { margin-top: 14px; }
+.forgot-wrap { display: grid; justify-items: center; }
+.forgot-wrap .forgot { width: 100%; }

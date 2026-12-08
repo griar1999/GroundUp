@@ -46,6 +46,7 @@ function fakeWorkos(people) {
       return json(200, { object: 'list', data: (p?.factors ?? []).map((type) => ({ object: 'authentication_factor', type })) });
     }
     if (pathname === '/user_management/sessions/revoke') return json(200, {});
+    if (pathname === '/user_management/password_reset') return Object.values(PEOPLE).some((p) => p.email.toLowerCase() === body?.email) ? json(201, { object: 'password_reset' }) : json(404, { message: 'User not found' });
     return json(404, { message: 'not found' });
   };
   return { fetch, calls };
@@ -128,7 +129,7 @@ test('password plus authenticator app signs in and reaches the API', async () =>
   const me = await browser('GET', '/api/me');
   assert.equal(me.status, 200);
   // Before a company exists the screens still need to say who is signed in.
-  assert.deepEqual(await me.json(), { signedInAs: { email: 'owner@example.com', name: 'Pat Lee' }, user: null, admin: false, memberships: [], current: null });
+  assert.deepEqual(await me.json(), { signedInAs: { email: 'owner@example.com', name: 'Pat Lee' }, user: null, admin: false, canCreateCompany: true, memberships: [], current: null });
   const signup = await browser('POST', '/api/signup', { body: { companyName: 'Alpha Builders' } });
   assert.equal(signup.status, 201);
   const after = await (await browser('GET', '/api/me')).json();
@@ -293,4 +294,26 @@ test('poolDb commits, rolls back and always releases the connection', async () =
   // role and settings, so it must be destroyed, not reused.
   await assert.rejects(poolDb(makePool({ failRollback: true })).transaction(async () => { throw new Error('boom'); }), /boom/);
   assert.deepEqual(log.splice(0), ['BEGIN', 'ROLLBACK', 'release:destroy']);
+});
+
+test('forgot password asks WorkOS to e-mail a reset link, and answers the same whether or not the address has an account', async () => {
+  const { browser, provider } = await setup();
+  const known = await browser('POST', '/auth/forgot', { body: { email: ' Owner@Example.com ' } });
+  const unknown = await browser('POST', '/auth/forgot', { body: { email: 'nobody@example.com' } });
+  assert.deepEqual([known.status, unknown.status], [204, 204], 'no hint which addresses have accounts');
+  const sent = provider.calls.filter((c) => c.pathname === '/user_management/password_reset');
+  assert.deepEqual(sent.map((c) => c.body.email), ['owner@example.com', 'nobody@example.com']);
+  assert.equal((await browser('POST', '/auth/forgot', { body: { email: 'not an address' } })).status, 400);
+});
+
+test('with sign-up closed, a signed-in person without an invitation cannot make a company', async () => {
+  const db = await freshDb();
+  const provider = fakeWorkos(PEOPLE);
+  const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
+  const auth = createAuth({ db, workos });
+  const closed = createApp({ db, resolveSession: async () => ({ subject: 'user_x', email: 'x@example.com', name: 'X', mfa: true }), auth, openSignup: false });
+  const res = await closed.request(`${ORIGIN}/api/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ companyName: 'Stranger Co' }) });
+  assert.equal(res.status, 403);
+  const me = await (await closed.request(`${ORIGIN}/api/me`)).json();
+  assert.equal(me.canCreateCompany, false);
 });

@@ -6,7 +6,8 @@
 // Routes (none of them under /api, so the API's sign-in check does not apply):
 //   GET  /auth/login      send the browser to the WorkOS sign-in page
 //                         (?remember=1 keeps this device signed in for 30 days)
-//   GET  /auth/signup     same page, opened on "create account"
+//   GET  /auth/signup     same page, opened on "create account" (reached from an invitation)
+//   POST /auth/forgot     asks WorkOS to e-mail a password-reset link
 //   GET  /auth/callback   WorkOS sends the browser back here with a one-time code
 //   POST /auth/logout     end our session and the WorkOS session (JSON
 //                         { redirect } when the caller asks for JSON)
@@ -209,6 +210,20 @@ export function createAuth({ db, workos }) {
     },
 
     mount(app) {
+      // "Forgot password?" on the welcome screen. The answer is the same whether or not the address has an account,
+      // so it cannot be used to find out who has one; a failure at WorkOS is logged without the address.
+      app.post('/auth/forgot', async (c) => {
+        const body = await c.req.json().catch(() => ({}));
+        const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+        if (!/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(email)) return c.json({ error: 'invalid_email', message: 'Enter your e-mail address.' }, 400);
+        try {
+          await workos.sendPasswordReset(email);
+        } catch (err) {
+          if (err?.status !== 404 && err?.status !== 422) console.error(`Password reset not sent: ${err?.status ?? 'error'}`);
+        }
+        c.header('Cache-Control', 'no-store');
+        return c.body(null, 204);
+      });
       app.get('/auth/login', start('sign-in'));
       app.get('/auth/signup', start('sign-up'));
       app.get('/auth/callback', callback);

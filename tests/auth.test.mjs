@@ -317,3 +317,61 @@ test('with sign-up closed, a signed-in person without an invitation cannot make 
   const me = await (await closed.request(`${ORIGIN}/api/me`)).json();
   assert.equal(me.canCreateCompany, false);
 });
+
+test('a password with no authenticator app finishes with a code texted to the mobile on the Team profile', async () => {
+  const db = await freshDb();
+  const provider = fakeWorkos(PEOPLE);
+  const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
+  const sent = [];
+  const textCodes = { configured: true, start: async (to) => { sent.push(to); return true; }, check: async (to, code) => (code === '123456' ? 'approved' : code === '000000' ? 'expired' : 'wrong') };
+  const auth = createAuth({ db, workos, textCodes, mobileFor: async (subject) => (subject === 'user_nofactor' ? '+16195550142' : null) });
+  const app = createApp({ db, resolveSession: auth.resolveSession, auth });
+  const jar = new Map();
+  const go = async (method, path, { form, headers = {} } = {}) => {
+    const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const res = await app.request(`${ORIGIN}${path}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}), ...headers }, body: form ? new URLSearchParams(form).toString() : undefined });
+    for (const line of res.headers.getSetCookie()) { const [pair] = line.split(';'); const i = pair.indexOf('='); const v = pair.slice(i + 1); if (v === '' || /max-age=0/i.test(line)) jar.delete(pair.slice(0, i)); else jar.set(pair.slice(0, i), v); }
+    return res;
+  };
+  const start = await go('GET', '/auth/login');
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const back = await go('GET', `/auth/callback?code=code-nofactor&state=${state}`);
+  assert.equal(back.headers.get('location'), '/auth/text', 'sent to the code page');
+  assert.deepEqual(sent, ['+16195550142']);
+  assert.equal((await go('GET', '/api/me')).status, 401, 'no session while waiting');
+  const page = await (await go('GET', '/auth/text')).text();
+  assert.ok(page.includes('ending in 42') && !page.includes('6195550142'), 'only the last two digits are shown');
+  assert.equal((await go('POST', '/auth/text', { form: { code: '111111' } })).status, 400, 'a wrong code is refused');
+  assert.equal((await go('POST', '/auth/text', { form: { code: '123456' }, headers: { origin: 'https://evil.example' } })).status, 403, 'other sites cannot post it');
+  const done = await go('POST', '/auth/text', { form: { code: '123456' } });
+  assert.equal(done.status, 303);
+  assert.equal((await go('GET', '/api/me')).status, 200, 'signed in after the right code');
+  assert.equal((await go('POST', '/auth/text', { form: { code: '123456' } })).headers.get('location'), '/auth/login', 'the waiting sign-in is used up');
+});
+
+test('without a mobile on the profile, a password with no authenticator app is still refused', async () => {
+  const db = await freshDb();
+  const provider = fakeWorkos(PEOPLE);
+  const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
+  const textCodes = { configured: true, start: async () => true, check: async () => 'approved' };
+  const auth = createAuth({ db, workos, textCodes, mobileFor: async () => null });
+  const app = createApp({ db, resolveSession: auth.resolveSession, auth });
+  const start = await app.request(`${ORIGIN}/auth/login`);
+  const cookie = start.headers.getSetCookie().map((l) => l.split(';')[0]).join('; ');
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const back = await app.request(`${ORIGIN}/auth/callback?code=code-nofactor&state=${state}`, { headers: { cookie } });
+  assert.equal(back.status, 403);
+});
+
+test('the code goes to the mobile number on the Team profile', async () => {
+  const { testApp, person } = await import('./helpers.mjs');
+  const { profileMobile } = await import('../src/auth/routes.js');
+  const db = await freshDb();
+  const alice = person('alice');
+  const { call } = testApp(db, { alice });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  assert.equal(await profileMobile(db, alice.subject), null, 'no number yet');
+  const me = (await call('alice', 'GET', '/api/members')).body[0];
+  await call('alice', 'PATCH', `/api/members/${me.id}`, { mobile: '(619) 555-0142' });
+  assert.equal(await profileMobile(db, alice.subject), '+16195550142');
+});

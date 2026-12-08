@@ -6478,7 +6478,7 @@ const templatesView = { tab: 'document' };
 async function templatesScreen(me, which, message) {
   if (!me.current.permissions.includes('settings.manage') || !has('documents')) return go('#/settings');
   const templates = await api('GET', '/api/templates');
-  const top = [header('Templates', me), nav('settings')];
+  const top = [header('Templates', me, { href: '#/settings', label: 'Settings' }), nav('settings')];
 
   if (which) {
     const adding = which === 'new';
@@ -6568,7 +6568,6 @@ async function templatesScreen(me, which, message) {
     el(
       'main',
       { class: 'main' },
-      el('a', { class: 'back', href: '#/settings' }, '‹ Settings'),
       message,
       el('div', { class: 'filters', role: 'group', 'aria-label': 'Show' }, pill('document', 'Documents'), pill('message', 'Messages')),
       el(
@@ -7023,7 +7022,7 @@ async function settingsScreen(me, message, jumpTo) {
   // Redrawing after a change keeps the reader where they were on this long page.
   const reload = async () => {
     const y = window.scrollY;
-    await settingsScreen(me);
+    await settingsScreen(me, null, jumpTo);
     window.scrollTo(0, y);
   };
 
@@ -7038,7 +7037,7 @@ async function settingsScreen(me, message, jumpTo) {
           await api('PATCH', '/api/company', fields.read());
           // The company name is shown in the header, so load it again.
           session = await api('GET', '/api/me');
-          await settingsScreen(session, notice('Company details saved.'));
+          await settingsScreen(session, notice('Company details saved.'), jumpTo);
         });
       },
     },
@@ -7048,9 +7047,8 @@ async function settingsScreen(me, message, jumpTo) {
   // Office staff can see the details but only an owner can change them.
   if (!isOwner) for (const control of companyForm.querySelectorAll('input, button')) control.disabled = true;
 
-  // Arriving from a job's "Setup Milestone Payments" link, or from a connection's screen.
-  if (jumpTo === 'milestones') pageTab.settings = 'money';
-  if (jumpTo === 'connections') pageTab.settings = 'connections';
+  // #/settings/<area> opens one area; a job's "Setup Milestone Payments" link (#/settings/milestones) opens Money.
+  const area = jumpTo === 'milestones' ? 'money' : jumpTo;
   const cardsOf = {
     jobs: LABEL_LISTS.map((entry) => labelListCard(labels, entry, reload)),
     money: [
@@ -7081,14 +7079,25 @@ async function settingsScreen(me, message, jumpTo) {
       textAlertsCard(),
     ],
   };
-  const { row: tabRow, panels } = tabbed('settings', [
-    ['company', 'Company', cardsOf.company],
-    ['jobs', 'Jobs', cardsOf.jobs],
-    ['money', 'Money', cardsOf.money],
-    ['connections', 'Connections', connectionsPanel(linked)],
-  ]);
-  show(header('Settings', me), nav('settings'), tabRow, el('main', { class: 'main' }, message, panels));
-  if (jumpTo === 'milestones') document.querySelector('[data-card="milestones"]')?.scrollIntoView();
+  // Settings opens on one card per area, each saying in a line what is inside (the approved design, after Tobi);
+  // an area opens on its own page with the header's back arrow to Settings.
+  const connected = linked.filter((c) => c.connected).length;
+  const areas = [
+    ['company', 'Company', 'Name, logo, address, modules and text alerts.', cardsOf.company],
+    ['jobs', 'Job steps', 'Statuses, phases, types and the steps every new job starts with.', cardsOf.jobs],
+    ['money', 'Money', [invoicing && 'Invoicing', milestones && 'milestone payments', has('checks') && 'the check register'].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase()).concat('.') || 'Money settings.', cardsOf.money.filter(Boolean)],
+    has('documents') && ['templates', 'Templates', 'Change order, invoice and e-mail wording.', null, '#/settings/templates'],
+    me.current.permissions.includes('members.view') && ['team', 'Team', 'People, roles and who sees money.', null, '#/team'],
+    ['connections', 'Connections', `QuickBooks, Gmail, Google Drive, Dropbox${connected ? ` · ${connected} connected` : ''}.`, connectionsPanel(linked)],
+  ].filter(Boolean);
+  const open = areas.find(([key, , , cards]) => key === area && cards);
+  if (open) {
+    show(header(open[1], me, { href: '#/settings', label: 'Settings' }), nav('settings'), el('main', { class: 'main' }, message, open[3]));
+    if (jumpTo === 'milestones') document.querySelector('[data-card="milestones"]')?.scrollIntoView();
+    return;
+  }
+  show(header('Settings', me), nav('settings'), el('main', { class: 'main' }, message, areas.map(([key, title, words, , href]) =>
+    el('a', { class: 'card set-card', href: href ?? `#/settings/${key}` }, el('h2', {}, title), el('p', {}, words), el('span', { class: 'set-go', 'aria-hidden': 'true' }, icon('chevRight'))))));
 }
 
 // --- Connections (Settings > Connections) --------------------------------------

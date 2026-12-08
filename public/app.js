@@ -1057,6 +1057,26 @@ async function pullRefresh() {
   }
 }
 
+// Tap feedback everywhere something opens or switches: a card, tile or row presses in while a finger (or mouse) is
+// on it, and a link stays marked ('opening') until the next screen has drawn, so a slow load never looks like a
+// missed tap. Buttons and boxes inside a row keep their own behaviour. Job cards do the same in jobCard.
+const TAPPABLE = 'a.card, .hm-tile, .js-row, a.line, .member-row, .bd-card, a.mo-line, a.db-tile, a.mail-row, .cl-step, a.set-card';
+const tappedFrom = (e) => {
+  const t = e.target.closest?.(TAPPABLE);
+  if (!t) return null;
+  const inner = e.target.closest('button, select, input, textarea, .pick-over');
+  return inner && inner !== t && t.contains(inner) ? null : t;
+};
+document.addEventListener('pointerdown', (e) => { tappedFrom(e)?.classList.add('pressing'); }, { passive: true });
+for (const type of ['pointerup', 'pointercancel']) {
+  document.addEventListener(type, () => setTimeout(() => document.querySelectorAll('.pressing:not(.card.job.jc)').forEach((n) => n.classList.remove('pressing')), 120), { passive: true });
+}
+document.addEventListener('click', (e) => {
+  const t = tappedFrom(e);
+  const link = e.target.closest?.('a[href]');
+  if (t && link && t.contains(link) && !link.href.startsWith('mailto:')) t.classList.add('opening');
+});
+
 // Finger: start at the very top, pull down. The marker follows at half speed.
 let pullFrom = null;
 window.addEventListener('touchstart', (e) => {

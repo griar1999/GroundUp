@@ -1715,3 +1715,6 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .jb-views button { white-space: nowrap; padding: 0 6px; min-width: 0; }
 .mb-status { padding: 0 10px; }
 .two-way.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.line .what span.chain { margin-top: 6px; }
+.line .what .chain span.step { margin-top: 0; line-height: 1.4; }
+.line .what .sub span { margin-top: 0; }

@@ -1791,3 +1791,12 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 .welcome .hero .actions { margin-top: 14px; }
 .forgot-wrap { display: grid; justify-items: center; }
 .forgot-wrap .forgot { width: 100%; }
+/* Jobs: the search row and the List / Board / Calendar switch share one line when there is room (jobsScreen). */
+.jb-top { display: grid; gap: 10px; }
+@media (min-width: 1000px) {
+  .jb-top { display: flex; align-items: center; gap: 16px; }
+  .jb-top > .toolbar { flex: 1 1 auto; min-width: 0; max-width: 720px; }
+  .jb-top > .jb-views { flex: 0 0 360px; margin-left: auto; }
+}
+/* Jobs table: a project coordinator shown in the PM column when the client has no PM. */
+.pc-tag { display: inline-block; padding: 0 6px; border-radius: 999px; background: var(--soft); color: var(--green); font-size: 11px; font-weight: 700; vertical-align: middle; }

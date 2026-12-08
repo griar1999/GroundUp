@@ -1780,3 +1780,11 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 @keyframes jc-opening { to { left: 100%; } }
 .card.job.jc:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .card.job.jc { transition: none; } .card.job.jc.pressing, .card.job.jc.opening { transform: none; } .card.job.jc.opening::before { animation: none; left: 0; width: 100%; } }
+/* Tap feedback for every card, tile and row that opens something (TAPPABLE in app.js): pressed in and soft green
+   while held, and kept so while the next screen loads. */
+:is(a.card, .hm-tile, .js-row, a.line, .member-row, .bd-card, a.mo-line, a.db-tile, a.mail-row, .cl-step, a.set-card) { -webkit-tap-highlight-color: transparent; transition: transform .1s ease, background-color .1s ease, box-shadow .1s ease; }
+:is(a.card, .hm-tile, .bd-card, a.db-tile, a.set-card):is(.pressing, .opening) { transform: scale(0.985); background: var(--soft); box-shadow: 0 0 0 2px var(--green); }
+:is(.js-row, a.line, .member-row, a.mo-line, a.mail-row, .cl-step):is(.pressing, .opening) { background: var(--soft); border-radius: 8px; }
+:is(a.card, a.set-card).opening { position: relative; overflow: hidden; }
+:is(a.card, a.set-card).opening::before { content: ""; position: absolute; top: 0; left: -40%; width: 40%; height: 4px; background: var(--action); animation: jc-opening 0.9s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { :is(a.card, .hm-tile, .bd-card, a.db-tile, a.set-card):is(.pressing, .opening) { transform: none; } }

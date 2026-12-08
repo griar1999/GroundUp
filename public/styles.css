@@ -1444,10 +1444,10 @@ div.db-tile { cursor: default; }
 /* Receipt check sheet (receiptSheet): the photo, then the figures; item rows are name / qty / price / remove. */
 .rx-sheet { width: min(520px, calc(100vw - 16px)); max-height: 92vh; overflow-y: auto; }
 .rx-photo { display: block; width: 100%; max-height: 160px; object-fit: cover; border-radius: 12px; background: #eef1f6; }
-.rx-head, .rx-line { display: grid; grid-template-columns: minmax(0, 1fr) 56px 84px 40px; gap: 6px; align-items: center; }
+.rx-head, .rx-line { display: grid; grid-template-columns: minmax(0, 1fr) 44px 76px 32px; gap: 4px; align-items: center; }
 .rx-head { margin-top: 6px; }
 .rx-lines { display: grid; gap: 6px; }
-.rx-line input { min-width: 0; width: 100%; min-height: 40px; padding: 0 8px; }
+.rx-line input { min-width: 0; width: 100%; min-height: 40px; padding: 0 6px; }
 .rx-sum { align-items: center; gap: 6px; }
 .rx-sheet .spacer { flex: 1; }
 
@@ -1732,3 +1732,17 @@ fieldset.grants legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
 @media (max-width: 899px) { .mtabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; } .mtabs a { padding: 0 4px; } }
 /* Money out > To look at: the reasons wrap onto a second line rather than slide sideways. */
 .mo-chips { flex-wrap: wrap; overflow: visible; }
+/* Receipt sheet: Reimburse me and Change order side by side, with no rule between them. */
+.rx-checks { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.rx-checks .who-row { border-bottom: 0; padding: 2px 0; }
+.rx-change .rx-markup { margin-top: 2px; }
+/* Job To Do: a step's name has the whole first line so it does not wrap word by word; who and when, the date,
+   e-mail and bin sit on the second line (schedule() in app.js). */
+.step-line > .line.face { display: grid; grid-template-columns: auto minmax(0, 1fr) repeat(4, auto); column-gap: 4px; row-gap: 0; align-items: center; }
+.step-line > .line.face > .what { display: contents; }
+.step-line > .line.face > :first-child { grid-row: 1 / span 2; }
+.step-line > .line.face > .what > .title { grid-column: 2 / -1; grid-row: 1; }
+.step-line > .line.face > .what > .sub { grid-column: 2; grid-row: 2; margin-top: 0; }
+.step-line > .line.face > :not(.what):not(:first-child) { grid-row: 2; }
+.date-btn { display: inline-grid; justify-items: center; line-height: 1.2; }
+.date-btn small { font-size: 11px; }

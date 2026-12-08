@@ -771,6 +771,70 @@ function toast(text) {
   setTimeout(() => node.remove(), 4000);
 }
 
+// Deletes that wait a moment so they can be undone (the research: a visible delete with Undo, not a confirm box).
+// `gone` holds the ids hidden meanwhile, so a screen redrawn before the delete is sent still leaves them out.
+// Leaving the page or the app sends every waiting delete straight away.
+const gone = new Set();
+const waiting = new Map();
+/** Hides `id` now and runs `send` after 6 seconds unless Undo is tapped; `back` shows it again. */
+function undoable(id, text, send, back) {
+  gone.add(id);
+  document.querySelector('.toast')?.remove();
+  const finish = async () => {
+    if (!waiting.has(id)) return;
+    clearTimeout(waiting.get(id));
+    waiting.delete(id);
+    node.remove();
+    try { await send(); } catch (err) { gone.delete(id); back(); toast(err.message); return; }
+    gone.delete(id);
+  };
+  const node = el('div', { class: 'toast undo', role: 'status' }, el('span', {}, text), el('button', { type: 'button', onclick: () => { clearTimeout(waiting.get(id)); waiting.delete(id); gone.delete(id); node.remove(); back(); } }, 'Undo'));
+  document.body.append(node);
+  waiting.set(id, setTimeout(finish, 6000));
+  undoable.flush.set(id, finish);
+}
+undoable.flush = new Map();
+const sendWaiting = () => { for (const [id, finish] of undoable.flush) { undoable.flush.delete(id); finish(); } };
+window.addEventListener('hashchange', sendWaiting);
+window.addEventListener('pagehide', sendWaiting);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') sendWaiting(); });
+
+/**
+ * Reads a step typed in one line, as "Install signage @Adi fri": "@" and a first name picks the person
+ * from `people` ([{ userId, name }]), and a day word sets the date (today, tomorrow, a weekday, "Dec 11",
+ * "12/11"). Returns { title, person, date } with those words taken out of the title. A weekday means the
+ * next one after today; a date without a year that has already passed this year means next year.
+ */
+function readStep(text, people) {
+  let title = ` ${text} `;
+  let person = null;
+  let date = null;
+  const at = title.match(/\s@([\p{L}'-]+)/u);
+  if (at) {
+    const want = at[1].toLowerCase();
+    person = people.find((m) => m.name.toLowerCase().split(/\s+/).some((w) => w.startsWith(want))) ?? null;
+    if (person) title = title.replace(at[0], ' ');
+  }
+  const base = new Date(); base.setHours(12, 0, 0, 0);
+  const iso = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  const days = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const yearOf = (m, d) => { const t = new Date(base.getFullYear(), m, d, 12); if (iso(t) < iso(base)) t.setFullYear(t.getFullYear() + 1); return t; };
+  const rules = [
+    [/\s(today)\s/i, () => new Date(base)],
+    [/\s(tomorrow|tmrw|tmr)\s/i, () => { const t = new Date(base); t.setDate(t.getDate() + 1); return t; }],
+    [/\s(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|sday|nesday|rsday|urday)?\s/i, (m) => { const want = days.indexOf(m[1].slice(0, 3).toLowerCase()); const t = new Date(base); t.setDate(t.getDate() + (((want - t.getDay() + 7) % 7) || 7)); return t; }],
+    [/\s(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s/i, (m) => yearOf(months.indexOf(m[1].slice(0, 3).toLowerCase()), Number(m[2]))],
+    [/\s(\d{1,2})\/(\d{1,2})\s/, (m) => (Number(m[1]) <= 12 && Number(m[2]) <= 31 ? yearOf(Number(m[1]) - 1, Number(m[2])) : null)],
+  ];
+  for (const [rule, make] of rules) {
+    const m = title.match(rule);
+    const t = m && make(m);
+    if (t) { date = iso(t); title = title.replace(m[0], ' '); break; }
+  }
+  return { title: title.replace(/\s+/g, ' ').trim(), person, date };
+}
+
 // Screens load their data before drawing. Going back before a slow screen has loaded would let it
 // draw over the screen that was opened after it (a job appearing over the jobs list). Each run of
 // route() takes a number; a run that finishes after a later one has already drawn asks for the
@@ -3291,7 +3355,7 @@ function clipFor(ctx, kind, id, name, canEdit) {
 
 /** The job's schedule: its steps in order, each with a tick and a date. One
     list replaces separate "scheduled" date and "delivered" status columns. */
-function schedule(job, canEdit, reload, files) {
+function schedule(job, canEdit, reload, files, crew = []) {
   const problem = el('div', {});
   const act = async (work) => {
     try {
@@ -3307,6 +3371,20 @@ function schedule(job, canEdit, reload, files) {
 
   const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
 
+  // Everyone active in the company can be given a step; those on the job come first. Steps carry a person only
+  // once the server has the assignee column (migration 0051); until then the person picker and "@name" stay off.
+  const assigns = job.tasks.some((t) => 'assigneeId' in t);
+  const people = assigns ? [...crew].sort((a, b) => Number(b.assigned) - Number(a.assigned)) : [];
+  // The person on a step, shown first in its line ("Adi · Due Fri"); people who may edit pick another there.
+  const who = (task) => {
+    if (!assigns) return null;
+    const name = task.assigneeName ?? (canEdit ? 'Unassigned' : '');
+    if (!canEdit) return name && el('span', {}, name, ' · ');
+    const pick = el('select', { 'aria-label': `Who does ${task.title}`, onchange: () => patch(task, { assigneeId: pick.value || null }) },
+      el('option', { value: '' }, 'Unassigned'),
+      people.map((m) => el('option', { value: m.userId, selected: m.userId === task.assigneeId }, m.name)));
+    return el('span', { class: `who pick-over${task.assigneeId ? '' : ' none'}` }, name, pick);
+  };
   const item = (task) => {
     const filed = clipFor(clips, 'task', task.id, task.title, canEdit);
     // A step's date is either due (a reminder: it can be late) or noted (when something happened: never late).
@@ -3316,23 +3394,25 @@ function schedule(job, canEdit, reload, files) {
     // One tap switches the kind; the date itself still opens its picker.
     const kind = canEdit && !task.isDone && task.dueDate && el('button', { type: 'button', class: noted ? 'kind-chip' : 'kind-chip due', 'aria-label': `${task.title}: the date is ${noted ? 'noted' : 'due'}. Switch to ${noted ? 'due' : 'noted'}.`, onclick: () => patch(task, { dateKind: noted ? 'due' : 'noted' }) }, el('span', {}, noted ? 'Noted' : 'Due'));
     const state = task.dueTime && !task.isDone ? `${word} · ${clock(task.dueTime)}` : word;
-    // Clicked, a step's name opens as a box; sliding it right deletes it.
+    // Held, a step's name opens as a box.
     const rowKey = `task:${task.id}`;
     const isEditing = canEdit && editing.has(rowKey);
     const node = el(
       'li',
       { class: 'line' },
-      lineSwipe(canEdit, task.title, [
+      // The bin is in the row, so the row is not slid sideways to delete as other lines are.
+      lineSwipe(false, task.title, [
         tick(
           task.isDone ? 'done' : task === current ? 'now' : '',
           canEdit ? (task.isDone ? `Mark ${task.title} not done` : `Mark ${task.title} done`) : `${task.title}: ${state}`,
           canEdit && (() => patch(task, { isDone: !task.isDone })),
         ),
-        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: late ? 'flag' : '' }, state)),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, task.title), filed.clip), el('span', { class: 'sub' }, who(task), assigns && canEdit && ' · ', el('span', { class: late ? 'flag' : '' }, state))),
         kind,
         canEdit ? dateButton(task.dueDate, task.dueTime, `Date and time for ${task.title}`, (change) => patch(task, change)) : el('span', { class: 'when' }, task.dueDate ? day(task.dueDate) : '—'),
         !task.isDone && iconButton('mail', `E-mail about ${task.title}`, { href: mailAbout(job, task.title) }),
-      ], () => act(() => api('DELETE', `/api/tasks/${task.id}`))),
+        canEdit && iconButton('trash', `Delete ${task.title}`, { class: 'del', onclick: () => remove(task, node) }),
+      ]),
       filed.list,
       isEditing &&
         lineEdit(
@@ -3346,13 +3426,42 @@ function schedule(job, canEdit, reload, files) {
     return node;
   };
 
+  // Delete is a visible bin on every step; the step goes at once and Undo brings it back for a few seconds.
+  const remove = (task, node) => {
+    node.hidden = true;
+    count();
+    undoable(task.id, `Deleted "${task.title}"`, () => api('DELETE', `/api/tasks/${task.id}`), () => { node.hidden = false; count(); });
+  };
+  // "4 of 9" leaves out steps waiting to be deleted.
+  const tally = el('span', { class: 'jb-chip static' });
+  const count = () => { const left = job.tasks.filter((t) => !gone.has(t.id)); tally.textContent = `${left.filter((t) => t.isDone).length} of ${left.length}`; };
+
+  // A new step in one line: "Install signage @Adi fri". What was understood shows as tags beside the box before it is added.
+  const tags = el('div', { class: 'qa-tags', 'aria-live': 'polite' });
+  const add = canEdit && quickAdd({
+    label: 'New step',
+    placeholder: 'Add a step',
+    onAdd: (text) => {
+      const step = readStep(text, people);
+      // A dated step needs a time of day; 7:00 AM is the start of the site day, as the date picker offers.
+      return act(() => api('POST', `/api/projects/${job.id}/tasks`, { title: step.title || text, dueDate: step.date, dueTime: step.date ? '07:00' : null, assigneeId: step.person?.userId ?? null }));
+    },
+  });
+  if (add) add.querySelector('input').addEventListener('input', (e) => {
+    const step = readStep(e.target.value, people);
+    tags.replaceChildren(...[step.person && el('span', { class: 'qa-tag' }, icon('person'), step.person.name.split(/\s+/)[0]), step.date && el('span', { class: 'qa-tag' }, icon('calendar'), day(step.date))].filter(Boolean));
+  });
+  const shown = job.tasks.filter((t) => !gone.has(t.id));
+  count();
+
   return el(
     'section',
     { class: 'card', 'aria-label': 'To Do' },
+    shown.length > 0 && el('div', { class: 'td-head' }, el('b', {}, 'Steps'), tally),
     problem,
-    job.tasks.length > 0 && el('ul', { class: 'lines', 'aria-label': 'To Do' }, job.tasks.map(item)),
-    // A new step is typed at the foot of the list; its day is set from the step's own date button.
-    canEdit && quickAdd({ label: 'New step', placeholder: 'Add a step', onAdd: (title) => act(() => api('POST', `/api/projects/${job.id}/tasks`, { title })) }),
+    shown.length > 0 && el('ul', { class: 'lines', 'aria-label': 'To Do' }, shown.map(item)),
+    add,
+    tags,
   );
 }
 
@@ -3437,25 +3546,6 @@ function quickbooksCards(books) {
 }
 
 /** booksSpent: cost lines QuickBooks holds for the job, counted with the costs entered here. */
-function profitCard(money, costs, checks, booksSpent = 0) {
-  const contract = money.contractAmountCents;
-  // A register check that QuickBooks also holds (inBooks) is the same payment: it is counted once, in the QuickBooks figure.
-  const spent = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.filter((c) => !c.inBooks).reduce((sum, c) => sum + c.amountCents, 0) + booksSpent;
-
-
-  if (contract === null) return null;
-  const left = contract - spent;
-  const line = (label, value, cls = '') => el('div', { class: `sum ${cls}`.trim() }, el('span', {}, label), el('b', {}, value));
-  return el(
-    'section',
-    { class: 'card', 'aria-label': 'Profit' },
-    el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Profit'), hiddenChip())),
-    line('Contract + change orders', dollars(contract)),
-    line('Costs so far', `− ${dollars(spent)}`),
-    line('Left', `${left < 0 ? '− ' : ''}${dollars(Math.abs(left))}${contract > 0 ? ` · ${Math.round((left / contract) * 100)}%` : ''}`, left < 0 ? 'total over' : 'total'),
-  );
-}
-
 // --- Job money (owner-only unless granted) ----------------------------------
 // The server works in whole cents; people type and read dollars.
 
@@ -3494,7 +3584,9 @@ const PAID_BY = { check: 'Check', ach: 'ACH', card: 'Card', cash: 'Cash', other:
 const receiving = new Map();
 
 // invoices: the job's invoices, or null when the Invoicing module is off.
-function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices, booksReceived = 0, jobRx = { lines: [], markupPercent: 10 }) {
+// documents: the job's contracts and change orders, to show where each change order stands (sent, signed).
+// spentCents: the job's costs so far (costs, checks not in QuickBooks, QuickBooks spending), for the profit line.
+function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices, booksReceived = 0, jobRx = { lines: [], markupPercent: 10 }, { documents = [], spentCents = 0 } = {}) {
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
@@ -3556,6 +3648,18 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
 
   const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
 
+  // A change order's way from price to money, always in view: Priced, Sent, Approved (the client signed its
+  // change-order document), Billed, then Paid. Done steps are green, the one waiting is peach.
+  const docOf = (p) => documents.find((d) => d.id === p.documentId);
+  const signed = (p) => docOf(p)?.status === 'signed';
+  const chain = (p, inBooks) => {
+    const doc = docOf(p);
+    const paid = Boolean(p.receivedOn) || inBooks;
+    const steps = [['Priced', true], ['Sent', Boolean(doc)], ['Approved', doc?.status === 'signed'], [paid ? 'Paid' : 'Billed', Boolean(p.billedOn) || paid]];
+    const next = steps.findIndex(([, done]) => !done);
+    return el('span', { class: 'chain', 'aria-label': `${p.title}: ${next < 0 ? 'paid' : `waiting to be ${steps[next][0].toLowerCase()}`}` },
+      steps.map(([word, done], n) => el('span', { class: done ? 'step ok' : n === next ? 'step on' : 'step', 'aria-hidden': 'true' }, word)));
+  };
   const row = (p) => {
     // A line is opened for changes by clicking its words or amount.
     const rowKey = `pay:${p.id}`;
@@ -3633,7 +3737,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       { class: 'line' },
       lineSwipe(canEdit, p.title, [
         tick(p.receivedOn || inBooks ? 'done' : p.billedOn ? 'now' : '', label, onTap),
-        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state), p.isChangeOrder && chain(p, inBooks)),
         el('span', { class: p.receivedOn || inBooks ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents - books)} due`)),
       ], () => {
         // Removing a line also removes the payments recorded on it, so it asks first.
@@ -3729,25 +3833,43 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       });
     },
   });
-  const head = cardHead('Amount', key, canEdit, [hiddenChip(), contract !== null && el('span', { class: 'amount total' }, dollars(contract)), sendAll]);
-  // Clicking the total opens the contract amount.
-  if (canEdit && contract !== null && !editing.has(key)) editOnHold(head, () => { editing.add(key); redraw(); }, { words: '.amount.total' });
+  // The figures are in the strip below; the contract opens from its own figure there.
+  const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll]);
   // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };
-  const parts = contract !== null && !isEditing && el(
+  // Where the job stands, in one strip (the research: owners want this answer first). Change-order lines raise the
+  // contract when they are added, so the contract here leaves out those the client has not signed yet: they are
+  // "pending" until their change-order document is signed. Billed counts lines billed or paid; profit is the
+  // contract with approved changes less the costs so far.
+  const approvedCents = payments.filter((p) => p.isChangeOrder && signed(p)).reduce((sum, p) => sum + p.amountCents, 0);
+  const pendingCents = changeCents - approvedCents;
+  const agreed = contract === null ? null : contract - pendingCents;
+  const billed = payments.filter((p) => p.billedOn || p.receivedOn).reduce((sum, p) => sum + p.amountCents, 0);
+  const profit = agreed === null ? 0 : agreed - spentCents;
+  // Whole dollars at a glance; each line below keeps its cents.
+  const whole = (cents) => USD.format(Math.round(cents / 100)).replace(/\.00$/, '');
+  const fig = (label, value, cls = '') => el('div', { class: `ms-fig ${cls}`.trim() }, el('small', {}, label), el('b', {}, value));
+  const strip = contract !== null && !isEditing && el(
     'div',
-    { class: 'amt-parts', 'aria-label': 'Contract and change orders' },
-    el('div', { class: 'amt-part' }, el('small', { class: 'jc-lab' }, 'Contract'), canEdit ? el('button', { type: 'button', class: 'amt-edit', 'aria-label': 'Edit contract amount', onclick: openContract }, el('b', {}, dollars(baseCents))) : el('b', {}, dollars(baseCents))),
-    changeCents > 0 && el('div', { class: 'amt-part' }, el('small', { class: 'jc-lab' }, 'Change orders'), el('b', {}, dollars(changeCents))),
+    { class: 'ms', 'aria-label': 'Where the job stands' },
+    el('div', { class: 'ms-hero' }, el('small', {}, 'Contract with approved changes'), el('b', {}, whole(agreed))),
+    el('div', { class: 'ms-grid' },
+      el('div', { class: 'ms-fig' }, el('small', {}, 'Contract'), canEdit ? el('button', { type: 'button', class: 'amt-edit', 'aria-label': 'Edit contract amount', onclick: openContract }, el('b', {}, whole(baseCents))) : el('b', {}, whole(baseCents))),
+      fig('Approved changes', whole(approvedCents)),
+      fig('Pending changes', whole(pendingCents), pendingCents !== 0 ? 'peach' : ''),
+      fig('Billed', whole(billed)),
+      fig('Received', whole(received)),
+      fig('Cost to date', whole(spentCents)),
+      fig('Profit', `${profit < 0 ? '− ' : ''}${whole(Math.abs(profit))}${agreed > 0 ? ` · ${Math.round((profit / agreed) * 100)}%` : ''}`, profit < 0 ? 'over' : '')),
+    el('span', { class: 'pay' }, bar(received, agreed || contract), el('span', {}, `${whole(received)} received of ${whole(agreed)}`)),
   );
-  // The contract and how much of it has come in: a small card of its own above the lines.
+  // The amount card: the strip, or the contract box while it is being entered.
   const amountCard = el(
     'section',
     { class: 'card', 'aria-label': 'Amount' },
     head,
-    parts,
+    strip,
     contractForm,
-    contract !== null && el('span', { class: 'pay' }, bar(received, contract), el('span', {}, `${dollars(received)} received of ${dollars(contract)}`)),
   );
   // Change orders add to the contract and are not payments of it, so the two are listed
   // under their own headings, each with its own box for adding (POST /api/projects/:id/payments).
@@ -4127,6 +4249,9 @@ async function jobScreen(me, id, message) {
     window.scrollTo(0, y);
   };
   const canEditMoney = me.current.permissions.includes('financials.edit');
+  // Costs so far, for the money strip's profit. A register check that QuickBooks also holds (inBooks) is the same
+  // payment, so it is counted once, in the QuickBooks figure.
+  const spentCents = money ? (costs ?? []).reduce((sum, c) => sum + c.amountCents, 0) + (checks ?? []).filter((c) => !c.inBooks).reduce((sum, c) => sum + c.amountCents, 0) + (books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0) : 0;
 
   // Four tabs instead of one long page. Crew and outside collaborators come
   // here to see and tick their steps, so the page opens on Schedule for them;
@@ -4146,15 +4271,14 @@ async function jobScreen(me, id, message) {
       crewCard(job, crew, canEdit, reload),
       canEdit && textsSentCard(job.id),
     ]],
-    ['schedule', 'To Do', [schedule(job, canEdit, reload, files)]],
+    ['schedule', 'To Do', [schedule(job, canEdit, reload, files, crew)]],
     (money || documents) && ['money', 'Money', [
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
       ...(estimate && !(money?.contractAmountCents > 0) ? estimateCards(job, estimate, canEditMoney, reload) : []),
-      ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx) : []),
+      ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, { documents: documents ?? [], spentCents }) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? [], jobRx),
       ...(books ? quickbooksCards(books) : []),
-      money && profitCard(money, costs, checks ?? [], books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0),
       ...(estimate && money?.contractAmountCents > 0 ? estimateCards(job, estimate, canEditMoney, reload) : []),
     ]],
     ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, reload)]],

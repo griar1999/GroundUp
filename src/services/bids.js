@@ -505,3 +505,44 @@ export async function runBidReminders({ db, mailer, origin, emailFor }) {
   }
   return sent;
 }
+
+/**
+ * The Bids screen (0056): open bids (or, lost = true, lost ones), newest due date first. People with money rights
+ * also get each bid's estimate total and due date, its latest proposal (sent, viewed, change asked) and how its
+ * trades out to subs stand; others see the names and places only.
+ */
+export async function listBids(tx, ctx, { lost = false } = {}) {
+  const money = ctx.permissions.includes('financials.view');
+  const rows = (await tx.query(
+    `SELECT p.id, p.name, p.client_name AS "clientName", p.city, p.state, p.stage,
+            p.lost_price_cents::float8 AS "lostPriceCents", p.lost_to AS "lostTo", p.lost_reason AS "lostReason", to_char(p.lost_on, 'YYYY-MM-DD') AS "lostOn",
+            to_char(p.created_at AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS "addedOn"
+       FROM projects p WHERE p.stage = $1 AND p.archived_at IS NULL ORDER BY p.created_at DESC`,
+    [lost ? 'lost' : 'bid'],
+  )).rows;
+  if (!money || rows.length === 0) return rows;
+  const ids = rows.map((r) => r.id);
+  const est = new Map((await tx.query(
+    `SELECT e.project_id, to_char(e.due_date, 'YYYY-MM-DD') AS "dueDate", e.kind,
+            COALESCE((SELECT sum(l.bid_cents) FROM estimate_lines l WHERE l.estimate_id = e.id), 0)::float8 AS "totalCents"
+       FROM estimates e WHERE e.project_id = ANY($1::uuid[])`,
+    [ids],
+  )).rows.map((r) => [r.project_id, r]));
+  const prop = new Map((await tx.query(
+    `SELECT DISTINCT ON (d.project_id) d.project_id, d.status, d.created_at AS "sentAt", d.viewed_at AS "viewedAt", d.change_request AS "changeRequest"
+       FROM documents d WHERE d.project_id = ANY($1::uuid[]) AND d.kind = 'proposal' AND d.status <> 'void' ORDER BY d.project_id, d.created_at DESC`,
+    [ids],
+  )).rows.map((r) => [r.project_id, r]));
+  const subsOf = new Map((await tx.query(
+    `SELECT b.project_id, count(*)::int AS trades, count(*) FILTER (WHERE b.status = 'awarded')::int AS awarded,
+            count(*) FILTER (WHERE b.status = 'open' AND (SELECT count(*) FROM bid_invites i WHERE i.package_id = b.id AND i.submitted_at IS NOT NULL) < 2)::int AS low
+       FROM bid_packages b WHERE b.project_id = ANY($1::uuid[]) GROUP BY b.project_id`,
+    [ids],
+  )).rows.map((r) => [r.project_id, r]));
+  return rows.map((r) => {
+    const e = est.get(r.id);
+    const p = prop.get(r.id);
+    const s = subsOf.get(r.id);
+    return { ...r, dueDate: e?.dueDate ?? null, kind: e?.kind ?? null, totalCents: e ? e.totalCents : null, proposal: p ? { status: p.status, sentAt: p.sentAt, viewedAt: p.viewedAt, changeRequest: p.changeRequest } : null, subs: s ? { trades: s.trades, awarded: s.awarded, low: s.low } : null };
+  }).sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
+}

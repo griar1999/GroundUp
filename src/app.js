@@ -412,7 +412,13 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // Everyone in the company can read jobs; changing them needs projects.edit.
   // Request bodies are passed to the service as named fields only.
 
-  app.get('/api/projects', tenant('projects.view', (c, tx) => projects.listProjects(tx, { archived: c.req.query('archived') === '1' })));
+  // ?stage=bid or lost lists bids (0056); without it, jobs.
+  app.get('/api/projects', tenant('projects.view', (c, tx) => projects.listProjects(tx, { archived: c.req.query('archived') === '1', stage: c.req.query('stage') ?? 'job' })));
+  // The Bids screen: open (or lost) bids with their estimate, proposal and sub-bid summary (money people see amounts).
+  app.get('/api/bids', tenant('projects.view', (c, tx, ctx) => bids.listBids(tx, ctx, { lost: c.req.query('lost') === '1' })));
+  app.post('/api/projects/:id/won', tenant('projects.edit', (c, tx, ctx) => projects.winBid(tx, ctx, idParam(c, 'project_not_found'))));
+  app.post('/api/projects/:id/lost', tenant('projects.edit', async (c, tx, ctx) => projects.loseBid(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.post('/api/projects/:id/reopen', tenant('projects.edit', (c, tx, ctx) => projects.reopenBid(tx, ctx, idParam(c, 'project_not_found'))));
 
   app.get('/api/schedule', tenant('projects.view', (c, tx) => projects.listSchedule(tx)));
 
@@ -529,8 +535,10 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     await projects.setOrder(tx, ctx, (await jsonBody(c)).ids);
     return { ok: true };
   }));
-  app.post('/api/projects', tenant('projects.edit', async (c, tx, ctx) =>
-    projects.createProject(tx, ctx, projectFields(await jsonBody(c)))));
+  app.post('/api/projects', tenant('projects.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return projects.createProject(tx, ctx, { ...projectFields(body), stage: body.stage === 'bid' ? 'bid' : undefined });
+  }));
 
   app.patch('/api/projects/:id', tenant('projects.edit', async (c, tx, ctx) => {
     const id = idParam(c, 'project_not_found');

@@ -373,35 +373,45 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes(permission)) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const saved = await withTenant(db, ctx, (tx) => work(c, tx, ctx));
-    return c.json({ ...saved, emailed: await afterSaved(c, ctx, saved) });
+    // afterSaved answers whether the e-mail went, or an object of such flags ({ emailed, texted }).
+    const sent = await afterSaved(c, ctx, saved);
+    return c.json({ ...saved, ...(sent && typeof sent === 'object' ? sent : { emailed: sent }) });
+  };
+
+  // An invitation goes by e-mail and, when it has a mobile number and a texting service is set up (TWILIO_FROM),
+  // by text too. Sign-in codes use Twilio Verify and need no number of our own, but a text with a link does. The
+  // 30-a-day invitation limit (members.createInvitation) also caps these texts. Neither failure stops the other.
+  const sendInvitation = async (c, ctx, inv) => {
+    const link = `${originOf(c)}/invite?token=${inv.token}`;
+    const inviter = c.get('session').name ?? '';
+    const emailed = await mailer.send(invitationEmail({ to: inv.email, companyName: ctx.companyName, inviterName: inviter, link, days: members.INVITATION_DAYS }), ctx.companyId);
+    let texted = false;
+    const to = sms.e164(inv.mobile);
+    if (to && texter.configured) {
+      const who = String(inviter).replace(/\s+/g, ' ').trim().slice(0, 60) || String(ctx.companyName).slice(0, 60);
+      const body = `${who} invited you to join ${String(ctx.companyName).slice(0, 60)} on Tectura. Sign up with ${inv.email} here: ${link} (works for ${members.INVITATION_DAYS} days)${texter.optOutLine ? ' Reply STOP to opt out.' : ''}`;
+      const sent = await texter.send(to, body);
+      texted = sent.ok;
+      // The number and the link are never logged: only that the text failed and the service's code.
+      if (!sent.ok) console.error(`Invitation text not sent: ${sent.code}`);
+    }
+    return { emailed, texted };
   };
 
   app.post('/api/invitations', tenantThen(
     'members.manage',
     async (c, tx, ctx) => {
       const body = await jsonBody(c);
-      return members.createInvitation(tx, ctx, { email: body.email, role: body.role, jobScope: body.jobScope, projectId: body.projectId });
+      return members.createInvitation(tx, ctx, { email: body.email, mobile: body.mobile, role: body.role, jobScope: body.jobScope, projectId: body.projectId });
     },
-    (c, ctx, created) => mailer.send(invitationEmail({
-      to: created.email,
-      companyName: ctx.companyName,
-      inviterName: c.get('session').name ?? '',
-      link: `${originOf(c)}/invite?token=${created.token}`,
-      days: members.INVITATION_DAYS,
-    }), ctx.companyId),
+    sendInvitation,
   ));
 
   // Sends a pending invitation again, with a new link (the old one stops working).
   app.post('/api/invitations/:id/resend', tenantThen(
     'members.manage',
     (c, tx, ctx) => members.resendInvitation(tx, ctx, idParam(c, 'invitation_not_found')),
-    (c, ctx, again) => mailer.send(invitationEmail({
-      to: again.email,
-      companyName: ctx.companyName,
-      inviterName: c.get('session').name ?? '',
-      link: `${originOf(c)}/invite?token=${again.token}`,
-      days: members.INVITATION_DAYS,
-    }), ctx.companyId),
+    sendInvitation,
   ));
 
   app.delete('/api/invitations/:id', tenant('members.manage', async (c, tx, ctx) => {

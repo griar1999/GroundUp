@@ -12,7 +12,7 @@ async function setup() {
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   for (const [who, role] of [['pam', 'pm'], ['carl', 'crew']]) {
-    const inv = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role })).body;
+    const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: `${who}@example.com`, role })).body;
     await call(who, 'POST', '/api/invitations/accept', { token: inv.token });
   }
   return { call };
@@ -67,8 +67,8 @@ test('crew and other companies cannot see or change coordinators', async () => {
 // Kept here because this file already sets up a company with an owner, a PM and crew.
 test('a pending invitation can be sent again or cancelled, and inviting an address again replaces the earlier one', async () => {
   const { call } = await setup();
-  const first = (await call('alice', 'POST', '/api/invitations', { email: 'new@example.com', role: 'crew' })).body;
-  const second = (await call('alice', 'POST', '/api/invitations', { email: 'New@Example.com', role: 'office' })).body;
+  const first = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'new@example.com', role: 'crew' })).body;
+  const second = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'New@Example.com', role: 'office' })).body;
   const pending = (await call('alice', 'GET', '/api/invitations')).body.filter((i) => i.email === 'new@example.com');
   assert.deepEqual(pending.map((i) => [i.id, i.role]), [[second.id, 'office']]);
 

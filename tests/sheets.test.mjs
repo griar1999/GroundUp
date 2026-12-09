@@ -28,7 +28,7 @@ async function setup() {
   const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam') }, { connectors });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const pm = (await call('alice', 'POST', '/api/invitations', { email: 'pam@example.com', role: 'pm' })).body;
+  const pm = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'pam@example.com', role: 'pm' })).body;
   await call('pam', 'POST', '/api/invitations/accept', { token: pm.token });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 8157' })).body;
   const connect = async (user) => {

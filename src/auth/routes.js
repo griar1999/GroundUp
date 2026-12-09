@@ -35,6 +35,7 @@ import { HttpError } from '../errors.js';
 import { createSession, findSession, revokeSession, randomToken, sha256Hex, createPendingSession, findPendingSession, confirmPendingSession } from './sessions.js';
 import { withSystem } from '../db/tenant.js';
 import { e164 } from '../services/sms.js';
+import { invitationMobile } from '../services/members.js';
 import { checkTwoFactor } from './two-factor.js';
 
 const LOGIN_COOKIE = 'gu_login';
@@ -121,7 +122,10 @@ function codePage(lastDigits, problem = '') {
     + PAGE_FOOT;
 }
 
-export function createAuth({ db, workos, textCodes = null, mobileFor = (subject) => profileMobile(db, subject) }) {
+// mobileFor(subject, email): where a sign-in code is texted. The Team profile number first; for someone invited
+// who has not joined yet, the number on their invitation (members.invitationMobile). `email` is always one the
+// sign-in service has confirmed (callback refuses unverified addresses), which the invitation match relies on.
+export function createAuth({ db, workos, textCodes = null, mobileFor = async (subject, email) => (await profileMobile(db, subject)) ?? invitationMobile(db, email) }) {
   const fail = (c, reason, status = 403) => {
     const [title, text] = FAILURE_PAGES[reason] ?? FAILURE_PAGES.sign_in_failed;
     c.header('Cache-Control', 'no-store');
@@ -196,7 +200,7 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject)
     // A password sign-in with no authenticator app can still finish with a code texted to the mobile number on the
     // person's Team profile (Twilio Verify, ./text-codes.js). Nothing else is let through this way.
     if (!twoFactor.ok && twoFactor.reason === 'no_second_factor' && textCodes?.configured) {
-      const mobile = await mobileFor(user.id);
+      const mobile = await mobileFor(user.id, user.email);
       if (mobile) {
         if (!(await textCodes.start(mobile))) return refuse('code_not_sent');
         const pendingToken = await createPendingSession(db, {
@@ -234,7 +238,7 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject)
     const token = getCookie(c, pendingCookieName(c.req.url));
     const row = await findPendingSession(db, token);
     if (!row) return null;
-    const mobile = await mobileFor(row.subject);
+    const mobile = await mobileFor(row.subject, row.email);
     return mobile ? { token, row, mobile } : null;
   };
   const endWaiting = async (c, w, reason) => {

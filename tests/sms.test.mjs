@@ -25,13 +25,15 @@ async function setup() {
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   for (const [who, role] of [['pam', 'pm'], ['carl', 'crew']]) {
-    const inv = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role })).body;
+    const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: `${who}@example.com`, role })).body;
     await call(who, 'POST', '/api/invitations/accept', { token: inv.token });
   }
+  // The two invitations also went by text (checked in their own test); alerts start from an empty record.
+  const inviteTexts = texts.splice(0);
   const members = (await call('alice', 'GET', '/api/members')).body;
   const carl = members.find((m) => m.email === 'carl@example.com');
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626', clientName: 'Sample Client', address: '912 E 12th St', city: 'Los Angeles' })).body;
-  return { db, texter, texts, call, carl, job, setRefuse: (code) => { refuse = code; } };
+  return { db, texter, texts, inviteTexts, call, carl, job, setRefuse: (code) => { refuse = code; } };
 }
 
 test('numbers are made ready for Twilio or refused', () => {
@@ -39,6 +41,28 @@ test('numbers are made ready for Twilio or refused', () => {
   assert.equal(e164('1 661 555 0142'), '+16615550142');
   assert.equal(e164('+44 20 7946 0958'), '+442079460958');
   for (const bad of ['', '555-0142', 'call me', '12345678901234567']) assert.equal(e164(bad), null);
+});
+
+test('an invitation is texted to its mobile with the link, and the number becomes the profile mobile', async () => {
+  const { inviteTexts, call, carl } = await setup();
+  assert.equal(inviteTexts.length, 2);
+  assert.equal(inviteTexts[1].to, '+15035550100');
+  assert.match(inviteTexts[1].body, /invited you to join Alpha Builders on Tectura\. Sign up with carl@example\.com here: http\S+\/invite\?token=[0-9a-f]{64} \(works for 7 days\) Reply STOP to opt out\.$/);
+  // Accepting copied the number to the Team profile; texting alerts stay off until turned on.
+  assert.deepEqual([carl.mobile, carl.smsOk], ['+15035550100', false]);
+  // Required for the company's own people, checked, optional for an outside collaborator.
+  assert.equal((await call('alice', 'POST', '/api/invitations', { email: 'nina@example.com', role: 'crew' })).body.error, 'mobile_required');
+  assert.equal((await call('alice', 'POST', '/api/invitations', { email: 'nina@example.com', mobile: '555-01', role: 'crew' })).body.error, 'invalid_mobile');
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Guest job' })).body;
+  const guest = await call('alice', 'POST', '/api/invitations', { email: 'gail@example.com', role: 'guest', projectId: job.id });
+  assert.equal(guest.status, 200);
+  assert.equal(guest.body.texted, false);
+  // Re-sending keeps the number and texts the new link.
+  const pending = await call('alice', 'POST', '/api/invitations', { email: 'nina@example.com', mobile: '(213) 555-0199', role: 'crew' });
+  assert.deepEqual([pending.body.emailed !== undefined, pending.body.texted], [true, true]);
+  const again = await call('alice', 'POST', `/api/invitations/${pending.body.id}/resend`);
+  assert.equal(again.body.texted, true);
+  assert.equal((await call('alice', 'GET', '/api/invitations')).body.find((i) => i.email === 'nina@example.com').mobile, '+12135550199');
 });
 
 test('crew are texted when put on a job, once, and only if they take texts', async () => {

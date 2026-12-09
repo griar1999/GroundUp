@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshDb } from './helpers.mjs';
+import { freshDb, testApp, person } from './helpers.mjs';
 import { createApp } from '../src/app.js';
 import { createAuth } from '../src/auth/routes.js';
 import { createWorkos } from '../src/auth/workos.js';
@@ -364,7 +364,6 @@ test('without a mobile on the profile, a password with no authenticator app is s
 });
 
 test('the code goes to the mobile number on the Team profile', async () => {
-  const { testApp, person } = await import('./helpers.mjs');
   const { profileMobile } = await import('../src/auth/routes.js');
   const db = await freshDb();
   const alice = person('alice');
@@ -374,4 +373,26 @@ test('the code goes to the mobile number on the Team profile', async () => {
   const me = (await call('alice', 'GET', '/api/members')).body[0];
   await call('alice', 'PATCH', `/api/members/${me.id}`, { mobile: '(619) 555-0142' });
   assert.equal(await profileMobile(db, alice.subject), '+16195550142');
+});
+
+test('someone invited but not yet joined gets their first sign-in code at the mobile on the invitation', async () => {
+  const db = await freshDb();
+  // An owner invites nofactor@example.com with a mobile number, through the real API.
+  const { call } = testApp(db, { alice: person('alice') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  assert.equal((await call('alice', 'POST', '/api/invitations', { email: 'NoFactor@example.com', mobile: '(619) 555-0177', role: 'crew' })).status, 200);
+
+  const provider = fakeWorkos(PEOPLE);
+  const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
+  const sent = [];
+  const textCodes = { configured: true, start: async (to) => { sent.push(to); return true; }, check: async () => 'approved' };
+  // No mobileFor given: the real lookup (Team profile, then the invitation) is used.
+  const auth = createAuth({ db, workos, textCodes });
+  const app = createApp({ db, resolveSession: auth.resolveSession, auth });
+  const start = await app.request(`${ORIGIN}/auth/login`);
+  const cookie = start.headers.getSetCookie().map((l) => l.split(';')[0]).join('; ');
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const back = await app.request(`${ORIGIN}/auth/callback?code=code-nofactor&state=${state}`, { headers: { cookie } });
+  assert.equal(back.headers.get('location'), '/auth/text');
+  assert.deepEqual(sent, ['+16195550177']);
 });

@@ -13,7 +13,7 @@ async function setup() {
   const { call } = testApp(db, { alice: person('alice'), bob: person('bob'), dana: person('dana'), gus: person('gus') });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'office' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'office' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
   // gus is the Metivo admin: flagged by hand, exactly as in production.
   await call('gus', 'POST', '/api/signup', { companyName: 'Metivo HQ' });

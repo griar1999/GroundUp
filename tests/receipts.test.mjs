@@ -63,7 +63,7 @@ test('a checked receipt is saved with its lines; items and suppliers build from 
   const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), carl: person('carl') }, { reader });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'carl@example.com', role: 'crew' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
   await call('carl', 'POST', '/api/invitations/accept', { token: inv.token });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'Little Caesars - 0004' })).body;
   const scan = (who) => app.request('/api/supplier-receipts/scan', { method: 'POST', headers: { 'x-test-user': who, 'content-type': 'application/octet-stream' }, body: JPEG });
@@ -176,9 +176,9 @@ test('security review fixes: guests cannot add costs, crew receipts are limited,
   const { app, call } = testApp(db, { alice: person('alice'), carl: person('carl'), gina: person('gina') }, { reader });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'Job One' })).body;
-  const crew = (await call('alice', 'POST', '/api/invitations', { email: 'carl@example.com', role: 'crew' })).body;
+  const crew = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
   await call('carl', 'POST', '/api/invitations/accept', { token: crew.token });
-  const guest = (await call('alice', 'POST', '/api/invitations', { email: 'gina@example.com', role: 'guest', projectId: job.id })).body;
+  const guest = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'gina@example.com', role: 'guest', projectId: job.id })).body;
   assert.equal((await call('gina', 'POST', '/api/invitations/accept', { token: guest.token })).status, 200);
   const receipt = { supplier: 'Store', date: '2026-12-05', totalCents: 5000, taxCents: 0, lines: [{ description: 'Thing', qty: 1, unitCents: 5000 }], projectId: job.id, newCost: { paidBy: '' } };
 

@@ -31,7 +31,7 @@ async function world() {
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   for (const [who, jobScope] of [['carl', 'all'], ['dana', 'assigned']]) {
-    const inv = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role: 'crew', jobScope })).body;
+    const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: `${who}@example.com`, role: 'crew', jobScope })).body;
     assert.equal((await call(who, 'POST', '/api/invitations/accept', { token: inv.token })).status, 200);
   }
   const ids = new Set();

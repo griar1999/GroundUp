@@ -21,7 +21,7 @@ test('an owner uploads and removes the logo; others cannot; another company neve
   const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), olga: person('olga') });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const office = (await call('alice', 'POST', '/api/invitations', { email: 'olga@example.com', role: 'office' })).body;
+  const office = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'olga@example.com', role: 'office' })).body;
   await call('olga', 'POST', '/api/invitations/accept', { token: office.token });
   const raw = (user, method, bytes) => app.request('/api/company/logo', { method, headers: { 'x-test-user': user, 'content-type': 'application/octet-stream' }, body: bytes });
 

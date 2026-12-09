@@ -101,7 +101,7 @@ test('the tabs come in with the checks, replace themselves on the next read, and
   const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), cory: person('cory') }, { connectors });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const crew = (await call('alice', 'POST', '/api/invitations', { email: 'cory@example.com', role: 'crew' })).body;
+  const crew = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'cory@example.com', role: 'crew' })).body;
   await call('cory', 'POST', '/api/invitations/accept', { token: crew.token });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 8157' })).body;
   const url = new URL((await call('alice', 'POST', '/api/connections/gdrive/connect')).body.url);

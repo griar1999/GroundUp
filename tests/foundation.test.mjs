@@ -108,7 +108,7 @@ test('withTenant refuses a malformed context', async () => {
 test('invitations: only the invited email can accept, once, into the right role', async () => {
   const { call, sessions } = await twoCompanies();
   sessions.dana = person('dana');
-  const inv = await call('alice', 'POST', '/api/invitations', { email: 'Dana@Example.com', role: 'crew' });
+  const inv = await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'Dana@Example.com', role: 'crew' });
   assert.equal(inv.status, 200);
   assert.match(inv.body.token, /^[0-9a-f]{64}$/);
 
@@ -127,7 +127,7 @@ test('invitations: only the invited email can accept, once, into the right role'
 test('roles: crew see the team and labels but cannot manage anything', async () => {
   const { call, sessions } = await twoCompanies();
   sessions.dana = person('dana');
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'crew' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
 
   const me = (await call('dana', 'GET', '/api/me')).body;
@@ -136,7 +136,7 @@ test('roles: crew see the team and labels but cannot manage anything', async () 
   assert.equal((await call('dana', 'GET', '/api/members')).status, 200);
   assert.equal((await call('dana', 'GET', '/api/settings/statuses')).status, 200);
 
-  assert.equal((await call('dana', 'POST', '/api/invitations', { email: 'x@example.com', role: 'owner' })).status, 403);
+  assert.equal((await call('dana', 'POST', '/api/invitations', { mobile: '5035550100', email: 'x@example.com', role: 'owner' })).status, 403);
   assert.equal((await call('dana', 'POST', '/api/settings/statuses', { kind: 'phase', label: 'Mine' })).status, 403);
   assert.equal((await call('dana', 'GET', '/api/audit')).status, 403);
   const danaMembership = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'dana@example.com');
@@ -146,7 +146,7 @@ test('roles: crew see the team and labels but cannot manage anything', async () 
 test('roles are enforced in the database too, not only in the API', async () => {
   const { db, call, sessions } = await twoCompanies();
   sessions.dana = person('dana');
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'crew' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
   const ctx = await ctxFor(call, 'dana');
   await withTenant(db, ctx, async (tx) => {
@@ -165,7 +165,7 @@ test('roles are enforced in the database too, not only in the API', async () => 
 test('members: owner can change roles and disable, but the last owner is protected', async () => {
   const { call, sessions } = await twoCompanies();
   sessions.dana = person('dana');
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'pm' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'pm' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
   const list = (await call('alice', 'GET', '/api/members')).body;
   const alice = list.find((m) => m.email === 'alice@example.com');
@@ -212,7 +212,7 @@ test('audit log records changes and only owners of that company can read them', 
 
 test('a person in two companies must say which one, and gets the right role in each', async () => {
   const { call, alphaId, betaId } = await twoCompanies();
-  const inv = (await call('bob', 'POST', '/api/invitations', { email: 'alice@example.com', role: 'crew' })).body;
+  const inv = (await call('bob', 'POST', '/api/invitations', { mobile: '5035550100', email: 'alice@example.com', role: 'crew' })).body;
   assert.equal((await call('alice', 'POST', '/api/invitations/accept', { token: inv.token })).status, 200);
   assert.equal((await call('alice', 'GET', '/api/members')).status, 409);
   const inBeta = (await call('alice', 'GET', '/api/me', undefined, { 'x-company-id': betaId })).body;
@@ -233,7 +233,7 @@ test('requests from another website are refused; API responses are not cached', 
 test('money is owner-only until an owner grants it to a specific person', async () => {
   const { db, call, sessions } = await twoCompanies();
   sessions.dana = person('dana');
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'office' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'office' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
   const dana = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'dana@example.com');
 
@@ -256,7 +256,7 @@ test('money is owner-only until an owner grants it to a specific person', async 
 
   // Grants never let someone manage access, and cannot include owner-only powers.
   assert.equal((await call('dana', 'PATCH', `/api/members/${dana.id}`, { grants: ['financials.view', 'settings.manage'] })).status, 403);
-  assert.equal((await call('dana', 'POST', '/api/invitations', { email: 'x@example.com', role: 'crew' })).status, 403);
+  assert.equal((await call('dana', 'POST', '/api/invitations', { mobile: '5035550100', email: 'x@example.com', role: 'crew' })).status, 403);
   assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: ['members.manage'] })).status, 400);
   assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: ['billing.manage'] })).status, 400);
   assert.equal((await call('alice', 'PATCH', `/api/members/${dana.id}`, { grants: 'financials.view' })).status, 400);
@@ -310,7 +310,7 @@ test('company details: owners edit them, office can read, nobody else', async ()
   sessions.olga = person('olga');
   sessions.dana = person('dana');
   for (const [who, role] of [['olga', 'office'], ['dana', 'crew']]) {
-    const inv = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role })).body;
+    const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: `${who}@example.com`, role })).body;
     await call(who, 'POST', '/api/invitations/accept', { token: inv.token });
   }
   const saved = await call('alice', 'PATCH', '/api/company', { companyName: ' Alpha Builders Inc ', phone: '559-555-0100', city: 'Visalia' });

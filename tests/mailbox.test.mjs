@@ -70,7 +70,7 @@ async function setup() {
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   for (const [who, role] of [['pam', 'pm'], ['carl', 'crew']]) {
-    const inv = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role })).body;
+    const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: `${who}@example.com`, role })).body;
     await call(who, 'POST', '/api/invitations/accept', { token: inv.token });
   }
   const connect = async (user) => {
@@ -230,7 +230,7 @@ test('Metivo’s own e-mails go from the company’s chosen mailbox, and only ow
   const { sent } = g;
   await connect('alice');
   await connect('pam');
-  const invite = async (email) => (await call('alice', 'POST', '/api/invitations', { email, role: 'crew' })).body;
+  const invite = async (email) => (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email, role: 'crew' })).body;
 
   // Nobody has lent a mailbox and no other mailer is set up: the invitation is not e-mailed.
   assert.equal((await invite('new1@example.com')).emailed, false);
@@ -250,7 +250,7 @@ test('Metivo’s own e-mails go from the company’s chosen mailbox, and only ow
   assert.match(sent[0], /Content-Type: text\/plain; charset=UTF-8/);
   assert.match(sent[0], /Content-Type: text\/html; charset=UTF-8/);
   // Another company is unaffected.
-  assert.equal((await call('bob', 'POST', '/api/invitations', { email: 'theirs@example.com', role: 'crew' })).body.emailed, false);
+  assert.equal((await call('bob', 'POST', '/api/invitations', { mobile: '5035550100', email: 'theirs@example.com', role: 'crew' })).body.emailed, false);
 
   // Switching it off, or disconnecting, ends it.
   await call('alice', 'PUT', '/api/connections/gmail', { sendForCompany: false });

@@ -16,7 +16,7 @@ async function setup() {
   const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam') });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'pam@example.com', role: 'pm' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'pam@example.com', role: 'pm' })).body;
   await call('pam', 'POST', '/api/invitations/accept', { token: inv.token });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'Chino Retail TI' })).body;
   const sub = async (name, more = {}) => (await call('alice', 'POST', '/api/subs', { name, trades: ['Electrical'], email: `${name.split(' ')[0].toLowerCase()}@subs.example`, ...more })).body;
@@ -167,7 +167,7 @@ test('a PDF quote is read against the scope into a draft bid: priced, excluded, 
   const db = await freshDb();
   const { call, app } = testApp(db, { alice: person('alice'), pam: person('pam') }, { reader: { configured: true, read: async () => ({}), readQuote: async (bytes, sc) => ({ ...quoteFrom(sc, { items: [{ key: sc[0].key, status: 'priced', amount: 1000 }], exclusions: '', schedule_weeks: 0, total: 1000 }), costMicros: 1000 }) } });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'pam@example.com', role: 'pm' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'pam@example.com', role: 'pm' })).body;
   await call('pam', 'POST', '/api/invitations/accept', { token: inv.token });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'Job' })).body;
   const s = (await call('alice', 'POST', '/api/subs', { name: 'Volt Pro Electric' })).body;

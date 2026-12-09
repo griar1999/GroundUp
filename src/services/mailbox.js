@@ -35,6 +35,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The list's folders: what a conversation's Gmail labels must hold. */
 const FOLDERS = {
   inbox: `'INBOX' = ANY(labels) AND NOT 'TRASH' = ANY(labels)`,
+  // Every unread conversation, archived ones included, but not trash or spam.
+  unread: `unread AND NOT 'TRASH' = ANY(labels) AND NOT 'SPAM' = ANY(labels)`,
   starred: `starred AND NOT 'TRASH' = ANY(labels)`,
   sent: `'SENT' = ANY(labels) AND NOT 'TRASH' = ANY(labels)`,
   drafts: `'DRAFT' = ANY(labels) AND NOT 'TRASH' = ANY(labels)`,
@@ -156,7 +158,7 @@ export async function listMailbox(deps, ctx, { folder = 'inbox', before = null, 
   if (!where) throw new HttpError(400, 'invalid_mail', 'There is no such folder.');
   const tenant = (fn) => withTenant(deps.db, ctx, fn);
   const connected = Boolean(await mailbox(deps, ctx));
-  const counts = async (tx) => (await tx.query(`SELECT count(*) FILTER (WHERE unread AND ${FOLDERS.inbox})::int AS inbox, count(*) FILTER (WHERE ${FOLDERS.drafts})::int AS drafts FROM mail_threads`)).rows[0];
+  const counts = async (tx) => (await tx.query(`SELECT count(*) FILTER (WHERE unread AND ${FOLDERS.inbox})::int AS inbox, count(*) FILTER (WHERE ${FOLDERS.unread})::int AS unread, count(*) FILTER (WHERE ${FOLDERS.drafts})::int AS drafts FROM mail_threads`)).rows[0];
   const words = String(q ?? '').trim().slice(0, 200);
   if (words && connected) {
     const { app, tokens } = await mailbox(deps, ctx);

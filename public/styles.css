@@ -9,6 +9,8 @@
 /* Colours (Tectura look: Tobi's layout in the company's own olive, 2026-12-08): a calm olive-tinted page, white cards with a light green
    border, a dark green for headings and summary strips, and orange kept for the one main action on a screen. */
 :root {
+  /* Red for what is wrong or late: errors, late steps, amounts over, delete. */
+  --danger: #b42318;
   /* The olive of the Tectura logo (#445739) for links, chosen tabs and icons; a darker olive for headings and summary
      strips; soft olive tints for the page, borders and selected pills. Orange stays for the one main action. */
   --bg: #f3f5ef;
@@ -1856,3 +1858,12 @@ button.ftag:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px
   /* The tab rows (a job's or client's tabs, the Money tabs) on one line, as wide as the page below them. */
   .subtabs:not(.many), .subtabs.many, .mtabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-columns: none; max-width: none; width: calc(100% - 40px); margin: 16px 20px 0; }
 }
+/* Mail: swipe a conversation right to delete (red) or left to archive (green); the colour and word show behind
+   the row as it moves (mailSwipe in app.js). */
+.mail-swipe { position: relative; overflow: hidden; }
+.mail-swipe > .mail-row { position: relative; z-index: 1; background: var(--surface); touch-action: pan-y; }
+.mail-swipe > .ms-right, .mail-swipe > .ms-left { position: absolute; inset: 0; display: none; align-items: center; gap: 8px; padding: 0 20px; color: #fff; font-weight: 700; }
+.mail-swipe > .ms-right { background: var(--danger); justify-content: flex-start; }
+.mail-swipe > .ms-left { background: var(--green); justify-content: flex-end; }
+.mail-swipe[data-dir="right"] > .ms-right, .mail-swipe[data-dir="left"] > .ms-left { display: flex; }
+.mail-list > .mail-swipe:last-child > .mail-row { border-bottom: 0; }

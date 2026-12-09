@@ -47,11 +47,13 @@ test('an estimate starts from the client form and is money: owner only, one comp
   // The company's own line goes next to its category; only such lines can be removed.
   assert.equal((await call('alice', 'POST', `${at}/lines`, { category: 'Demolition', item: 'Asbestos survey', bidCents: 50000 })).status, 204);
   const after = (await call('alice', 'GET', at)).body.estimate;
-  assert.deepEqual([after.kind, after.sizeSf, after.dueDate, after.totalCents], ['firm', 1621, '2026-12-09', 380000]);
+  // The form's markup lines follow the company's rules (0053): job site material & labor 1,621 SF x $12.50 =
+  // $20,262.50; overhead & profit 15% of the rest is under its $10,000 minimum.
+  assert.deepEqual([after.kind, after.sizeSf, after.dueDate, after.totalCents], ['firm', 1621, '2026-12-09', 380000 + 2026250 + 1000000]);
   assert.deepEqual(after.lines.slice(0, 4).map((l) => [l.item, l.bidCents, l.custom]), [['Dumpster Cost and Permit', 330000, false], ['Additional Demolition Requirements', 0, false], ['Asbestos survey', 50000, true], ['New Panel (if required per code/requirement)', 0, false]]);
   assert.equal(after.lines[0].comment, 'Dumpster and haul-off permit');
   // The Jobs cards read one line per estimate; not for people without money, not across companies.
-  assert.deepEqual((await call('alice', 'GET', '/api/estimates')).body.map((r) => [r.kind, r.dueDate, r.totalCents]), [['firm', '2026-12-09', 380000]]);
+  assert.deepEqual((await call('alice', 'GET', '/api/estimates')).body.map((r) => [r.kind, r.dueDate, r.totalCents]), [['firm', '2026-12-09', 3406250]]);
   assert.equal((await call('pam', 'GET', '/api/estimates')).status, 403);
   assert.deepEqual((await call('bob', 'GET', '/api/estimates')).body, []);
   assert.equal((await call('alice', 'DELETE', `${at}/lines/${after.lines[0].id}`)).status, 409);
@@ -81,7 +83,8 @@ test('an Excel bid is matched in form order, with nothing dropped', async () => 
   assert.equal((await call('pam', 'POST', `${at}/import`, { rows })).status, 403);
   assert.deepEqual((await call('alice', 'POST', `${at}/import`, { rows, sizeSf: 1621 })).body, { matched: 8, added: 1 });
   const e = (await call('alice', 'GET', at)).body.estimate;
-  assert.deepEqual([e.totalCents, e.sizeSf], [1370000, 1621]);
+  // The file had no markup rows, so the markup lines kept following the rules ($20,262.50 + $10,000).
+  assert.deepEqual([e.totalCents, e.sizeSf], [1370000 + 2026250 + 1000000, 1621]);
   const got = (section, category, item) => e.lines.find((l) => l.section === section && l.category === category && l.item.startsWith(item));
   assert.equal(got('Vanilla Shell / Preparation', 'Demolition', 'Additional').comment, 'BUDGET - demo');
   assert.equal(got('Vanilla Shell / Preparation', 'Ceiling', 'New Tiles').bidCents, 150000);

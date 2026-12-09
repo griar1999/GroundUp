@@ -37,6 +37,7 @@ import { withSystem } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
 import { randomToken, sha256Hex } from '../auth/sessions.js';
 import { recordAudit } from './audit.js';
+import { approveEstimate } from './estimates.js';
 
 export const LINK_DAYS = 30;
 // 5 MB of PDF is about 6.7 million base64 characters.
@@ -51,7 +52,8 @@ const PAD = { width: 1000, height: 300, maxPoints: 4000 };
 const LIST_COLUMNS = `d.id, d.kind, d.title, d.amount_cents::float8 AS "amountCents", d.recipient_name AS "recipientName", d.recipient_email AS "recipientEmail",
   d.status, d.file_name AS "fileName", d.file_base64 IS NOT NULL AS "hasFile",
   to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "sentOn", d.expires_at AS "expiresAt",
-  d.signed_at AS "signedAt", d.signed_name AS "signedName"`;
+  d.signed_at AS "signedAt", d.signed_name AS "signedName", d.viewed_at AS "viewedAt",
+  d.change_request AS "changeRequest", d.change_requested_at AS "changeRequestedAt"`;
 
 const notFound = () => new HttpError(404, 'document_not_found');
 const invalid = (message) => new HttpError(400, 'invalid_document', message);
@@ -114,7 +116,8 @@ export async function createDocument(tx, ctx, projectId, input) {
   const project = (await tx.query('SELECT name FROM projects WHERE id = $1', [projectId])).rows[0];
   if (!project) throw new HttpError(404, 'project_not_found');
   // 'other' is any other signed paper (a lien release, say); signing it changes no money.
-  if (!['contract', 'change_order', 'other'].includes(input.kind)) throw invalid('Choose contract, change order or other.');
+  // 'proposal' is made from the job's estimate by the estimate's own route (src/app.js), never typed.
+  if (!['contract', 'change_order', 'other', 'proposal'].includes(input.kind)) throw invalid('Choose contract, change order or other.');
   const title = text(input.title, 120, 'Enter a title of 1 to 120 characters.', { required: true });
   const body = text(input.body, 8000, 'The description can be up to 8,000 characters.');
   const recipient = text(input.recipientName, 120, 'The client name can be up to 120 characters.');
@@ -141,6 +144,11 @@ export async function createDocument(tx, ctx, projectId, input) {
   } else if (input.kind === 'change_order') {
     amount = input.amountCents;
     if (!Number.isSafeInteger(amount) || Math.abs(amount) > MAX_CENTS) throw invalid('Enter the change order amount as a number, for example 1500 or -250.');
+  } else if (input.kind === 'proposal') {
+    // The proposal's total. One proposal is live at a time: a new one cancels the job's earlier open ones.
+    amount = input.amountCents;
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_CENTS) throw invalid('Price the estimate before sending a proposal.');
+    await tx.query(`UPDATE documents SET status = 'void', voided_at = now() WHERE project_id = $1 AND kind = 'proposal' AND status = 'sent'`, [projectId]);
   }
 
   let file = null;
@@ -225,11 +233,37 @@ function publicShape(d) {
     status: d.status,
     signedAt: d.signed_at,
     signedName: d.signed_name,
+    changeRequest: d.change_request ?? null,
   };
 }
 
+/** What the signing page shows; the first opening is recorded, so the company sees "Viewed". */
 export async function publicView(db, token) {
-  return withSystem(db, async (tx) => publicShape(await byToken(tx, token)));
+  return withSystem(db, async (tx) => {
+    const d = await byToken(tx, token);
+    if (!d.viewed_at) await tx.query('UPDATE documents SET viewed_at = now() WHERE id = $1 AND viewed_at IS NULL', [d.id]);
+    return publicShape(d);
+  });
+}
+
+/**
+ * The client asks for changes to a proposal instead of approving it. Their words are kept on the proposal, which
+ * stays open (the company sends a new one, which cancels this). Only a proposal that is still waiting.
+ */
+export async function publicRequestChanges(db, token, { message }) {
+  const words = text(message, 2000, 'Write what you would like changed, up to 2,000 characters.', { required: true });
+  return withSystem(db, async (tx) => {
+    const d = await byToken(tx, token, { forUpdate: true });
+    if (d.kind !== 'proposal') throw notFound();
+    if (d.status === 'signed') throw new HttpError(409, 'document_closed', 'This proposal is already approved.');
+    await tx.query('UPDATE documents SET change_request = $2, change_requested_at = now() WHERE id = $1', [d.id, words]);
+    await recordAudit(tx, { companyId: d.company_id, actorUserId: null, action: 'document.changes_requested', target: `${d.project_name}: ${d.title}` });
+    const sender = (await tx.query('SELECT u.email FROM documents x JOIN users u ON u.id = x.created_by WHERE x.id = $1', [d.id])).rows[0];
+    return {
+      view: publicShape({ ...d, change_request: words }),
+      notify: { to: sender?.email ?? null, companyId: d.company_id, title: d.title, jobName: d.project_name, message: words, projectId: d.project_id, documentId: d.id },
+    };
+  });
 }
 
 export async function publicFile(db, token) {
@@ -296,6 +330,8 @@ export async function publicSign(db, token, { name, strokes, agree }, from) {
         );
       }
     }
+    // An approved proposal: the estimate becomes the job's budget and the job is awarded (src/services/estimates.js).
+    if (d.kind === 'proposal') await approveEstimate(tx, d.company_id, d.project_id, amount);
     if (d.kind === 'contract') {
       // The company's own "finished" signature label, if it keeps one.
       await tx.query(

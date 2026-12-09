@@ -122,6 +122,14 @@ export function signedEmail({ to, title, jobName, signedName, link }) {
   };
 }
 
+/** Tells the person who sent a proposal that the client asked for changes, with the client's words. */
+export function changesEmail({ to, title, jobName, message: words, link }) {
+  return {
+    to,
+    ...message(`Changes asked: ${oneLine(title)}`, [`The client asked for changes to “${oneLine(title)}” for ${oneLine(jobName)}:`, oneLine(words)], link, 'Open the job', ''),
+  };
+}
+
 /**
  * An invoice, sent to the client with its private link (src/services/invoices.js).
  * wording is the company's Invoice template, already filled in; the link and

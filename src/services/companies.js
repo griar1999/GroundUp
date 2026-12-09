@@ -10,6 +10,7 @@
 // run inside the company's own transaction like every other request.
 
 import { STARTER_LABELS } from './files.js';
+import { seedPrices } from './price-book.js';
 import { withSystem } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
 import { DEFAULT_STATUS_OPTIONS, STARTER_TEMPLATES } from './defaults.js';
@@ -93,6 +94,8 @@ export async function signUpCompany(db, session, { companyName, ...details }) {
     for (const [i, [label, color, access, folder]] of STARTER_LABELS.entries()) {
       await tx.query('INSERT INTO file_labels (company_id, name, color, access, legacy_folder, sort_order) VALUES ($1, $2, $3, $4, $5, $6)', [company.id, label, color, access, folder, i]);
     }
+    // The starting price book (src/services/price-book.js): the recurring prices of past UPS Elite Bids.
+    await seedPrices(tx, company.id);
     for (const t of STARTER_TEMPLATES) {
       await tx.query(
         'INSERT INTO templates (company_id, kind, name, doc_kind, slot, subject, body, is_starter) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',

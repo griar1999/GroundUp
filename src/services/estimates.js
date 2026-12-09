@@ -22,6 +22,7 @@
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
 import { getRules, setItemCost } from './price-book.js';
+import { startJob } from './projects.js';
 
 const invalid = (message) => new HttpError(400, 'invalid_estimate', message);
 const MAX_CENTS = 100000000000;
@@ -313,7 +314,8 @@ export async function approveEstimate(tx, companyId, projectId, totalCents) {
     [companyId, e.id, e.version, e.kind, lines.reduce((sum, l) => sum + l.bidCents, 0), JSON.stringify(lines)],
   );
   await tx.query('UPDATE estimates SET approved_at = now(), approved_version = version, version = version + 1, updated_at = now() WHERE id = $1', [e.id]);
-  await tx.query(`UPDATE projects SET awarded_on = COALESCE(awarded_on, (now() AT TIME ZONE 'America/Los_Angeles')::date), updated_at = now() WHERE id = $1 AND company_id = $2`, [projectId, companyId]);
+  // A bid becomes a job (0056); a job already running just gets its awarded day if it had none.
+  if (!(await startJob(tx, companyId, projectId))) await tx.query(`UPDATE projects SET awarded_on = COALESCE(awarded_on, (now() AT TIME ZONE 'America/Los_Angeles')::date), updated_at = now() WHERE id = $1 AND company_id = $2`, [projectId, companyId]);
   await tx.query(
     `INSERT INTO project_money (company_id, project_id, contract_amount_cents) VALUES ($1, $2, $3)
      ON CONFLICT (project_id) DO UPDATE SET contract_amount_cents = COALESCE(project_money.contract_amount_cents, $3), updated_at = now()`,

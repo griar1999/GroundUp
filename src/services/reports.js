@@ -42,12 +42,12 @@ export async function workData(tx) {
             p.group_id AS "groupId", p.phase_id AS "phaseId", ${DAY('p.start_date')} AS "startDate", ${DAY('p.end_date')} AS "endDate", ${DAY('p.awarded_on')} AS "awardedOn",
             p.archived_at IS NOT NULL AS archived,
             EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine
-       FROM projects p ORDER BY lower(p.name)`,
+       FROM projects p WHERE p.stage = 'job' ORDER BY lower(p.name)`,
   )).rows;
   const tasks = (await tx.query(
     `SELECT t.id, t.project_id AS "projectId", t.title, t.is_done AS "isDone", -- Only a 'due' date is a date to act on (0043); a 'noted' one reads as no date here, so it is never late or coming up.
             CASE WHEN t.date_kind = 'due' THEN ${DAY('t.due_date')} END AS "dueDate", CASE WHEN t.date_kind = 'due' THEN to_char(t.due_time, 'HH24:MI') END AS "dueTime"
-       FROM project_tasks t JOIN projects p ON p.id = t.project_id
+       FROM project_tasks t JOIN projects p ON p.id = t.project_id AND p.stage = 'job'
       ORDER BY t.due_date NULLS LAST, t.due_time NULLS LAST, t.sort_order`,
   )).rows;
   return { jobs, tasks };

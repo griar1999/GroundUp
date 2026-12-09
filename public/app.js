@@ -698,6 +698,8 @@ function moreSections() {
   const can = (p) => session?.current?.permissions.includes(p);
   return [
     // Clients moves here when Money takes its place in the bottom bar.
+    // Bids: jobs not won yet (0056), its own place in the menu.
+    can('projects.edit') && ['bids', 'Bids', 'tag'],
     can('projects.edit') && can('financials.view') && ['clients', 'Clients', 'person'],
     can('projects.edit') && ['reports', 'Reports', 'chart'],
     can('members.view') && ['team', 'Team', 'people'],
@@ -970,6 +972,8 @@ async function route() {
     if (section === 'team' && id) return await memberScreen(me, id, message);
     if (section === 'team') return await teamScreen(me, message);
     if (section === 'subs') return await subsScreen(me);
+    if (section === 'bids' && id === 'new') return await newJobScreen(me, true);
+    if (section === 'bids') return await bidsScreen(me);
     // "mywork" and "schedule" are the old names of these two screens; saved links still work.
     if (section === 'dashboard' || section === 'mywork') return await dashboardScreen(me, message);
     // Crew open the app to find out where to be, so that is their first screen.
@@ -2946,15 +2950,17 @@ function jobForm(job, labels, onSave, extra) {
   return form;
 }
 
-async function newJobScreen(me) {
+async function newJobScreen(me, bid = false) {
   if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
   const labels = await api('GET', '/api/settings/statuses');
-  // A new job starts in the first status, so it never lands under "No status" by accident.
+  // A new job starts in the first status, so it never lands under "No status" by accident. A new bid (0056) is the
+  // same form; it stays off the Jobs list until it is won.
+  const back = bid ? '#/bids' : '#/jobs';
   const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, async (body) => {
-    const job = await api('POST', '/api/projects', body);
+    const job = await api('POST', '/api/projects', bid ? { ...body, stage: 'bid' } : body);
     go(`#/jobs/${job.id}`);
-  }, el('a', { class: 'button', href: '#/jobs' }, 'Cancel'));
-  show(header('New job', me, { href: '#/jobs', label: 'Jobs' }), nav('jobs'), el('main', { class: 'main' }, el('section', { class: 'card' }, form)));
+  }, el('a', { class: 'button', href: back }, 'Cancel'));
+  show(header(bid ? 'New bid' : 'New job', me, { href: back, label: bid ? 'Bids' : 'Jobs' }), nav(bid ? 'more' : 'jobs'), el('main', { class: 'main' }, el('section', { class: 'card' }, form)));
   form.querySelector('input').focus();
 }
 
@@ -4514,6 +4520,8 @@ async function jobScreen(me, id, message, only = null) {
   const tabKey = `job:${id}`;
   const worksSteps = ['crew', 'guest'].includes(me.current.role);
   if (!pageTab[tabKey] && worksSteps) pageTab[tabKey] = 'schedule';
+  // A bid opens on its Bid tab.
+  if (!pageTab[tabKey] && job.stage !== 'job' && (estimate || bidPackages)) pageTab[tabKey] = 'bid';
   const { row: tabRow, panels } = tabbed(tabKey, [
     ['job', 'Job', [
       ...jobSummary(job, statuses, canEdit, reload, {
@@ -4529,25 +4537,24 @@ async function jobScreen(me, id, message, only = null) {
     ['schedule', 'To Do', [schedule(job, canEdit, reloadSteps, files, crew)]],
     (money || documents) && ['money', 'Money', [
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
-      ...(estimate && !(money?.contractAmountCents > 0) ? estimateCards(job, estimate, canEditMoney, reload) : []),
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, { documents: documents ?? [], spentCents }) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? [], jobRx),
       estimate?.estimate?.approvedOn && budgetCard(job, canEditMoney),
       ...(books ? quickbooksCards(books) : []),
-      ...(estimate && money?.contractAmountCents > 0 ? estimateCards(job, estimate, canEditMoney, reload) : []),
     ]],
-    bidPackages && ['bids', 'Bids', [bidsCard(me, job, bidPackages, folderFiles, reload)]],
+    // The Bid tab (owner, 2026-12-09): the estimate with its proposal, and the trades out to subs. It stays after the
+    // job is won and keeps the approved bid.
+    (estimate || bidPackages) && ['bid', 'Bid', [...(estimate ? estimateCards(job, estimate, canEditMoney, reload) : []), bidPackages && bidsCard(me, job, bidPackages, folderFiles, reload)]],
     ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, fileLabels, reload)]],
     // E-mail whose subject names this job, from the person's own Gmail; a new message starts with the job's name.
     canEdit && ['mail', 'E-mail', [mailCard(`/api/projects/${id}/mail`, `${job.name} - `)]],
-    // Without a Money tab (nobody here sees money yet the bid is shown) the estimate keeps a tab of its own.
-    estimate && !(money || documents) && ['estimate', 'Estimate', estimateCards(job, estimate, canEditMoney, reload)],
   ].filter(Boolean));
 
   show(
-    header(job.name, me, { href: '#/jobs', label: 'All jobs' }, labelById(statuses, job.phaseId)?.label ?? ''),
-    nav('jobs'),
+    header(job.name, me, job.stage === 'job' ? { href: '#/jobs', label: 'All jobs' } : { href: '#/bids', label: 'Bids' }, job.stage === 'job' ? labelById(statuses, job.phaseId)?.label ?? '' : job.stage === 'lost' ? 'Lost bid' : 'Bid'),
+    nav(job.stage === 'job' ? 'jobs' : 'more'),
+    bidBanner(job, estimate?.estimate, canEdit, reload),
     tabRow,
     el('main', { class: 'main' }, message, job.archived && notice('This job is archived.'), panels),
   );
@@ -5294,7 +5301,8 @@ function bidsCard(me, job, packages, jobFiles, reload) {
         el('span', { class: 'bud-meta' }, p.status === 'awarded' ? p.subcontracts.map((c) => `${c.subName} · ${dollars(c.amountCents)}`).join(' · ') : bids[0] ? `Low as bid ${dollars(bids[0].totalCents)} · ${bids[0].subName}` : p.invites.length ? 'No bids yet' : 'No one invited yet')),
       icon('chevRight')));
   };
-  return el('section', { class: 'card', 'aria-label': 'Bids' },
+  return el('section', { class: 'card', 'aria-label': 'Sub bids' },
+    el('h2', {}, 'Sub bids'),
     el('div', { class: 'chips' }, el('span', { class: 'chip' }, `${packages.length} trade${packages.length === 1 ? '' : 's'}`), packages.some((p) => p.status === 'awarded') && el('span', { class: 'chip ok' }, `${packages.filter((p) => p.status === 'awarded').length} awarded`), low > 0 && el('span', { class: 'chip excl' }, `${low} low coverage`)),
     el('ul', { class: 'lines' }, packages.length ? packages.map(line) : [el('li', { class: 'meta' }, 'No trades out to bid yet.')]),
     mayEdit && el('div', { class: 'quick-add' }, el('button', { type: 'button', class: 'qa-words', onclick: () => packageSheet(job, null, jobFiles, reload) }, 'Add a trade to bid'), iconButton('plus', 'Add a trade to bid', { onclick: () => packageSheet(job, null, jobFiles, reload) })));
@@ -5604,6 +5612,93 @@ async function bidScreen() {
     try { await api('POST', `${at}/decline`, {}); toast('Thank you for letting them know.'); } catch (err) { toast(err.message); }
   } }, 'Not bidding this one');
   page(head, v.bid && el('section', { class: 'card' }, el('span', { class: 'banner ok' }, `Bid sent ${moment(v.bid.submittedAt)} · ${dollars(v.bid.totalCents)}`)), el('section', { class: 'card' }, f, decline));
+}
+
+
+// --- Bids (0056) ----------------------------------------------------------------------
+// A bid is a job not won yet (projects.stage 'bid'); it is kept off Jobs, Board, Calendar and the Dashboard. The Bids
+// screen (#/bids, its own menu item) lists open bids, or lost ones, from GET /api/bids; a bid opens on the job page,
+// on its Bid tab, under a banner with Won (POST /api/projects/:id/won) and Lost (POST .../lost). The client approving
+// the proposal wins it too (src/services/estimates.js). People who run jobs (projects.edit) mark bids won or lost.
+const bidsView = { q: '', lost: false };
+
+async function bidsScreen(me) {
+  if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
+  const list = await api('GET', `/api/bids${bidsView.lost ? '?lost=1' : ''}`);
+  const money = me.current.permissions.includes('financials.view');
+  const ul = el('div', { class: 'bid-list' });
+  const search = el('input', { type: 'search', 'aria-label': 'Search bids', value: bidsView.q, oninput: () => { bidsView.q = search.value; draw(); } });
+  const status = (b) => {
+    if (b.stage === 'lost') return el('span', { class: 'chip excl' }, 'Lost');
+    const p = b.proposal;
+    if (p?.changeRequest) return el('span', { class: 'chip alw' }, 'Changes asked');
+    if (p?.viewedAt) return el('span', { class: 'chip' }, 'Viewed');
+    if (p) return el('span', { class: 'chip' }, 'Proposal sent');
+    if (b.subs && b.subs.trades > b.subs.awarded) return el('span', { class: 'chip sheet' }, `Subs ${b.subs.awarded} of ${b.subs.trades} trades`);
+    return el('span', { class: 'chip rule' }, 'Estimating');
+  };
+  const card = (b) => el('a', { class: 'card bid-row', href: `#/jobs/${b.id}` },
+    el('div', { class: 'bud-row' }, el('b', { class: 'bid-name' }, b.name), status(b)),
+    el('div', { class: 'bud-meta' }, [b.clientName, [b.city, b.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ')),
+    money && el('div', { class: 'bid-facts' },
+      el('div', {}, el('small', { class: 'jc-lab' }, b.stage === 'lost' ? 'Lost' : 'Bid due'), el('b', {}, b.stage === 'lost' ? (b.lostOn ? day(b.lostOn) : '—') : b.dueDate ? day(b.dueDate) : '—')),
+      el('div', {}, el('small', { class: 'jc-lab' }, b.stage === 'lost' ? 'Winning price' : 'Estimate'), el('b', {}, b.stage === 'lost' ? (b.lostPriceCents != null ? dollars(b.lostPriceCents) : '—') : b.totalCents ? dollars(b.totalCents) : '—'))),
+    el('div', { class: 'bud-meta' }, b.stage === 'lost' ? [b.lostTo && `To ${b.lostTo}`, b.lostReason].filter(Boolean).join(' · ') || ' '
+      : b.proposal?.changeRequest ? `“${b.proposal.changeRequest}”` : b.proposal ? `Proposal sent ${day(String(b.proposal.sentAt).slice(0, 10))}${b.proposal.viewedAt ? ' · viewed' : ''}` : money && b.totalCents == null ? 'No estimate yet' : ''));
+  const draw = () => {
+    const q = bidsView.q.trim().toLowerCase();
+    const shown = q ? list.filter((b) => `${b.name} ${b.clientName} ${b.city}`.toLowerCase().includes(q)) : list;
+    search.placeholder = `Search ${bidsView.lost ? 'lost bids' : 'bids'} · ${list.length}`;
+    ul.replaceChildren(...(shown.length ? shown.map(card) : [el('p', { class: 'meta' }, q ? 'No bids match.' : bidsView.lost ? 'No lost bids.' : 'No open bids.')]));
+  };
+  draw();
+  show(header('Bids', me), nav('more'), el('main', { class: 'main board' },
+    el('div', { class: 'toolbar' },
+      el('span', { class: 'search-wrap' }, search, filterIcon('Show', [['open', 'Open bids'], ['lost', 'Lost bids']], bidsView.lost ? 'lost' : 'open', (v) => { bidsView.lost = v === 'lost'; bidsScreen(me); })),
+      iconButton('plus', 'New bid', { class: 'primary fab', href: '#/bids/new' })),
+    ul));
+}
+
+/** The banner on a bid's page: due date, the proposal's state, then Won and Lost; on a lost bid, what was learned. */
+function bidBanner(job, e, canEdit, reload) {
+  if (job.stage === 'job') return null;
+  if (job.stage === 'lost') {
+    return el('section', { class: 'card bid-banner lost', 'aria-label': 'Lost bid' },
+      el('div', { class: 'bud-row' }, el('b', {}, `Lost${job.lostOn ? ` · ${day(job.lostOn)}` : ''}`), job.lostPriceCents != null && el('span', { class: 'chip excl' }, dollars(job.lostPriceCents))),
+      el('div', { class: 'bud-meta' }, [job.lostTo && `To ${job.lostTo}`, job.lostReason].filter(Boolean).join(' · ')),
+      canEdit && el('div', { class: 'row' }, el('button', { type: 'button', onclick: async () => { try { await api('POST', `/api/projects/${job.id}/reopen`); toast('Open again'); await reload(); } catch (err) { toast(err.message); } } }, 'Open again')));
+  }
+  const p = e?.proposal;
+  return el('section', { class: 'card bid-banner', 'aria-label': 'Bid' },
+    el('div', { class: 'bud-row' }, el('b', {}, `Bid${e?.dueDate ? ` · due ${day(e.dueDate)}` : ''}`), p && el('span', { class: p.changeRequest ? 'chip alw' : 'chip' }, p.changeRequest ? 'Changes asked' : p.viewedAt ? 'Viewed' : 'Proposal sent')),
+    e && el('div', { class: 'bud-meta' }, p ? `Proposal ${dollars(p.amountCents)} · sent ${day(String(p.sentAt).slice(0, 10))}` : `Estimate ${dollars(e.totalCents)}`),
+    canEdit && el('div', { class: 'row' },
+      el('button', { type: 'button', class: 'primary', onclick: async () => {
+        if (!confirm(`Mark ${job.name} won? It becomes a job.`)) return;
+        try { await api('POST', `/api/projects/${job.id}/won`); toast('Won · now a job'); await reload(); } catch (err) { toast(err.message); }
+      } }, icon('check'), ' Won'),
+      el('button', { type: 'button', onclick: () => lostSheet(job, reload) }, icon('x'), ' Lost')));
+}
+
+/** Lost: the winning price, who won and why, when known (for comparing prices later). */
+function lostSheet(job, done) {
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Lost: ${job.name}` });
+  const f = el('form', { class: 'form' }, el('b', {}, `Lost: ${job.name}`),
+    el('label', {}, 'Winning price (if known)', el('input', { name: 'price', inputmode: 'decimal', autocomplete: 'off' })),
+    el('label', {}, 'Who won', el('input', { name: 'to', maxlength: 120, autocomplete: 'off' })),
+    el('label', {}, 'Why', el('input', { name: 'reason', maxlength: 300, autocomplete: 'off', list: 'lost-why' })),
+    el('datalist', { id: 'lost-why' }, ['Price', 'Schedule', 'Scope', 'Relationship', 'Project cancelled'].map((w) => el('option', { value: w }))),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const price = parseDollars(f.price.value);
+      if (price === undefined) throw new Error('Enter the winning price as a number, for example 109500.');
+      await api('POST', `/api/projects/${job.id}/lost`, { priceCents: price, to: f.to.value, reason: f.reason.value });
+      sheet.close(); toast('Marked lost'); go('#/bids');
+    });
+  });
+  openSheet(sheet, f);
 }
 
 // --- Folders of files on a job or a client -------------------------------------
@@ -6002,8 +6097,9 @@ function addSheet(openReceipt, jobs = [], onAdded = null) {
   const sheet = el('dialog', { class: 'who-sheet add-sheet', 'aria-label': 'Add' });
   const ways = el(
     'div',
-    { class: 'two-way three' },
+    { class: `two-way ${jobs.length > 0 ? 'four' : 'three'}` },
     el('a', { class: 'way', href: '#/jobs/new', onclick: () => sheet.close() }, icon('plus'), el('b', {}, 'New job')),
+    el('a', { class: 'way', href: '#/bids/new', onclick: () => sheet.close() }, icon('tag'), el('b', {}, 'New bid')),
     el('button', { type: 'button', class: 'way', onclick: () => { sheet.close(); openReceipt(); } }, icon('camera'), el('b', {}, 'Receipt')),
     jobs.length > 0 && el('button', { type: 'button', class: 'way', onclick: () => ways.replaceWith(stepForm()) }, icon('check'), el('b', {}, 'Step')),
   );

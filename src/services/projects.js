@@ -59,6 +59,8 @@ const PROJECT_COLUMNS = `
   p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.awarded_on, 'YYYY-MM-DD') AS "awardedOn", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
   p.notes, p.archived_at IS NOT NULL AS archived,
+  -- bid, job or lost (0056), and what was learned when a bid was lost.
+  p.stage, p.lost_price_cents::float8 AS "lostPriceCents", p.lost_to AS "lostTo", p.lost_reason AS "lostReason", to_char(p.lost_on, 'YYYY-MM-DD') AS "lostOn",
   -- The job's coordinator (0039). Row-level security on coordinators leaves these empty for
   -- crew and outside collaborators, who have no access to that list.
   p.coordinator_id AS "coordinatorId",
@@ -176,7 +178,7 @@ function explain(err) {
  * Jobs for the board, with how many checklist items each has and how many are
  * done. Archived jobs are left out unless asked for.
  */
-export async function listProjects(tx, { archived = false } = {}) {
+export async function listProjects(tx, { archived = false, stage = 'job' } = {}) {
   const { rows } = await tx.query(
     `SELECT ${PROJECT_COLUMNS},
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS "taskCount",
@@ -194,10 +196,10 @@ export async function listProjects(tx, { archived = false } = {}) {
          SELECT t.title, t.due_date, t.due_time FROM project_tasks t
           WHERE t.project_id = p.id AND NOT t.is_done AND t.due_date IS NOT NULL AND t.date_kind = 'due'
           ORDER BY t.due_date, t.due_time NULLS LAST, t.sort_order LIMIT 1) n ON true
-      WHERE (p.archived_at IS NOT NULL) = $1
+      WHERE (p.archived_at IS NOT NULL) = $1 AND p.stage = $2
       -- The queue people set by dragging (0035), then construction date for jobs never placed.
       ORDER BY p.board_order NULLS LAST, p.start_date NULLS LAST, lower(p.name)`,
-    [Boolean(archived)],
+    [Boolean(archived), ['bid', 'job', 'lost'].includes(stage) ? stage : 'job'],
   );
   return rows;
 }
@@ -240,22 +242,19 @@ export async function getProject(tx, id) {
 }
 
 export async function createProject(tx, ctx, input) {
-  const clean = await cleanProject(tx, { ...input, archived: undefined });
+  const clean = await cleanProject(tx, { ...input, archived: undefined, stage: undefined });
   if (!clean.name) throw invalid('Enter a job name.');
-  const columns = ['company_id', 'created_by', ...Object.keys(clean)];
-  const values = [ctx.companyId, ctx.userId, ...Object.values(clean)];
+  // A bid (0056) is a job not won yet: it gets no construction steps until it is won (startJob).
+  const isBid = input?.stage === 'bid';
+  const columns = ['company_id', 'created_by', ...Object.keys(clean), ...(isBid ? ['stage'] : [])];
+  const values = [ctx.companyId, ctx.userId, ...Object.values(clean), ...(isBid ? ['bid'] : [])];
   try {
     const { rows } = await tx.query(
       `INSERT INTO projects (${columns.join(', ')}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`,
       values,
     );
-    // Start the schedule from the company's starter steps, without dates.
-    await tx.query(
-      `INSERT INTO project_tasks (company_id, project_id, title, sort_order)
-       SELECT $1, $2, label, row_number() OVER (ORDER BY sort_order, label) - 1
-         FROM status_options WHERE kind = 'step'`,
-      [ctx.companyId, rows[0].id],
-    );
+    // Start the schedule from the company's starter steps, without dates (a bid gets them when it is won).
+    if (!isBid) await starterSteps(tx, ctx.companyId, rows[0].id);
     // The client typed on the job becomes (or joins) a client record (0024).
     await linkJobClient(tx, ctx, rows[0].id);
     if (input.coordinatorName !== undefined) await linkJobCoordinator(tx, ctx, rows[0].id, input.coordinatorName);
@@ -264,6 +263,68 @@ export async function createProject(tx, ctx, input) {
   } catch (err) {
     throw explain(err);
   }
+}
+
+/** Gives a job the company's starter steps, without dates. Names the company: it also runs as the system. */
+async function starterSteps(tx, companyId, projectId) {
+  await tx.query(
+    `INSERT INTO project_tasks (company_id, project_id, title, sort_order)
+     SELECT $1, $2, label, row_number() OVER (ORDER BY sort_order, label) - 1
+       FROM status_options WHERE kind = 'step' AND company_id = $1`,
+    [companyId, projectId],
+  );
+}
+
+/**
+ * A bid (or a lost one) is won and becomes a job: stage 'job', awarded today (Pacific time) unless an awarded day is
+ * already set, and the starter steps if it has none. Called by "Won" and, as the system, when the client approves
+ * the proposal (src/services/estimates.js approveEstimate). @returns whether it changed
+ */
+export async function startJob(tx, companyId, projectId) {
+  const done = await tx.query(
+    `UPDATE projects SET stage = 'job', awarded_on = COALESCE(awarded_on, (now() AT TIME ZONE 'America/Los_Angeles')::date), updated_at = now()
+      WHERE id = $1 AND company_id = $2 AND stage <> 'job' RETURNING id`,
+    [projectId, companyId],
+  );
+  if (done.rows.length === 0) return false;
+  if ((await tx.query('SELECT 1 FROM project_tasks WHERE project_id = $1 LIMIT 1', [projectId])).rows.length === 0) await starterSteps(tx, companyId, projectId);
+  return true;
+}
+
+/** "Won": the bid becomes a job. */
+export async function winBid(tx, ctx, id) {
+  const p = (await tx.query('SELECT name, stage FROM projects WHERE id = $1', [id])).rows[0];
+  if (!p) throw new HttpError(404, 'project_not_found');
+  if (p.stage === 'job') throw new HttpError(409, 'already_job', 'This is already a job.');
+  await startJob(tx, ctx.companyId, id);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'bid.won', target: p.name });
+  return getProject(tx, id);
+}
+
+/** "Lost": another company got it. Keeps the winning price (cents), who won and why, when known. */
+export async function loseBid(tx, ctx, id, input) {
+  const p = (await tx.query('SELECT name, stage FROM projects WHERE id = $1', [id])).rows[0];
+  if (!p) throw new HttpError(404, 'project_not_found');
+  if (p.stage !== 'bid') throw new HttpError(409, 'not_bid', 'Only an open bid can be marked lost.');
+  const price = input?.priceCents ?? null;
+  if (price !== null && (!Number.isSafeInteger(price) || price < 0 || price > 100000000000)) throw invalid('Enter the winning price as an amount.');
+  const to = typeof input?.to === 'string' ? input.to.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  const reason = typeof input?.reason === 'string' ? input.reason.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+  await tx.query(
+    `UPDATE projects SET stage = 'lost', lost_price_cents = $2, lost_to = NULLIF($3, ''), lost_reason = NULLIF($4, ''),
+            lost_on = (now() AT TIME ZONE 'America/Los_Angeles')::date, updated_at = now() WHERE id = $1`,
+    [id, price, to, reason],
+  );
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'bid.lost', target: p.name });
+  return getProject(tx, id);
+}
+
+/** A lost bid opened again (it came back, or was marked lost by mistake). */
+export async function reopenBid(tx, ctx, id) {
+  const done = await tx.query(`UPDATE projects SET stage = 'bid', updated_at = now() WHERE id = $1 AND stage = 'lost' RETURNING name`, [id]);
+  if (done.rows.length === 0) throw new HttpError(409, 'not_lost', 'Only a lost bid can be opened again.');
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'bid.reopened', target: done.rows[0].name });
+  return getProject(tx, id);
 }
 
 export async function updateProject(tx, ctx, id, input) {

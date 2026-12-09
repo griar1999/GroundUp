@@ -36,7 +36,7 @@ test('an invitation is emailed with its one-time link', async () => {
   assert.deepEqual(mail.to, ['dana@example.com']);
   // The company is the sender's name; the address stays Metivo's, and the
   // angle brackets typed into the company name cannot change it.
-  assert.equal(mail.from, 'Alpha bBuilders/b via Tectura <noreply@heygroundup.com>');
+  assert.equal(mail.from, 'Alpha bBuilders/b via Tectura <noreply@tecturainc.com>');
   assert.match(mail.subject, /^Join Alpha <b>Builders<\/b> on Tectura$/);
   assert.ok(mail.text.includes(`/invite?token=${inv.token}`));
   // What people typed is escaped in the HTML part.
@@ -91,6 +91,6 @@ test('a signing link is emailed to the client, and the sender hears when it is s
   const note = sent.at(-1);
   assert.deepEqual(note.to, ['alice@example.com']);
   assert.equal(note.subject, 'Signed: Agreement');
-  assert.equal(note.from, 'Tectura <noreply@heygroundup.com>');
+  assert.equal(note.from, 'Tectura <noreply@tecturainc.com>');
   assert.ok(note.text.includes(`/#/jobs/${job.id}/docs/${doc.id}`));
 });

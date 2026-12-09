@@ -6,7 +6,7 @@
 //
 // Configuration, set on the Worker (src/worker.js):
 //   RESEND_API_KEY  secret  the Resend API key
-//   EMAIL_FROM      var     optional sender, e.g. "Metivo <noreply@heygroundup.com>"
+//   EMAIL_FROM      var     optional sender, e.g. "Tectura <noreply@tecturainc.com>"
 //
 // Rules:
 //   * Email is a convenience, never the record. A message that fails to send
@@ -25,9 +25,10 @@
 //   * The links in these emails are the same one-time or secret links the app
 //     shows; they are sent only to the address the sender chose.
 
-// The product is named Metivo; the address is still on heygroundup.com, the
-// only domain set up for sending, until a Metivo domain is bought and verified.
-const DEFAULT_FROM = 'Tectura <noreply@heygroundup.com>';
+// Only used by the Resend fallback, which is not set up on the live site (no RESEND_API_KEY): the company's own
+// Google Workspace mailbox sends Tectura's e-mails (src/services/companymail.js). If Resend is added later,
+// tecturainc.com must first be verified there as a sending domain.
+const DEFAULT_FROM = 'Tectura <noreply@tecturainc.com>';
 
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const oneLine = (value) => String(value).replace(/[\r\n]+/g, ' ').trim();

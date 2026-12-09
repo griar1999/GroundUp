@@ -14,7 +14,7 @@ Phase 1 (foundation) in progress. Built and tested so far:
 
 - Screens: sign in / create account, create your company, accept an invitation, and Team (members, and for owners inviting people)
 
-Deployed as a test site at https://app.heygroundup.com (WorkOS staging environment, Neon database). Not built yet: the project board and everything after Phase 1.
+Live at https://app.tecturainc.com (also app.metivo.io; WorkOS staging environment, Neon database). Not built yet: the project board and everything after Phase 1.
 
 ## Layout
 - `db/migrations/` SQL schema and row-level security policies

@@ -1,6 +1,6 @@
 # Working on GroundUp
 
-GroundUp is a multi-company construction management app (working name; working domain heygroundup.com). Each customer company is a tenant. The first customer is a tenant-improvement contractor.
+GroundUp is a multi-company construction management app (now named Tectura; live at app.tecturainc.com). Each customer company is a tenant. The first customer is a tenant-improvement contractor.
 
 ## Rules that do not bend
 - Keep this repository private. Never commit credentials, database dumps, uploads, customer documents or backup archives.

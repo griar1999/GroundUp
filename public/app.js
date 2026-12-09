@@ -1777,6 +1777,8 @@ function swipeToDelete(row, label, onDelete, { fromInputs = false } = {}) {
   del.addEventListener('focus', () => { if (!open) show(); });
   del.addEventListener('blur', () => { if (open) shut(null); });
   row.addEventListener('pointerdown', (down) => {
+    // A drag handle on the row moves the row to a new place; it never slides the row open.
+    if (down.target.closest('.jb-grip')) return;
     // Rows made of text boxes (Settings) may be slid from a box with a finger; a mouse drag there selects text instead.
     const onBox = down.target.closest('select, input');
     // With a mouse, a box that already has the cursor is being edited, so a drag there selects text as usual.
@@ -2210,6 +2212,14 @@ function jobBody(job, money, labels, may, redraw, estimate) {
  */
 function jobsTable(title, list, ctx) {
   const { labels, may, redraw } = ctx;
+  // A job dragged here from another status section takes this section's status (and the place it was dropped).
+  const takes = (id) => ctx.setStatus && ctx.groupId !== undefined && ctx.jobs.find((j) => j.id === id && (j.groupId ?? '') !== ctx.groupId);
+  const takeDrop = async (id, beforeId) => {
+    const job = takes(id);
+    if (!job) return false;
+    if (await ctx.setStatus(job, ctx.groupId) && beforeId) await ctx.move(id, beforeId, null, 'before');
+    return true;
+  };
   // A status cell filled with the label's own colour; people who may change it get the picker over the cell.
   const filled = (job, name, kind, currentId, save) => {
     const current = labelById(labels, currentId);
@@ -2265,7 +2275,12 @@ function jobsTable(title, list, ctx) {
       {
         class: opened ? 'open' : '',
         ondragover: (e) => { if (jobsView.dragging && jobsView.dragging !== job.id) e.preventDefault(); },
-        ondrop: (e) => { e.preventDefault(); if (jobsView.dragging) ctx.move(jobsView.dragging, job.id); },
+        ondrop: async (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const id = jobsView.dragging;
+          if (!id) return;
+          if (!(await takeDrop(id, job.id))) ctx.move(id, job.id);
+        },
       },
       el('td', { class: 'grip' }, may.edit && el('button', {
         type: 'button', class: 'jb-grip', draggable: 'true', 'aria-label': `Move ${job.name}. Drag, or press the up or down arrow key.`, title: 'Drag to move',
@@ -2282,8 +2297,9 @@ function jobsTable(title, list, ctx) {
         el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name),
         job.taskCount > 0 && el('span', { class: 'cnt' }, `${job.doneCount} of ${job.taskCount}`))),
       col('date') && el('td', {}, job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
-      // Every client has either a PM or a project coordinator: with no PM, the coordinator is shown, marked PC.
-      col('pm') && el('td', {}, job.clientPm || (job.coordinatorName ? [job.coordinatorName, ' ', el('span', { class: 'pc-tag', title: 'Project coordinator' }, 'PC')] : el('span', { class: 'dash' }, '—'))),
+      // Every client has either a PM or a project coordinator: with no PM, the coordinator's name is shown (the column
+      // is headed PM / PC, so no tag is needed).
+      col('pm') && el('td', {}, job.clientPm || job.coordinatorName || el('span', { class: 'dash' }, '—')),
       // The city alone: the state is on the job's own screen and only widened this column.
       col('city') && el('td', {}, job.city || el('span', { class: 'dash' }, '—')),
       col('signature') && filled(job, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
@@ -2297,6 +2313,7 @@ function jobsTable(title, list, ctx) {
   });
   // A cell cut short with "…" shows its whole text on hover: the tooltip is set the first time the pointer is over
   // it, and only where the text does not fit (never wrapped, owner 2026-12-09).
+  const folded = isFolded(title);
   const fullOnHover = (e) => {
     for (let node = e.target; node && node.tagName !== 'TR'; node = node.parentElement) {
       if (node.scrollWidth > node.clientWidth + 1) { if (!node.title) node.title = node.textContent.replace(/\s+/g, ' ').trim(); return; }
@@ -2304,9 +2321,19 @@ function jobsTable(title, list, ctx) {
   };
   const table = el(
     'section',
-    { class: 'jb-panel', 'aria-label': title, onmouseover: fullOnHover, oncolresize: () => fitJobsTable(table) },
-    el('h2', { class: 'jb-title' }, el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`), el('span', { class: 'spacer' }), iconButton('filter', 'Choose columns', { class: 'jb-cols', onclick: () => columnsSheet(redraw) })),
-    el(
+    {
+      class: `jb-panel${folded ? ' folded' : ''}`, 'aria-label': title, onmouseover: fullOnHover, oncolresize: () => fitJobsTable(table),
+      // Dropped on the section itself (its heading, or a folded section): the job joins it at the end.
+      ondragover: (e) => { if (takes(jobsView.dragging)) { e.preventDefault(); table.classList.add('over'); } },
+      ondragleave: (e) => { if (!table.contains(e.relatedTarget)) table.classList.remove('over'); },
+      ondrop: async (e) => { table.classList.remove('over'); if (!takes(jobsView.dragging)) return; e.preventDefault(); await takeDrop(jobsView.dragging, null); },
+    },
+    // A quick tap on the heading folds the section to the heading alone, and opens it again (remembered on this device).
+    el('h2', { class: 'jb-title' },
+      el('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(!folded), onclick: () => { setFolded(title, !folded); redraw(); } },
+        icon(folded ? 'chevRight' : 'chevDown'), el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`)),
+      el('span', { class: 'spacer' }), !folded && iconButton('filter', 'Choose columns', { class: 'jb-cols', onclick: () => columnsSheet(redraw) })),
+    !folded && el(
       'table',
       { class: 'jb' },
       el('thead', {}, el('tr', {}, el('th', { class: 'grip' }), sizedHead(title, 'job', 'Job', 'left'), JOB_COLUMNS.filter(([key]) => col(key)).map(([key, words]) => sizedHead(title, key, words)), el('th', { class: 'acts' }))),
@@ -2352,6 +2379,15 @@ function fitJobsTable(panel) {
 // the arrow keys on that edge), remembered on this device by section name. Double-clicking an edge forgets that
 // column's width. The table stays as wide as its card and the columns without a width share what is left.
 // Widths are set through the style object: the live site allows no style attributes.
+// Status sections folded to their heading on the Jobs screen, by section name, remembered on this device.
+const FOLD_KEY = 'tectura.foldedSections';
+const foldedNames = () => { try { return new Set(JSON.parse(localStorage.getItem(FOLD_KEY) || '[]')); } catch { return new Set(); } };
+const isFolded = (name) => foldedNames().has(name);
+function setFolded(name, on) {
+  const all = foldedNames();
+  if (on) all.add(name); else all.delete(name);
+  localStorage.setItem(FOLD_KEY, JSON.stringify([...all]));
+}
 const COLW_KEY = 'tectura.colWidths';
 const colWidths = (section) => { try { return JSON.parse(localStorage.getItem(COLW_KEY) || '{}')[section] ?? {}; } catch { return {}; } };
 function saveColWidth(section, key, px) {
@@ -2592,6 +2628,26 @@ async function jobsScreen(me, message) {
   const board = el('div', { class: 'groups' });
   // The grid needs room for its columns; below this width the board is cards.
   const wide = window.matchMedia('(min-width: 1100px)');
+  /**
+   * Gives a job another status (PATCH /api/projects/:id groupId): a job dropped on another status's column (Board) or
+   * section (List), or picked from its status chip. Shown at once; put back if the server refuses.
+   */
+  const setStatus = async (job, groupId) => {
+    if ((job.groupId ?? '') === (groupId ?? '')) return false;
+    const before = job.groupId;
+    job.groupId = groupId || null;
+    draw();
+    try {
+      await api('PATCH', `/api/projects/${job.id}`, { groupId: groupId || null });
+      toast(`${job.name}: ${labelById(labels, groupId)?.label ?? 'No status'}`);
+      return true;
+    } catch (err) {
+      job.groupId = before;
+      draw();
+      toast(err.message);
+      return false;
+    }
+  };
   /** Puts one job just before (or, with place 'after', just after) another in the queue and saves the whole board's order. `focus`: the job whose handle keeps the keyboard. */
   const move = async (id, beforeId, focus, place) => {
     const from = jobs.findIndex((j) => j.id === id);
@@ -2687,11 +2743,13 @@ async function jobsScreen(me, message) {
     const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id), canEdit && !old ? move : null);
     // On a computer the board is a grid, one status per panel; a phone keeps the cards.
     if (wide.matches) {
-      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move };
+      // Each status section takes jobs dropped from another one (its status changes); `groupId` undefined: a list
+      // that is not one status (search results, archived), which takes no drops.
+      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move, jobs, setStatus: canEdit && !old ? setStatus : null };
       const panels = !q && !old && jobsView.filter === 'active'
-        ? [...boardGroups.filter((g) => !finished.has(g.id)).map((g) => [g.label, shown.filter((j) => j.groupId === g.id)]), ['No status', shown.filter((j) => !inGroup(j))]].filter(([, list]) => list.length > 0)
-        : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', shown]];
-      board.replaceChildren(...panels.map(([label, list]) => jobsTable(label, list, tableCtx)));
+        ? [...boardGroups.filter((g) => !finished.has(g.id)).map((g) => [g.label, shown.filter((j) => j.groupId === g.id), g.id]), ['No status', shown.filter((j) => !inGroup(j)), '']].filter(([, list]) => list.length > 0)
+        : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', shown, undefined]];
+      board.replaceChildren(...panels.map(([label, list, groupId]) => jobsTable(label, list, { ...tableCtx, groupId })));
       return;
     }
     // "Active" shows every status at once, so each gets a small heading with its count; one status alone needs none.
@@ -2710,20 +2768,6 @@ async function jobsScreen(me, message) {
     const lists = (columns ?? boardGroups.filter((g) => shown.some((j) => j.groupId === g.id))).map((g) => [g.id, g.label, shown.filter((j) => j.groupId === g.id)]);
     const loose = shown.filter((j) => !inGroup(j));
     if (loose.length > 0) lists.push(['', 'No status', loose]);
-    const setStatus = async (job, groupId) => {
-      if ((job.groupId ?? '') === groupId) return;
-      const before = job.groupId;
-      job.groupId = groupId || null;
-      draw();
-      try {
-        await api('PATCH', `/api/projects/${job.id}`, { groupId: groupId || null });
-        toast(`${job.name}: ${labelById(labels, groupId)?.label ?? 'No status'}`);
-      } catch (err) {
-        job.groupId = before;
-        draw();
-        toast(err.message);
-      }
-    };
     const card = (job) => {
       const status = canEdit && !jobsView.archived && el('select', { 'aria-label': `Status of ${job.name}`, onchange: (e) => setStatus(job, e.target.value) },
         el('option', { value: '' }, 'No status'),
@@ -8039,6 +8083,10 @@ const LABEL_LISTS = [
   ['step', 'Starter schedule', 'step'],
 ];
 
+// The label row being dragged in Settings > Job steps: its kind (rows only move within their own list), its place,
+// and the function that moves it.
+let labelDrag = null;
+
 /** One label row. Each control saves by itself when changed: no Save button. */
 function labelRow(label, index, list, word, reload, fail) {
   const save = async (change) => {
@@ -8049,11 +8097,13 @@ function labelRow(label, index, list, word, reload, fail) {
       fail(err.message);
     }
   };
-  // Moving a label swaps its place with its neighbour. Positions are
+  // A label is dragged by its grip to a new place (or moved with the arrow keys on the grip). Positions are
   // renumbered from the list as shown, so old gaps or ties cannot get in the way.
-  const move = async (by) => {
+  const moveTo = async (to) => {
+    if (to < 0 || to >= list.length || to === index) return;
     const order = list.map((l) => l.id);
-    [order[index], order[index + by]] = [order[index + by], order[index]];
+    const [id] = order.splice(index, 1);
+    order.splice(to, 0, id);
     try {
       for (const [i, id] of order.entries()) {
         if (list.find((l) => l.id === id).sortOrder !== i) await api('PATCH', `/api/settings/statuses/${id}`, { sortOrder: i });
@@ -8069,6 +8119,12 @@ function labelRow(label, index, list, word, reload, fail) {
   const li = el(
     'li',
     { class: 'phase' },
+    el('button', {
+      type: 'button', class: 'jb-grip', draggable: 'true', 'aria-label': `Move ${label.label}. Drag, or press the up or down arrow key.`, title: 'Drag to move',
+      ondragstart: (e) => { labelDrag = { kind: label.kind, index, move: moveTo }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', label.label); },
+      ondragend: () => { labelDrag = null; },
+      onkeydown: (e) => { if (e.key === 'ArrowUp') { e.preventDefault(); moveTo(index - 1); } if (e.key === 'ArrowDown') { e.preventDefault(); moveTo(index + 1); } },
+    }, icon('grip')),
     el('input', { type: 'color', value: label.color, 'aria-label': `Color for ${label.label}`, onchange: (e) => save({ color: e.target.value }) }),
     el('input', {
       class: 'phase-name',
@@ -8081,8 +8137,6 @@ function labelRow(label, index, list, word, reload, fail) {
     el(
       'span',
       { class: 'phase-actions' },
-      iconButton('up', `Move ${label.label} up`, { disabled: index === 0, onclick: () => move(-1) }),
-      iconButton('down', `Move ${label.label} down`, { disabled: index === list.length - 1, onclick: () => move(1) }),
       iconButton('trash', `Remove ${label.label}`, {
         class: 'mouse-only',
         onclick: async () => {
@@ -8098,7 +8152,12 @@ function labelRow(label, index, list, word, reload, fail) {
       }),
     ),
   );
-  return slideLi(li, `Delete ${label.label}`);
+  // Another row of the same list dropped here takes this row's place (on the finished row: slideLi rebuilds it).
+  const row = slideLi(li, `Delete ${label.label}`);
+  row.addEventListener('dragover', (e) => { if (labelDrag?.kind === label.kind && labelDrag.index !== index) { e.preventDefault(); row.classList.add('over'); } });
+  row.addEventListener('dragleave', (e) => { if (!row.contains(e.relatedTarget)) row.classList.remove('over'); });
+  row.addEventListener('drop', (e) => { row.classList.remove('over'); if (labelDrag?.kind !== label.kind) return; e.preventDefault(); const from = labelDrag.move; labelDrag = null; from(index); });
+  return row;
 }
 
 /** One list of labels with its own "add" box. */

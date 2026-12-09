@@ -779,14 +779,18 @@ table.jb { width: 100%; border-collapse: collapse; }
 .jb .job-cell .icon-btn, .jb .acts .icon-btn[href^="#"] { color: var(--muted); }
 .jb td.fill { padding: 0; text-align: center; font-size: 13px; font-weight: 600; }
 .jb td.fill > span { display: block; padding: 0 8px; }
-/* One line per row keeps the grid even; the long cells (next step, payment) may wrap, and a narrow window scrolls the panel sideways. */
-.jb-panel > .jb > tbody > tr:not(.sub) > td { white-space: nowrap; }
-.jb-panel > .jb > tbody > tr > td.next, .jb-panel > .jb > tbody > tr > td.wrap { white-space: normal; }
-.jb-panel > .jb > tbody > tr > td.next { min-width: 120px; }
-.jb .job-cell .name { white-space: normal; }
+/* Never wrapped (owner, 2026-12-09): every cell stays on one line at any desktop width. The table is laid out by
+   its content; when that is wider than its card, fitJobsTable (app.js) shrinks every column by the same share and
+   fixes the layout, so text that does not fit ends in "…" and shows whole on hover. */
+/* The heading words end in "…" inside their own box, so the drag handle on the edge is never clipped. */
+.jb .th-words { display: block; overflow: hidden; text-overflow: ellipsis; }
+.jb-panel > .jb > tbody > tr:not(.sub) > td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jb .job-cell .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+/* When space runs short the step count gives way first, so the job name stays readable longest. */
+.jb .job-cell .cnt { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1000 auto; }
+.jb td.fill > span, .jb .pay-cell small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jb-inner th:nth-child(3), .jb-inner th:nth-child(4) { width: 180px; } .jb-inner th:nth-child(5) { width: 150px; } .jb-inner th:nth-child(6) { width: 90px; } .jb-inner th:last-child { width: 1%; }
 .jb td.fill.pick-over:focus-within { outline-offset: -3px; }
-.jb .pay-cell { min-width: 150px; }
 .jb .pay-cell .jc-track { margin: 0 0 4px; }
 .jb .pay-cell .jc-track i { height: 6px; }
 .jb .pay-cell small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

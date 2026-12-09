@@ -55,11 +55,12 @@ import * as sheets from './services/sheets.js';
 import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
 import * as priceBook from './services/price-book.js';
+import * as budget from './services/budget.js';
 import * as reports from './services/reports.js';
 import * as ledger from './services/ledger.js';
 import * as receipts from './services/receipts.js';
 import { moduleForPath } from './modules.js';
-import { createMailer, invitationEmail, signingEmail, signedEmail } from './services/email.js';
+import { createMailer, invitationEmail, signingEmail, changesEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
 import { memoryStorage } from './services/storage.js';
 
@@ -145,6 +146,15 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     );
     // Tell the sender it is signed. Best effort: the signature is already saved.
     await mailer.send(signedEmail({ ...notify, link: `${originOf(c)}/#/jobs/${notify.projectId}/docs/${notify.documentId}` }), notify.companyId);
+    return noStore(c, view);
+  });
+
+  // The client asks for changes to a proposal instead of approving it (src/services/documents.js).
+  app.post('/api/public/sign/:token/changes', async (c) => {
+    const body = await jsonBody(c);
+    const { view, notify } = await documents.publicRequestChanges(db, c.req.param('token'), { message: body.message });
+    // Tell the sender. Best effort: the request is already saved.
+    await mailer.send(changesEmail({ ...notify, link: `${originOf(c)}/#/jobs/${notify.projectId}` }), notify.companyId);
     return noStore(c, view);
   });
 
@@ -988,6 +998,22 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     if (!Number.isInteger(version) || version < 1 || version > 1000) throw new HttpError(404, 'estimate_version_not_found');
     return estimates.getVersion(tx, idParam(c, 'project_not_found'), version);
   }));
+
+  // A proposal made from the estimate, sent on a signing link like a contract; approving it makes the budget.
+  app.post('/api/projects/:id/estimate/proposal', tenantThen('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    const projectId = idParam(c, 'project_not_found');
+    const wording = await estimates.proposalWording(tx, projectId);
+    return withWording(tx, await documents.createDocument(tx, ctx, projectId, {
+      kind: 'proposal', title: wording.title, body: wording.body, amountCents: wording.totalCents,
+      recipientName: body.recipientName, recipientEmail: body.recipientEmail,
+    }));
+  }, emailSigningLink));
+  app.get('/api/projects/:id/estimate/proposal/preview', tenant('financials.view', (c, tx) => estimates.proposalWording(tx, idParam(c, 'project_not_found'))));
+
+  // --- Budget vs actual (src/services/budget.js) --------------------------------
+  app.get('/api/projects/:id/budget', tenant('financials.view', (c, tx) => budget.getBudget(tx, idParam(c, 'project_not_found'))));
+  app.put('/api/projects/:id/budget/links', tenant('financials.edit', async (c, tx, ctx) => budget.setLink(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
 
   // --- Price book and markup rules (src/services/price-book.js) ------------------
   // Money: financials.view to read, financials.edit to change (also enforced by row-level security).

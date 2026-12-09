@@ -1894,3 +1894,25 @@ button.ftag:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px
 .pb-list .fl-meta { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; font-size: 13px; color: var(--muted); }
 .pb-list .amount { white-space: nowrap; font-weight: 700; }
 .pb-list .line { padding: 8px 0; }
+
+/* Proposals and the budget (0054): the Sent > Viewed > Approved chain on the estimate, the Budget card's bars. */
+.prop-chain { display: flex; gap: 4px; margin-top: 8px; }
+.prop-chain span { flex: 1; text-align: center; font-size: 12px; font-weight: 700; padding: 6px 0; border-radius: 8px; background: #eceff0; color: var(--muted); }
+.prop-chain span.done { background: #c4eed0; color: #0d652d; }
+.prop-chain span.now { background: var(--accent); color: #fff; }
+.prop-note { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.prop-ask { font-size: 13px; margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: #fff4e0; color: #8a4b00; }
+.icon-btn.primary-icon { background: var(--orange, #f47722); border-color: var(--orange, #f47722); color: #fff; }
+.prop-text { font-family: inherit; white-space: pre-wrap; font-size: 13px; line-height: 1.45; max-height: 40vh; overflow: auto; background: var(--bg, #f3f5ef); border-radius: 10px; padding: 10px 12px; margin: 0; }
+.bud-line { padding: 8px 0; border-top: 1px solid #eceff0; }
+.bud-line:first-child { border-top: 0; }
+.bud-row { display: flex; gap: 8px; align-items: baseline; }
+.bud-row b { flex: 1; min-width: 0; }
+.bud-meta { font-size: 13px; color: var(--muted); }
+.bud-bar { height: 8px; border-radius: 4px; background: #eceff0; margin-top: 6px; overflow: hidden; }
+.bud-bar i { display: block; height: 100%; background: var(--accent); }
+.bud-bar i.full { background: var(--orange, #f47722); }
+.bud-bar i.over { background: var(--danger); }
+.bud-open select { max-width: 46%; }
+.pb-excl { display: grid; gap: 6px; }
+.pb-excl textarea { width: 100%; min-width: 0; }

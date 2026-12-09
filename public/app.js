@@ -4527,6 +4527,7 @@ async function jobScreen(me, id, message, only = null) {
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, { documents: documents ?? [], spentCents }) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? [], jobRx),
+      estimate?.estimate?.approvedOn && budgetCard(job, canEditMoney),
       ...(books ? quickbooksCards(books) : []),
       ...(estimate && money?.contractAmountCents > 0 ? estimateCards(job, estimate, canEditMoney, reload) : []),
     ]],
@@ -4881,10 +4882,12 @@ function estimateCards(job, data, canEdit, reload) {
       formInput,
       iconButton('down', 'Download on an Excel form', { onclick: () => formInput.click() }),
       canEdit && iconButton('copy', 'Save a version', { onclick: () => estimateVersionSheet(e, at, reload) }),
+      canEdit && !e.approvedOn && iconButton('send', 'Send a proposal', { class: 'primary-icon', onclick: () => proposalSheet(job, e, at, reload) }),
     ),
+    proposalChain(e),
     el('div', { class: 'meta est-split' }, costNode),
     el('div', { class: 'row' }, el('span', { class: 'chip' }, e.templateName), el('span', { class: 'chip' }, `${e.kind === 'firm' ? 'FIRM' : 'BUDGET'} · v${e.version}`),
-      e.versions.length > 0 && el('span', { class: 'chip off' }, `${e.versions.length} saved`), flagsOf(e.lines).map(([name, pattern, tone]) => el('span', { class: `chip ${tone}`.trim() }, `${name} ${e.lines.filter((l) => pattern.test(l.comment)).length}`))),
+      e.versions.length > 0 && el('span', { class: 'chip rule' }, `${e.versions.length} saved`), flagsOf(e.lines).map(([name, pattern, tone]) => el('span', { class: `chip ${tone}`.trim() }, `${name} ${e.lines.filter((l) => pattern.test(l.comment)).length}`))),
     header,
     problem,
   );
@@ -5078,6 +5081,93 @@ function estimateVersionSheet(e, at, reload) {
   sheet.addEventListener('close', () => sheet.remove());
   document.body.append(sheet);
   sheet.showModal();
+}
+
+// --- Proposal and budget (0054) ---------------------------------------------------
+// The estimate's proposal: sent to the client on a signing link (POST /api/projects/:id/estimate/proposal, wording
+// from GET .../proposal/preview), shown as Sent > Viewed > Approved with the client's change request if any. Once
+// approved, the Budget card compares the approved cost lines with spending on the job (GET /api/projects/:id/budget)
+// and puts each payment on a line (PUT /api/projects/:id/budget/links). Money rights only; the server checks again.
+
+/** Sent > Viewed > Approved for the estimate's latest proposal, or nothing before one is sent. */
+function proposalChain(e) {
+  const p = e.proposal;
+  if (!p) return null;
+  const step = p.status === 'signed' ? 3 : p.viewedAt ? 2 : 1;
+  const cls = (n) => (n < step || step === 3 ? 'done' : n === step ? 'now' : '');
+  return el('div', {},
+    el('div', { class: 'prop-chain', 'aria-label': 'Proposal' }, el('span', { class: cls(1) }, 'Sent'), el('span', { class: cls(2) }, 'Viewed'), el('span', { class: cls(3) }, 'Approved')),
+    el('div', { class: 'prop-note' }, p.status === 'signed' ? `Approved by ${p.signedName} · ${moment(p.signedAt)}` : `Sent ${moment(p.sentAt)}${p.viewedAt ? ` · viewed ${moment(p.viewedAt)}` : ''}`),
+    p.changeRequest && p.status !== 'signed' && el('div', { class: 'prop-ask' }, `Changes asked: ${p.changeRequest}`));
+}
+
+/** Shows the proposal as the client will read it and sends it; a new proposal cancels the open one. */
+async function proposalSheet(job, e, at, reload) {
+  let wording;
+  try { wording = await api('GET', `${at}/proposal/preview`); } catch (err) { return toast(err.message); }
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Send a proposal' });
+  const f = el('form', { class: 'form' },
+    el('div', { class: 'row' }, el('b', {}, wording.title), el('span', { class: 'spacer' }), el('b', {}, dollars(wording.totalCents))),
+    el('pre', { class: 'prop-text' }, wording.body),
+    el('div', { class: 'est-grid2' },
+      el('label', {}, 'Client', el('input', { name: 'recipientName', maxlength: 120, value: job.clientPm || job.clientName || '', autocomplete: 'off' })),
+      el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, value: job.clientPmEmail || job.clientEmail || '', autocomplete: 'off' }))),
+    e.proposal && e.proposal.status === 'sent' && el('p', { class: 'meta' }, 'Sending cancels the proposal already sent.'),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const sent = await api('POST', `${at}/proposal`, { recipientName: f.recipientName.value, recipientEmail: f.recipientEmail.value });
+      sheet.close();
+      // Without an email the link is copied, so it can be sent another way.
+      if (sent.emailed) toast('Proposal sent');
+      else { await navigator.clipboard?.writeText(`${location.origin}/sign#${sent.token}`).catch(() => {}); toast('Link copied'); }
+      await reload();
+    });
+  });
+  sheet.append(f);
+  sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
+/** The Budget card: spent against the approved cost budget, line by line, and the payments not on a line yet. */
+function budgetCard(job, canEdit) {
+  const card = el('section', { class: 'card', 'aria-label': 'Budget' }, el('p', { class: 'meta' }, 'Loading budget…'));
+  const B = `/api/projects/${job.id}/budget`;
+  const draw = async () => {
+    let b;
+    try { b = await api('GET', B); } catch (err) { return card.replaceChildren(notice(err.message, 'error')); }
+    if (!b.approved) return card.replaceChildren();
+    const over = b.lines.filter((l) => l.actualCents > l.budgetCents).length;
+    const spentPct = b.budgetCents ? Math.round((b.actualCents / b.budgetCents) * 100) : 0;
+    const line = (l) => {
+      const pct = l.budgetCents ? Math.round((l.actualCents / l.budgetCents) * 100) : l.actualCents ? 999 : 0;
+      const bar = el('i', { class: pct > 100 ? 'over' : pct === 100 ? 'full' : '' });
+      bar.style.setProperty('width', `${Math.min(pct, 100)}%`);
+      return el('div', { class: 'bud-line' },
+        el('div', { class: 'bud-row' }, el('b', {}, l.category), el('span', { class: 'amount' }, dollars(l.actualCents))),
+        el('div', { class: 'bud-meta' }, `Budget ${dollars(l.budgetCents)} · ${pct > 998 ? 'no budget' : `${pct}%`}`),
+        el('div', { class: 'bud-bar' }, bar));
+    };
+    // A payment not on a line: pick its line from the list (the server checks it is this job's payment).
+    const openRow = (r) => el('li', { class: 'line bud-open' },
+      el('div', { class: 'what' }, el('b', {}, r.title || r.who || 'Payment'), el('span', {}, [r.date && day(r.date), r.category].filter(Boolean).join(' · '))),
+      el('span', { class: 'amount' }, dollars(r.amountCents)),
+      canEdit && el('select', { 'aria-label': `Budget line for ${r.title || r.who || 'payment'}`, onchange: async (ev) => {
+        try { await api('PUT', `${B}/links`, { key: r.key, category: ev.target.value }); await draw(); } catch (err) { toast(err.message); }
+      } }, el('option', { value: '' }, 'Line…'), b.categories.map((c) => el('option', { value: c }, c))));
+    const openTotal = b.open.reduce((s, r) => s + r.amountCents, 0);
+    card.replaceChildren(
+      el('div', { class: 'row' }, el('span', { class: 'est-total' }, dollars(b.actualCents)), el('span', { class: 'spacer' }), el('span', { class: 'meta' }, `of ${dollars(b.budgetCents)} cost budget`)),
+      el('div', { class: 'row chips' }, el('span', { class: 'chip ok' }, `Approved ${day(b.approvedOn)}`), el('span', { class: 'chip' }, `${spentPct}% spent`), over > 0 && el('span', { class: 'chip excl' }, `${over} over`)),
+      el('div', { class: 'meta' }, `Projected profit ${dollars(b.projectedProfitCents)} · ${b.totalCents ? Math.round((b.projectedProfitCents / b.totalCents) * 1000) / 10 : 0}%`),
+      el('div', {}, b.lines.map(line)),
+      b.open.length > 0 ? el('details', { class: 'est-cat' }, el('summary', {}, el('span', { class: 'est-name' }, `Not on a line · ${b.open.length}`), el('span', { class: 'amount' }, dollars(openTotal))), el('ul', { class: 'lines' }, b.open.map(openRow))) : '');
+  };
+  draw();
+  return card;
 }
 
 // --- Folders of files on a job or a client -------------------------------------
@@ -5833,10 +5923,12 @@ async function priceBookScreen(me) {
   rules.append(
     el('div', { class: 'pb-rule' }, el('b', {}, 'Job site material & labor'), box('jsml', (r.jsmlCentsPerSf / 100).toFixed(2), 'Per square foot', '/ SF'), box('jsmlMin', String(r.jsmlMinCents / 100), 'Minimum', 'min')),
     el('div', { class: 'pb-rule' }, el('b', {}, 'Overhead & profit'), box('ohp', String(r.ohpBp / 100), 'Percent', '%'), box('ohpMin', String(r.ohpMinCents / 100), 'Minimum', 'min')),
+    // The exclusions every proposal lists, one per line.
+    el('label', { class: 'pb-excl' }, el('b', {}, 'Exclusions on every proposal'), el('textarea', { name: 'exclusions', rows: 6, maxlength: 2000, 'aria-label': 'Exclusions on every proposal', disabled: !mayEdit, onchange: () => saveRules() }, r.exclusions)),
   );
   const saveRules = async () => {
     const pct = Number(rules.ohp.value.replace(/[%\s]/g, ''));
-    const body = { jsmlCentsPerSf: parseDollars(rules.jsml.value), jsmlMinCents: parseDollars(rules.jsmlMin.value), ohpBp: Math.round(pct * 100), ohpMinCents: parseDollars(rules.ohpMin.value) };
+    const body = { jsmlCentsPerSf: parseDollars(rules.jsml.value), jsmlMinCents: parseDollars(rules.jsmlMin.value), ohpBp: Math.round(pct * 100), ohpMinCents: parseDollars(rules.ohpMin.value), exclusions: rules.exclusions.value };
     if ([body.jsmlCentsPerSf, body.jsmlMinCents, body.ohpMinCents].some((v) => v == null) || !Number.isFinite(pct)) return toast('Enter each rule as a number.');
     try { await api('PUT', '/api/estimate-rules', body); priceBookCache = null; toast('Saved'); } catch (err) { toast(err.message); }
   };
@@ -5933,7 +6025,7 @@ async function fileLabelsScreen(me, editing) {
 // Sent to the client as a private signing link; the signed record comes back
 // to the job. See src/services/documents.js for the rules.
 
-const KIND_WORDS = { contract: 'Contract', change_order: 'Change order', other: 'Document' };
+const KIND_WORDS = { contract: 'Contract', change_order: 'Change order', other: 'Document', proposal: 'Proposal' };
 // 5 MB, the same limit the server applies.
 const MAX_PDF_BYTES = 5 * 1024 * 1024;
 
@@ -6392,7 +6484,7 @@ async function signScreen() {
   const details = [
     el('span', { class: 'meta' }, `${doc.companyName} · ${doc.jobName}`),
     el('div', { class: 'row' }, el('h2', {}, doc.title), el('span', { class: 'chip' }, KIND_WORDS[doc.kind])),
-    doc.amountCents !== null && el('p', { class: 'amount' }, changeWords(doc.amountCents)),
+    doc.amountCents !== null && el('p', { class: 'amount' }, doc.kind === 'proposal' ? `Total ${dollars(doc.amountCents)}` : changeWords(doc.amountCents)),
     doc.body && el('p', { class: 'notes' }, doc.body),
     doc.hasFile && el('a', { class: 'button', href: `/api/public/sign/${encodeURIComponent(token)}/file`, target: '_blank', rel: 'noopener' }, icon('file'), ' Read the document (PDF)'),
   ];
@@ -6419,10 +6511,21 @@ async function signScreen() {
     el('label', {}, 'Your full name', name),
     el('div', { class: 'row' }, el('span', { class: 'meta' }, 'Draw your signature'), el('span', { class: 'spacer' }), iconButton('restore', 'Clear the signature', { onclick: pad.clear })),
     pad.canvas,
-    el('label', { class: 'check' }, agree, el('span', {}, 'I have read this document and agree to sign it electronically. My electronic signature has the same effect as signing on paper.')),
-    el('button', { type: 'submit', class: 'primary' }, 'Sign'),
+    el('label', { class: 'check' }, agree, el('span', {}, doc.kind === 'proposal' ? 'I approve this proposal and agree to sign it electronically. My electronic signature has the same effect as signing on paper.' : 'I have read this document and agree to sign it electronically. My electronic signature has the same effect as signing on paper.')),
+    el('button', { type: 'submit', class: 'primary' }, doc.kind === 'proposal' ? 'Approve' : 'Sign'),
   );
-  page(el('section', { class: 'card' }, details), el('section', { class: 'card' }, form));
+  // A proposal can also be sent back with the client's own words; the company then sends a new one.
+  const changes = doc.kind === 'proposal' && el('form', { class: 'form', onsubmit: (e) => {
+    e.preventDefault();
+    submitting(changes, async () => {
+      await api('POST', `/api/public/sign/${encodeURIComponent(token)}/changes`, { message: changes.message.value });
+      await signScreen();
+    });
+  } },
+  doc.changeRequest ? el('span', { class: 'banner' }, `Changes asked: ${doc.changeRequest}`) : null,
+  el('label', {}, 'What would you like changed?', el('textarea', { name: 'message', required: true, maxlength: 2000, rows: 3 })),
+  el('button', { type: 'submit' }, 'Ask for changes'));
+  page(el('section', { class: 'card' }, details), el('section', { class: 'card' }, form), changes && el('section', { class: 'card' }, changes));
 }
 
 // --- Dashboard and Reports ----------------------------------------------------

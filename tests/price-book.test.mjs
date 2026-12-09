@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, testApp, person } from './helpers.mjs';
-import { STARTER_PRICES, DEFAULT_RULES } from '../src/services/price-book.js';
+import { STARTER_PRICES, DEFAULT_RULES, DEFAULT_EXCLUSIONS } from '../src/services/price-book.js';
 
 async function setup() {
   const db = await freshDb();
@@ -22,7 +22,7 @@ test('the price book starts with the starter prices and is money, one company on
   const { call } = await setup();
   const book = (await call('alice', 'GET', '/api/price-items')).body;
   assert.equal(book.items.length, STARTER_PRICES.length);
-  assert.deepEqual(book.rules, DEFAULT_RULES);
+  assert.deepEqual(book.rules, { ...DEFAULT_RULES, exclusions: DEFAULT_EXCLUSIONS });
   const led = book.items.find((i) => i.name === '2x4 LED, new');
   assert.deepEqual([led.unit, led.unitCostCents, led.usedOn, led.recentCents], ['ea', 12500, 0, []]);
   assert.equal((await call('pam', 'GET', '/api/price-items')).status, 403);
@@ -43,8 +43,8 @@ test('the price book starts with the starter prices and is money, one company on
   assert.equal((await call('alice', 'PUT', '/api/estimate-rules', { jsmlCentsPerSf: 1300, jsmlMinCents: 900000, ohpBp: 1800, ohpMinCents: 1200000 })).status, 204);
   assert.equal((await call('alice', 'PUT', '/api/estimate-rules', { jsmlCentsPerSf: 1300, jsmlMinCents: 900000, ohpBp: 12000, ohpMinCents: 0 })).status, 400);
   assert.equal((await call('pam', 'PUT', '/api/estimate-rules', DEFAULT_RULES)).status, 403);
-  assert.deepEqual((await call('alice', 'GET', '/api/price-items')).body.rules, { jsmlCentsPerSf: 1300, jsmlMinCents: 900000, ohpBp: 1800, ohpMinCents: 1200000 });
-  assert.deepEqual((await call('bob', 'GET', '/api/price-items')).body.rules, DEFAULT_RULES);
+  assert.deepEqual((await call('alice', 'GET', '/api/price-items')).body.rules, { jsmlCentsPerSf: 1300, jsmlMinCents: 900000, ohpBp: 1800, ohpMinCents: 1200000, exclusions: DEFAULT_EXCLUSIONS });
+  assert.deepEqual((await call('bob', 'GET', '/api/price-items')).body.rules, { ...DEFAULT_RULES, exclusions: DEFAULT_EXCLUSIONS });
 });
 
 test('a line priced as quantity x unit cost; the markup lines follow the rules; versions are kept whole', async () => {

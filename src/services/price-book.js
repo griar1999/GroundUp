@@ -18,6 +18,9 @@ const text = (value, max) => (typeof value === 'string' ? value.replace(/\s+/g, 
 // The rules a company has until it saves its own: job site material & labor $12.50 per square foot with a $10,000
 // minimum, overhead & profit 15% with a $10,000 minimum, as on the company's past UPS Elite Bids.
 export const DEFAULT_RULES = { jsmlCentsPerSf: 1250, jsmlMinCents: 1000000, ohpBp: 1500, ohpMinCents: 1000000 };
+// The exclusions a proposal lists until the company writes its own (Settings > Price book), one per line: the
+// standing exclusions of the company's UPS bids.
+export const DEFAULT_EXCLUSIONS = 'Permit fees (TBD)\nKeyless entry\nFire alarm\nTitle 24 testing\nHazardous materials\nStructural work';
 
 // What a new company starts with: the recurring prices of the past UPS Elite Bids [name, category, unit, cents,
 // assembly]. The same list is inserted for existing companies by 0053.
@@ -47,9 +50,9 @@ function cents(value, message = 'Enter an amount of $0 or more.') {
 /** The markup rules in force for this company (its own, or the defaults). */
 export async function getRules(tx) {
   const r = (await tx.query(
-    `SELECT jsml_cents_per_sf AS "jsmlCentsPerSf", jsml_min_cents::float8 AS "jsmlMinCents", ohp_bp AS "ohpBp", ohp_min_cents::float8 AS "ohpMinCents" FROM estimate_rules`,
+    `SELECT jsml_cents_per_sf AS "jsmlCentsPerSf", jsml_min_cents::float8 AS "jsmlMinCents", ohp_bp AS "ohpBp", ohp_min_cents::float8 AS "ohpMinCents", exclusions FROM estimate_rules`,
   )).rows[0];
-  return r ?? { ...DEFAULT_RULES };
+  return r ? { ...r, exclusions: r.exclusions ?? DEFAULT_EXCLUSIONS } : { ...DEFAULT_RULES, exclusions: DEFAULT_EXCLUSIONS };
 }
 
 /** Saves the company's markup rules. */
@@ -62,10 +65,17 @@ export async function saveRules(tx, ctx, input) {
   };
   if (!Number.isInteger(r.ohpBp) || r.ohpBp < 0 || r.ohpBp > 10000) throw invalid('Enter overhead and profit as a percentage from 0 to 100.');
   if (r.jsmlCentsPerSf > 10000000) throw invalid('Enter the cost per square foot.');
+  // Exclusions are optional in the call: left out, the saved list (or the default) stays.
+  let exclusions = null;
+  if (input?.exclusions !== undefined) {
+    if (typeof input.exclusions !== 'string' || input.exclusions.length > 2000) throw invalid('The exclusions can be up to 2,000 characters.');
+    exclusions = input.exclusions.split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+  }
   await tx.query(
-    `INSERT INTO estimate_rules (company_id, jsml_cents_per_sf, jsml_min_cents, ohp_bp, ohp_min_cents) VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (company_id) DO UPDATE SET jsml_cents_per_sf = $2, jsml_min_cents = $3, ohp_bp = $4, ohp_min_cents = $5, updated_at = now()`,
-    [ctx.companyId, r.jsmlCentsPerSf, r.jsmlMinCents, r.ohpBp, r.ohpMinCents],
+    `INSERT INTO estimate_rules (company_id, jsml_cents_per_sf, jsml_min_cents, ohp_bp, ohp_min_cents, exclusions) VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (company_id) DO UPDATE SET jsml_cents_per_sf = $2, jsml_min_cents = $3, ohp_bp = $4, ohp_min_cents = $5,
+       exclusions = CASE WHEN $7 THEN $6 ELSE estimate_rules.exclusions END, updated_at = now()`,
+    [ctx.companyId, r.jsmlCentsPerSf, r.jsmlMinCents, r.ohpBp, r.ohpMinCents, exclusions, input?.exclusions !== undefined],
   );
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'estimate_rules.saved', target: '' });
 }

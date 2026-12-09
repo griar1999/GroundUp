@@ -93,7 +93,9 @@ const text = (value, max) => (typeof value === 'string' ? value.replace(/\s+/g, 
 export async function getEstimate(tx, projectId) {
   const templates = Object.entries(TEMPLATES).map(([key, t]) => ({ key, name: t.name }));
   const e = (await tx.query(
-    `SELECT id, template, kind, version, size_sf AS "sizeSf", to_char(due_date, 'YYYY-MM-DD') AS "dueDate" FROM estimates WHERE project_id = $1`,
+    `SELECT id, template, kind, version, size_sf AS "sizeSf", to_char(due_date, 'YYYY-MM-DD') AS "dueDate",
+            to_char(approved_at AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS "approvedOn", approved_version AS "approvedVersion"
+       FROM estimates WHERE project_id = $1`,
     [projectId],
   )).rows[0];
   if (!e) return { estimate: null, templates };
@@ -108,10 +110,17 @@ export async function getEstimate(tx, projectId) {
        FROM estimate_versions WHERE estimate_id = $1 ORDER BY version DESC`,
     [e.id],
   )).rows;
+  // The job's latest proposal that was not cancelled, for its Sent > Viewed > Approved chain.
+  const proposal = (await tx.query(
+    `SELECT id, status, amount_cents::float8 AS "amountCents", recipient_name AS "recipientName", created_at AS "sentAt", viewed_at AS "viewedAt",
+            signed_at AS "signedAt", signed_name AS "signedName", change_request AS "changeRequest", change_requested_at AS "changeRequestedAt"
+       FROM documents WHERE project_id = $1 AND kind = 'proposal' AND status <> 'void' ORDER BY created_at DESC LIMIT 1`,
+    [projectId],
+  )).rows[0] ?? null;
   // Cost = the work; markup = the two markup lines (whatever their amounts came from).
   const totalCents = lines.reduce((sum, l) => sum + l.bidCents, 0);
   const markupCents = lines.filter((l) => l.rule).reduce((sum, l) => sum + l.bidCents, 0);
-  return { estimate: { ...e, templateName: TEMPLATES[e.template]?.name ?? 'Custom', totalCents, markupCents, costCents: totalCents - markupCents, lines, versions, rules: await getRules(tx) }, templates };
+  return { estimate: { ...e, templateName: TEMPLATES[e.template]?.name ?? 'Custom', totalCents, markupCents, costCents: totalCents - markupCents, lines, versions, proposal, rules: await getRules(tx) }, templates };
 }
 
 /** Every visible job's estimate in one line, for the Jobs cards: total, budget or firm, bid due date. */
@@ -237,7 +246,7 @@ export async function saveVersion(tx, ctx, projectId, input) {
   const head = (await tx.query('SELECT version, kind FROM estimates WHERE id = $1', [e.id])).rows[0];
   if (head.version >= 1000) throw invalid('This estimate has reached its last version number.');
   const lines = (await tx.query(
-    `SELECT section, category, item, bid_cents::float8 AS "bidCents", comment, qty::float8 AS qty, unit, unit_cost_cents::float8 AS "unitCostCents", source, sheet
+    `SELECT section, category, item, bid_cents::float8 AS "bidCents", comment, qty::float8 AS qty, unit, unit_cost_cents::float8 AS "unitCostCents", source, sheet, rule
        FROM estimate_lines WHERE estimate_id = $1 ORDER BY position`,
     [e.id],
   )).rows;
@@ -250,6 +259,66 @@ export async function saveVersion(tx, ctx, projectId, input) {
   const job = (await tx.query('SELECT name FROM projects WHERE id = $1', [projectId])).rows[0];
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'estimate.version_saved', target: `${job?.name ?? ''} v${head.version}` });
   return { version: head.version + 1 };
+}
+
+const SNAPSHOT = `SELECT section, category, item, bid_cents::float8 AS "bidCents", comment, qty::float8 AS qty, unit, unit_cost_cents::float8 AS "unitCostCents", source, sheet, rule
+  FROM estimate_lines WHERE estimate_id = $1 ORDER BY position`;
+
+/**
+ * The proposal's wording, made from the estimate as it stands: the scope included (the priced lines by category;
+ * markup lines are in the total, not the list), the allowances, the exclusions (lines marked excluded, then the
+ * company's standing list) and the total. Plain text, as the signing page shows it.
+ * @returns {{ title: string, body: string, totalCents: number }}
+ */
+export async function proposalWording(tx, projectId) {
+  const e = await needEstimate(tx, projectId);
+  const head = (await tx.query('SELECT kind, size_sf AS "sizeSf" FROM estimates WHERE id = $1', [e.id])).rows[0];
+  const job = (await tx.query('SELECT name FROM projects WHERE id = $1', [projectId])).rows[0];
+  const lines = (await tx.query(SNAPSHOT, [e.id])).rows;
+  const totalCents = lines.reduce((sum, l) => sum + l.bidCents, 0);
+  if (totalCents <= 0) throw invalid('Price the estimate before sending a proposal.');
+  const money = (c) => `$${(c / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const work = lines.filter((l) => !l.rule && l.source !== 'excl' && l.bidCents > 0);
+  const priced = work.filter((l) => l.source !== 'alw');
+  const scope = [...new Set(priced.map((l) => l.category))].map((cat) => {
+    const items = priced.filter((l) => l.category === cat).map((l) => (l.qty != null ? `${l.item} (${Number(l.qty).toLocaleString('en-US')}${l.unit ? ` ${l.unit}` : ''})` : l.item));
+    return `- ${cat}: ${items.join('; ')}`;
+  });
+  const allowances = work.filter((l) => l.source === 'alw').map((l) => `- ${l.item}: ${money(l.bidCents)}`);
+  const rules = await getRules(tx);
+  const exclusions = [...lines.filter((l) => l.source === 'excl').map((l) => l.item), ...rules.exclusions.split('\n').filter(Boolean)].map((x) => `- ${x}`);
+  const body = [
+    `${head.kind === 'firm' ? 'Firm' : 'Budget'} proposal for ${job.name}${head.sizeSf ? ` (${head.sizeSf.toLocaleString('en-US')} SF)` : ''}.`,
+    '', 'SCOPE INCLUDED', ...scope,
+    ...(allowances.length ? ['', 'ALLOWANCES', ...allowances] : []),
+    '', 'EXCLUSIONS', ...exclusions,
+    '', `TOTAL ${money(totalCents)}`,
+  ].join('\n').slice(0, 8000);
+  return { title: `Proposal · ${job.name}`.slice(0, 120), body, totalCents };
+}
+
+/**
+ * The client approved the proposal. Called from src/services/documents.js inside the signing transaction, as the
+ * system (the client has no login), so every query names the company. Keeps the estimate as it stands as a saved
+ * version and marks it the job's budget; marks the job awarded today (Pacific time) unless it already was; and
+ * sets the job's contract amount to the proposal's total when none was entered. A later approval keeps the first
+ * budget.
+ */
+export async function approveEstimate(tx, companyId, projectId, totalCents) {
+  const e = (await tx.query('SELECT id, version, kind, approved_at FROM estimates WHERE project_id = $1 AND company_id = $2', [projectId, companyId])).rows[0];
+  if (!e || e.approved_at) return;
+  const lines = (await tx.query(SNAPSHOT, [e.id])).rows;
+  await tx.query(
+    'INSERT INTO estimate_versions (company_id, estimate_id, version, kind, total_cents, lines) VALUES ($1, $2, $3, $4, $5, $6)',
+    [companyId, e.id, e.version, e.kind, lines.reduce((sum, l) => sum + l.bidCents, 0), JSON.stringify(lines)],
+  );
+  await tx.query('UPDATE estimates SET approved_at = now(), approved_version = version, version = version + 1, updated_at = now() WHERE id = $1', [e.id]);
+  await tx.query(`UPDATE projects SET awarded_on = COALESCE(awarded_on, (now() AT TIME ZONE 'America/Los_Angeles')::date), updated_at = now() WHERE id = $1 AND company_id = $2`, [projectId, companyId]);
+  await tx.query(
+    `INSERT INTO project_money (company_id, project_id, contract_amount_cents) VALUES ($1, $2, $3)
+     ON CONFLICT (project_id) DO UPDATE SET contract_amount_cents = COALESCE(project_money.contract_amount_cents, $3), updated_at = now()`,
+    [companyId, projectId, totalCents],
+  );
 }
 
 /** One saved version's lines, as they stood. */

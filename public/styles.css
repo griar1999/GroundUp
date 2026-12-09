@@ -153,7 +153,8 @@ button:disabled { opacity: 0.6; cursor: default; }
 .brand img { display: block; border-radius: 7px; }
 
 /* Welcome page: one centred card, no header bar. */
-.welcome { padding-top: 40px; }
+/* The sign-in card sits in the middle of the screen, whatever its size. */
+.main.welcome { min-height: 100vh; min-height: 100dvh; padding: 24px 16px; display: grid; align-content: center; justify-items: stretch; max-width: 460px; }
 .hero { justify-items: center; text-align: center; padding: 28px 20px; gap: 14px; }
 .hero-mark { display: block; }
 .hero-logo { display: block; width: 240px; max-width: 100%; height: auto; }

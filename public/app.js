@@ -1525,15 +1525,57 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   node.addEventListener('pointerdown', (e) => { if (onFace(e)) node.classList.add('pressing'); });
   for (const type of ['pointerup', 'pointercancel', 'pointerleave']) node.addEventListener(type, release);
   const open = () => { node.classList.add('opening'); go(`#/jobs/${job.id}`); };
+  // Phones (owner, 2026-12-09): holding a finger on the card's face for half a second opens the list of statuses;
+  // a tap on one moves the job there (PATCH /api/projects/:id groupId). Moving the finger (scrolling) cancels it,
+  // and the tap that ends a hold does not also open the job.
+  let held = false;
+  if (may.edit) {
+    let timer = null;
+    let at = null;
+    const stop = () => { clearTimeout(timer); timer = null; };
+    node.addEventListener('pointerdown', (e) => {
+      held = false;
+      if (e.pointerType !== 'touch' || !onFace(e)) return;
+      at = [e.clientX, e.clientY];
+      timer = setTimeout(() => { held = true; release(); navigator.vibrate?.(15); statusSheet(job, labels, redraw); }, 500);
+    });
+    node.addEventListener('pointermove', (e) => { if (timer && Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 10) stop(); });
+    for (const type of ['pointerup', 'pointercancel', 'pointerleave']) node.addEventListener(type, stop);
+    node.addEventListener('contextmenu', (e) => { if (held || timer) e.preventDefault(); });
+  }
   node.addEventListener('click', (e) => {
     // A click that has just swapped its own target out of the card (a step turning into edit boxes) is not a tap on the face either.
-    if (!onFace(e)) return;
+    if (!onFace(e) || held) { held = false; return; }
     open();
   });
   // From the keyboard: the card takes focus, and Enter or Space opens the job.
   node.addEventListener('keydown', (e) => { if (e.target === node && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } });
   if (move) cardDrag(node, job, move);
   return node;
+}
+
+/** The statuses to move a job to, after a long hold on its card (phones). The current one is ticked. */
+function statusSheet(job, labels, done) {
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Status of ${job.name}` });
+  const pick = async (groupId) => {
+    sheet.close();
+    if ((job.groupId ?? '') === groupId) return;
+    try {
+      await api('PATCH', `/api/projects/${job.id}`, { groupId: groupId || null });
+      job.groupId = groupId || null;
+      toast(`${job.name}: ${labelById(labels, groupId)?.label ?? 'No status'}`);
+      await done();
+    } catch (err) { toast(err.message); }
+  };
+  sheet.append(el('div', { class: 'form' }, el('b', {}, job.name),
+    el('div', { class: 'status-picks' }, ofKind(labels, 'group').map((g) => el('button', { type: 'button', class: `opt-row${g.id === job.groupId ? ' on' : ''}`, onclick: () => pick(g.id) },
+      el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', {}, g.label), g.id === job.groupId && icon('check')))),
+    el('div', { class: 'row' }, el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel'))));
+  sheet.querySelectorAll('.opt-row .dot').forEach((d, i) => { const c = ofKind(labels, 'group')[i]?.color; if (PHASE_COLOR.test(c ?? '')) d.style.setProperty('background', c); });
+  sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
 }
 
 /**
@@ -8087,6 +8129,40 @@ const LABEL_LISTS = [
 // and the function that moves it.
 let labelDrag = null;
 
+/**
+ * Touch reordering of a Settings row (phones, where the browser's own drag does not run): after a short hold on the
+ * grip the row lifts and follows the finger; letting go over another row of the same list moves it to that place.
+ */
+function touchReorder(down, kind, moveTo) {
+  const grip = down.currentTarget;
+  const row = grip.closest('li.slide-li');
+  const rows = [...row.parentElement.children];
+  let lifted = false;
+  let target = null;
+  const hold = setTimeout(() => { lifted = true; row.classList.add('lifted'); navigator.vibrate?.(15); }, 250);
+  try { grip.setPointerCapture(down.pointerId); } catch { /* the finger already left */ }
+  const move = (e) => {
+    if (!lifted) { if (Math.abs(e.clientY - down.clientY) > 8) end(); return; }
+    e.preventDefault();
+    row.style.setProperty('transform', `translateY(${e.clientY - down.clientY}px)`);
+    target = rows.findIndex((r) => r !== row && (() => { const b = r.getBoundingClientRect(); return e.clientY >= b.top && e.clientY <= b.bottom; })());
+    rows.forEach((r, i) => r.classList.toggle('over', i === target));
+  };
+  const end = () => {
+    clearTimeout(hold);
+    grip.removeEventListener('pointermove', move);
+    grip.removeEventListener('pointerup', end);
+    grip.removeEventListener('pointercancel', end);
+    row.classList.remove('lifted');
+    row.style.removeProperty('transform');
+    rows.forEach((r) => r.classList.remove('over'));
+    if (lifted && target >= 0 && target !== null) moveTo(target);
+  };
+  grip.addEventListener('pointermove', move);
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+}
+
 /** One label row. Each control saves by itself when changed: no Save button. */
 function labelRow(label, index, list, word, reload, fail) {
   const save = async (change) => {
@@ -8124,6 +8200,8 @@ function labelRow(label, index, list, word, reload, fail) {
       ondragstart: (e) => { labelDrag = { kind: label.kind, index, move: moveTo }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', label.label); },
       ondragend: () => { labelDrag = null; },
       onkeydown: (e) => { if (e.key === 'ArrowUp') { e.preventDefault(); moveTo(index - 1); } if (e.key === 'ArrowDown') { e.preventDefault(); moveTo(index + 1); } },
+      // Phones: hold the grip, then drag the row up or down the list and let go where it should go.
+      onpointerdown: (e) => { if (e.pointerType === 'touch') touchReorder(e, label.kind, moveTo); },
     }, icon('grip')),
     el('input', { type: 'color', value: label.color, 'aria-label': `Color for ${label.label}`, onchange: (e) => save({ color: e.target.value }) }),
     el('input', {

@@ -117,7 +117,8 @@ export async function createDocument(tx, ctx, projectId, input) {
   if (!project) throw new HttpError(404, 'project_not_found');
   // 'other' is any other signed paper (a lien release, say); signing it changes no money.
   // 'proposal' is made from the job's estimate by the estimate's own route (src/app.js), never typed.
-  if (!['contract', 'change_order', 'other', 'proposal'].includes(input.kind)) throw invalid('Choose contract, change order or other.');
+  // 'subcontract' is made from an awarded bid (src/services/bids.js) and sent to the subcontractor to sign.
+  if (!['contract', 'change_order', 'other', 'proposal', 'subcontract'].includes(input.kind)) throw invalid('Choose contract, change order or other.');
   const title = text(input.title, 120, 'Enter a title of 1 to 120 characters.', { required: true });
   const body = text(input.body, 8000, 'The description can be up to 8,000 characters.');
   const recipient = text(input.recipientName, 120, 'The client name can be up to 120 characters.');

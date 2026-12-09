@@ -56,11 +56,13 @@ import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
 import * as priceBook from './services/price-book.js';
 import * as budget from './services/budget.js';
+import * as subs from './services/subs.js';
+import * as bids from './services/bids.js';
 import * as reports from './services/reports.js';
 import * as ledger from './services/ledger.js';
 import * as receipts from './services/receipts.js';
 import { moduleForPath } from './modules.js';
-import { createMailer, invitationEmail, signingEmail, changesEmail, signedEmail } from './services/email.js';
+import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail } from './services/email.js';
 import { listAudit } from './services/audit.js';
 import { memoryStorage } from './services/storage.js';
 
@@ -156,6 +158,24 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     // Tell the sender. Best effort: the request is already saved.
     await mailer.send(changesEmail({ ...notify, link: `${originOf(c)}/#/jobs/${notify.projectId}` }), notify.companyId);
     return noStore(c, view);
+  });
+
+  // A subcontractor's bid page (src/services/bids.js): the same kind of private link, limited to one invite.
+  app.get('/api/public/bid/:token', async (c) => noStore(c, await bids.publicView(db, c.req.param('token'))));
+  app.get('/api/public/bid/:token/files/:fileId', async (c) => {
+    const f = await bids.publicFile(db, c.req.param('token'), c.req.param('fileId'), files);
+    return c.body(f.bytes, 200, { 'Content-Type': f.mime, 'Content-Disposition': `attachment; filename="${f.fileName.replace(/[^\w. -]/g, '_')}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  });
+  app.post('/api/public/bid/:token', async (c) => {
+    const body = await jsonBody(c);
+    const got = await bids.publicSubmit(db, c.req.param('token'), body);
+    // Tell whoever set up the trade's bids. Best effort: the bid is already saved.
+    await mailer.send(bidInEmail({ to: got.creatorEmail, subName: got.subName, trade: got.trade, jobName: got.jobName, total: `$${(got.totalCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
+    return noStore(c, { ok: true });
+  });
+  app.post('/api/public/bid/:token/decline', async (c) => {
+    await bids.publicDecline(db, c.req.param('token'));
+    return noStore(c, { ok: true });
   });
 
   // The client's invoice page: the same kind of private link, read-only.
@@ -1014,6 +1034,51 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // --- Budget vs actual (src/services/budget.js) --------------------------------
   app.get('/api/projects/:id/budget', tenant('financials.view', (c, tx) => budget.getBudget(tx, idParam(c, 'project_not_found'))));
   app.put('/api/projects/:id/budget/links', tenant('financials.edit', async (c, tx, ctx) => budget.setLink(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+
+  // --- Subcontractors and their bids (src/services/subs.js, src/services/bids.js) --------
+  // Money: financials.view to read, financials.edit to change (also enforced by row-level security).
+  app.get('/api/subs', tenant('financials.view', (c, tx) => subs.listSubs(tx, { archived: c.req.query('archived') === '1' })));
+  app.post('/api/subs', tenant('financials.edit', async (c, tx, ctx) => subs.createSub(tx, ctx, await jsonBody(c))));
+  app.put('/api/subs/:id', tenant('financials.edit', async (c, tx, ctx) => subs.updateSub(tx, ctx, idParam(c, 'sub_not_found'), await jsonBody(c))));
+  app.post('/api/subs/:id/archive', tenant('financials.edit', async (c, tx, ctx) => subs.archiveSub(tx, ctx, idParam(c, 'sub_not_found'), (await jsonBody(c)).archived)));
+  app.get('/api/projects/:id/bid-packages', tenant('financials.view', (c, tx) => bids.listPackages(tx, idParam(c, 'project_not_found'))));
+  app.post('/api/projects/:id/bid-packages', tenant('financials.edit', async (c, tx, ctx) => bids.createPackage(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.put('/api/bid-packages/:id', tenant('financials.edit', async (c, tx, ctx) => bids.updatePackage(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c))));
+  app.delete('/api/bid-packages/:id', tenant('financials.edit', (c, tx, ctx) => bids.deletePackage(tx, ctx, idParam(c, 'bid_package_not_found'))));
+  app.get('/api/bid-packages/:id/level', tenant('financials.view', (c, tx) => bids.level(tx, idParam(c, 'bid_package_not_found'))));
+  app.post('/api/bid-packages/:id/award', tenant('financials.edit', async (c, tx, ctx) => bids.award(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c))));
+  // Invites: the links are e-mailed once saved; each sub without an e-mail gets its link back to copy.
+  app.post('/api/bid-packages/:id/invites', tenantThen('financials.edit', async (c, tx, ctx) => bids.invite(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c)), async (c, ctx, saved) => {
+    let sent = 0;
+    for (const i of saved.invites) {
+      const ok = await mailer.send(bidInviteEmail({
+        to: i.email, replyTo: c.get('session').email, companyName: ctx.companyName, subName: i.subName, trade: saved.trade, jobName: saved.jobName,
+        due: saved.dueAt ? new Date(saved.dueAt).toLocaleString('en-US', { timeZone: 'America/Los_Angeles', dateStyle: 'medium', timeStyle: 'short' }) : '',
+        link: `${originOf(c)}/bid#${i.token}`, days: bids.LINK_DAYS,
+      }), ctx.companyId);
+      i.emailed = ok;
+      if (ok) sent += 1;
+    }
+    return sent;
+  }));
+  app.put('/api/bid-invites/:id', tenant('financials.edit', async (c, tx, ctx) => bids.typeBid(tx, ctx, idParam(c, 'bid_not_found'), await jsonBody(c))));
+  app.get('/api/bid-invites/:id/quote', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return pdf(c, await withTenant(db, ctx, (tx) => bids.quoteFile(tx, idParam(c, 'bid_not_found'))));
+  });
+  app.get('/api/subcontracts/:id/wording', tenant('financials.view', (c, tx) => bids.subcontractWording(tx, idParam(c, 'subcontract_not_found'))));
+  app.get('/api/subcontracts/:id/changes', tenant('financials.view', (c, tx) => bids.listChanges(tx, idParam(c, 'subcontract_not_found'))));
+  app.post('/api/subcontracts/:id/changes', tenant('financials.edit', async (c, tx, ctx) => bids.addChange(tx, ctx, idParam(c, 'subcontract_not_found'), await jsonBody(c))));
+  // The subcontract sent to the sub to sign online, on the same signing link as contracts (src/services/documents.js).
+  app.post('/api/subcontracts/:id/send', tenantThen('financials.edit', async (c, tx, ctx) => {
+    const id = idParam(c, 'subcontract_not_found');
+    const w = await bids.subcontractWording(tx, id);
+    const body = await jsonBody(c);
+    const doc = await documents.createDocument(tx, ctx, w.projectId, { kind: 'subcontract', title: w.title, body: w.body, recipientName: w.recipientName, recipientEmail: body.recipientEmail ?? w.recipientEmail });
+    await bids.setDocument(tx, id, doc.id);
+    return withWording(tx, doc);
+  }, emailSigningLink));
 
   // --- Price book and markup rules (src/services/price-book.js) ------------------
   // Money: financials.view to read, financials.edit to change (also enforced by row-level security).

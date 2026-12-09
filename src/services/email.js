@@ -122,6 +122,27 @@ export function signedEmail({ to, title, jobName, signedName, link }) {
   };
 }
 
+/** Invites a subcontractor to bid on a trade, with the private link to their bid page (src/services/bids.js). */
+export function bidInviteEmail({ to, replyTo, companyName, subName, trade, jobName, due, link, days }) {
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(
+      `Bid request: ${oneLine(trade)} · ${oneLine(jobName)}`,
+      [`Hello ${oneLine(subName)},`, `${oneLine(companyName)} invites you to bid the ${oneLine(trade)} work on ${oneLine(jobName)}${due ? `. Bids are due ${oneLine(due)}` : ''}.`, 'Open the link to see the scope and drawings and enter your price for each item. You can also attach your own quote.'],
+      link,
+      'Open the bid request',
+      `This private link is for you and works for ${days} days. Please do not forward it.`,
+    ),
+  };
+}
+
+/** Tells the person who set up a trade's bids that a sub sent a bid. */
+export function bidInEmail({ to, subName, trade, jobName, total, link }) {
+  return { to, ...message(`Bid in: ${oneLine(subName)} · ${oneLine(trade)}`, [`${oneLine(subName)} sent a bid of ${oneLine(total)} for ${oneLine(trade)} on ${oneLine(jobName)}.`], link, 'Compare the bids', '') };
+}
+
 /** Tells the person who sent a proposal that the client asked for changes, with the client's words. */
 export function changesEmail({ to, title, jobName, message: words, link }) {
   return {

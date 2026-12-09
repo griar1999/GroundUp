@@ -123,13 +123,13 @@ export function signedEmail({ to, title, jobName, signedName, link }) {
 }
 
 /** Invites a subcontractor to bid on a trade, with the private link to their bid page (src/services/bids.js). */
-export function bidInviteEmail({ to, replyTo, companyName, subName, trade, jobName, due, link, days }) {
+export function bidInviteEmail({ to, replyTo, companyName, subName, trade, jobName, due, link, days, reminder = false }) {
   return {
     to,
     replyTo,
     fromName: companyName,
     ...message(
-      `Bid request: ${oneLine(trade)} · ${oneLine(jobName)}`,
+      `${reminder ? 'Reminder: bid due soon' : 'Bid request'}: ${oneLine(trade)} · ${oneLine(jobName)}`,
       [`Hello ${oneLine(subName)},`, `${oneLine(companyName)} invites you to bid the ${oneLine(trade)} work on ${oneLine(jobName)}${due ? `. Bids are due ${oneLine(due)}` : ''}.`, 'Open the link to see the scope and drawings and enter your price for each item. You can also attach your own quote.'],
       link,
       'Open the bid request',

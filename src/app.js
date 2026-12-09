@@ -1062,6 +1062,21 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     return sent;
   }));
   app.put('/api/bid-invites/:id', tenant('financials.edit', async (c, tx, ctx) => bids.typeBid(tx, ctx, idParam(c, 'bid_not_found'), await jsonBody(c))));
+  // Reads a sub's PDF quote into a draft bid the office checks and saves (PUT above, source 'pdf'). The PDF is the
+  // one sent with the request, or else the one the sub attached on their page. Under the same daily spending cap
+  // as receipts (receipts.readCapped): each read costs money on the company's Anthropic account.
+  app.post('/api/bid-invites/:id/read-quote', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const body = await jsonBody(c);
+    const id = idParam(c, 'bid_not_found');
+    const { scope, quoteBase64 } = await withTenant(db, ctx, (tx) => bids.quoteForReading(tx, id));
+    const data = typeof body.fileBase64 === 'string' && body.fileBase64 ? body.fileBase64 : quoteBase64;
+    if (!data || data.length > 7_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new HttpError(400, 'invalid_bid', 'Attach the quote PDF (up to 5 MB).');
+    const bytes = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
+    if (String.fromCharCode(...bytes.slice(0, 5)) !== '%PDF-') throw new HttpError(400, 'invalid_bid', 'Only a PDF quote can be read.');
+    return c.json(await receipts.readCapped((fn) => withSystem(db, fn), reader, ctx.companyId, bytes, 'application/pdf', () => reader.readQuote(bytes, scope)));
+  });
   app.get('/api/bid-invites/:id/quote', async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('financials.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');

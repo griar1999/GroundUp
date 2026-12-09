@@ -140,3 +140,66 @@ test('a sub can decline; an awarded trade cannot be changed or removed', async (
   assert.equal((await call('alice', 'PUT', `/api/bid-packages/${pkg.id}`, { trade: 'Drywall', scope: ['X'] })).status, 409);
   assert.equal((await call('alice', 'DELETE', `/api/bid-packages/${pkg.id}`)).status, 409);
 });
+
+test('a PDF quote is read against the scope into a draft bid: priced, excluded, lump sum; under the reader cap', async () => {
+  const { quoteFrom, createReader } = await import('../src/services/receipts.js');
+  const scope = [{ key: 'k1', name: 'Service & panel' }, { key: 'k2', name: 'Fire alarm' }, { key: 'k3', name: 'Permit' }];
+  assert.deepEqual(quoteFrom(scope, { items: [{ key: 'k1', status: 'priced', amount: 42000 }, { key: 'k2', status: 'excluded', amount: 0 }, { key: 'zz', status: 'priced', amount: 5 }], exclusions: ' Fire alarm by others ', schedule_weeks: 8, total: 42000 }),
+    { prices: { k1: 4200000, k2: null }, exclusions: 'Fire alarm by others', scheduleWeeks: 8, totalCents: 4200000, lumpSum: false });
+  assert.deepEqual(quoteFrom(scope, { items: [{ key: 'k1', status: 'not_listed', amount: 0 }], exclusions: '', schedule_weeks: 0, total: 99000 }).prices, { k1: 9900000 });
+
+  // The reader asks the Messages API with the PDF as a document and the scope keys in the prompt.
+  const asked = [];
+  const fakeApi = async (url, init) => {
+    asked.push(JSON.parse(init.body));
+    const read = { items: [{ key: 'k1', status: 'priced', amount: 39800 }, { key: 'k2', status: 'excluded', amount: 0 }, { key: 'k3', status: 'priced', amount: 2400 }], exclusions: 'Low voltage by others', schedule_weeks: 10, total: 42200 };
+    return new Response(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(read) }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const reader = createReader({ ANTHROPIC_API_KEY: 'test-key' }, fakeApi);
+  const PDF = new TextEncoder().encode('%PDF-1.4 quote');
+  const draft = await reader.readQuote(PDF, scope);
+  assert.deepEqual(draft.prices, { k1: 3980000, k2: null, k3: 240000 });
+  assert.equal(asked[0].messages[0].content[0].type, 'document');
+  assert.match(asked[0].messages[0].content[1].text, /k2: Fire alarm/);
+  assert.equal(asked[0].output_config.format.schema.required.includes('items'), true);
+
+  // Through the app: the quote the sub attached is read; office only; nothing is saved until the office saves.
+  const db = await freshDb();
+  const { call, app } = testApp(db, { alice: person('alice'), pam: person('pam') }, { reader: { configured: true, read: async () => ({}), readQuote: async (bytes, sc) => ({ ...quoteFrom(sc, { items: [{ key: sc[0].key, status: 'priced', amount: 1000 }], exclusions: '', schedule_weeks: 0, total: 1000 }), costMicros: 1000 }) } });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'pam@example.com', role: 'pm' })).body;
+  await call('pam', 'POST', '/api/invitations/accept', { token: inv.token });
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Job' })).body;
+  const s = (await call('alice', 'POST', '/api/subs', { name: 'Volt Pro Electric' })).body;
+  const pkg = (await call('alice', 'POST', `/api/projects/${job.id}/bid-packages`, { trade: 'Electrical', scope: ['Service & panel', 'Permit'] })).body;
+  const i = (await call('alice', 'POST', `/api/bid-packages/${pkg.id}/invites`, { subIds: [s.id] })).body.invites[0];
+  assert.equal((await call('alice', 'POST', `/api/bid-invites/${i.inviteId}/read-quote`, {})).status, 400);
+  const pdf64 = Buffer.from('%PDF-1.4 quote').toString('base64');
+  await app.request(`/api/public/bid/${i.token}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prices: { k1: 1 }, quoteBase64: pdf64, quoteFileName: 'volt.pdf' }) });
+  assert.equal((await call('pam', 'POST', `/api/bid-invites/${i.inviteId}/read-quote`, {})).status, 403);
+  const got = await call('alice', 'POST', `/api/bid-invites/${i.inviteId}/read-quote`, {});
+  assert.deepEqual(got.body.prices, { k1: 100000 });
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/bid-packages`)).body[0].invites[0].totalCents, 1);
+});
+
+test('the daily reminder: once, only to subs who have not bid, with a fresh link, two days before the due date', async () => {
+  const { runBidReminders } = await import('../src/services/bids.js');
+  const { bidInviteEmail } = await import('../src/services/email.js');
+  const { db, call, client, job, sub } = await setup();
+  const a = await sub('Bright Electric Inc'); const b = await sub('Volt Pro Electric'); const c = await sub('Apex Electrical', { email: '' });
+  const soon = new Date(Date.now() + 36 * 3600 * 1000).toISOString();
+  const pkg = (await call('alice', 'POST', `/api/projects/${job.id}/bid-packages`, { trade: 'Electrical', scope: ['All'], dueAt: soon })).body;
+  const later = (await call('alice', 'POST', `/api/projects/${job.id}/bid-packages`, { trade: 'Plumbing', scope: ['All'], dueAt: new Date(Date.now() + 9 * 86400000).toISOString() })).body;
+  const sent = (await call('alice', 'POST', `/api/bid-packages/${pkg.id}/invites`, { subIds: [a.id, b.id, c.id] })).body.invites;
+  await call('alice', 'POST', `/api/bid-packages/${later.id}/invites`, { subIds: [a.id] });
+  await client('POST', `/api/public/bid/${sent.find((i) => i.subName === 'Volt Pro Electric').token}`, { prices: { k1: 100 } });
+  const mails = [];
+  const mailer = { send: async (m) => { mails.push(m); return true; } };
+  assert.equal(await runBidReminders({ db, mailer, origin: 'https://app.example', emailFor: bidInviteEmail }), 1);
+  assert.equal(mails[0].to, 'bright@subs.example');
+  assert.match(mails[0].subject, /^Reminder: bid due soon: Electrical/);
+  const link = mails[0].text.match(/https:\/\/app\.example\/bid#([A-Za-z0-9_-]{43})/)[1];
+  assert.equal((await client('GET', `/api/public/bid/${link}`)).status, 200);
+  assert.equal((await client('GET', `/api/public/bid/${sent.find((i) => i.subName === 'Bright Electric Inc').token}`)).status, 404);
+  assert.equal(await runBidReminders({ db, mailer, origin: 'https://app.example', emailFor: bidInviteEmail }), 0, 'only once');
+});

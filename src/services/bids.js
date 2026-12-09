@@ -110,7 +110,7 @@ export async function listPackages(tx, projectId) {
       `SELECT c.id, c.sub_id AS "subId", s.name AS "subName", c.item_keys AS "itemKeys", c.amount_cents::float8 AS "amountCents", c.document_id AS "documentId",
               d.status AS "documentStatus",
               (SELECT COALESCE(sum(x.amount_cents), 0)::float8 FROM subcontract_changes x WHERE x.subcontract_id = c.id) AS "changeCents"
-         FROM subcontracts c JOIN subs s ON s.id = c.sub_id LEFT JOIN documents d ON d.id = c.document_id WHERE c.package_id = $1 ORDER BY c.created_at`,
+         FROM subcontracts c JOIN subs s ON s.id = c.sub_id LEFT JOIN documents d ON d.id = c.document_id WHERE c.package_id = $1 ORDER BY c.created_at, c.amount_cents DESC`,
       [p.id],
     )).rows;
   }
@@ -465,4 +465,43 @@ export async function addChange(tx, ctx, id, input) {
 export async function listChanges(tx, id) {
   await needSubcontract(tx, id);
   return (await tx.query(`SELECT id, title, amount_cents::float8 AS "amountCents", to_char(change_date, 'YYYY-MM-DD') AS "changeDate" FROM subcontract_changes WHERE subcontract_id = $1 ORDER BY created_at`, [id])).rows;
+}
+
+/** The scope a bid is priced against and the PDF quote already on it (sent by the sub), for the quote reader. */
+export async function quoteForReading(tx, inviteId) {
+  const row = (await tx.query('SELECT b.scope, b.status, i.quote_base64 FROM bid_invites i JOIN bid_packages b ON b.id = i.package_id WHERE i.id = $1', [inviteId])).rows[0];
+  if (!row) throw notFound();
+  if (row.status !== 'open') throw new HttpError(409, 'bid_package_awarded', 'This trade is already awarded.');
+  return { scope: row.scope, quoteBase64: row.quote_base64 };
+}
+
+/**
+ * The daily reminder (src/worker.js, once a day): subs invited to an open trade whose bids are due within two
+ * days, who have not bid or declined and were not reminded yet, get one e-mail. Only a scrambled copy of each link
+ * is kept, so the reminder carries a fresh link and the old one stops working. Runs as the system, across
+ * companies. @returns how many were sent (a count only, for the log)
+ */
+export async function runBidReminders({ db, mailer, origin, emailFor }) {
+  const due = await withSystem(db, (tx) => tx.query(
+    `SELECT i.id, i.company_id, s.name AS sub_name, s.email, b.trade, b.due_at, p.name AS job_name, c.name AS company_name
+       FROM bid_invites i JOIN bid_packages b ON b.id = i.package_id JOIN subs s ON s.id = i.sub_id
+       JOIN projects p ON p.id = b.project_id JOIN companies c ON c.id = i.company_id
+      WHERE b.status = 'open' AND i.submitted_at IS NULL AND NOT i.declined AND i.reminded_at IS NULL AND s.email <> ''
+        AND b.due_at > now() AND b.due_at <= now() + interval '2 days'`,
+  ));
+  let sent = 0;
+  for (const r of due.rows) {
+    const token = randomToken();
+    await withSystem(db, async (tx) => tx.query(
+      'UPDATE bid_invites SET token_hash = $2, reminded_at = now(), expires_at = GREATEST(expires_at, now() + make_interval(days => $3)) WHERE id = $1',
+      [r.id, await sha256Hex(token), LINK_DAYS],
+    ));
+    const ok = await mailer.send(emailFor({
+      to: r.email, companyName: r.company_name, subName: r.sub_name, trade: r.trade, jobName: r.job_name, reminder: true,
+      due: new Date(r.due_at).toLocaleString('en-US', { timeZone: 'America/Los_Angeles', dateStyle: 'medium', timeStyle: 'short' }),
+      link: `${origin}/bid#${token}`, days: LINK_DAYS,
+    }), r.company_id);
+    if (ok) sent += 1;
+  }
+  return sent;
 }

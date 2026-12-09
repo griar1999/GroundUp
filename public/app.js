@@ -701,6 +701,7 @@ function moreSections() {
     can('projects.edit') && can('financials.view') && ['clients', 'Clients', 'person'],
     can('projects.edit') && ['reports', 'Reports', 'chart'],
     can('members.view') && ['team', 'Team', 'people'],
+    can('financials.view') && ['subs', 'Subcontractors', 'people'],
     // Settings is shown only to people who can use it (owner and office).
     can('settings.manage') && ['settings', 'Settings', 'gear'],
     // Gmail is personal: a project manager has no Settings, so their own connection is listed here.
@@ -968,6 +969,7 @@ async function route() {
     if (section === 'more') return moreScreen(me);
     if (section === 'team' && id) return await memberScreen(me, id, message);
     if (section === 'team') return await teamScreen(me, message);
+    if (section === 'subs') return await subsScreen(me);
     // "mywork" and "schedule" are the old names of these two screens; saved links still work.
     if (section === 'dashboard' || section === 'mywork') return await dashboardScreen(me, message);
     // Crew open the app to find out where to be, so that is their first screen.
@@ -993,6 +995,8 @@ async function route() {
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
     if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
     if (section === 'jobs' && id && action === 'docs' && sub) return await documentScreen(me, id, sub);
+    if (section === 'jobs' && id && action === 'bids' && sub) return await bidPackageScreen(me, id, sub);
+    if (section === 'jobs' && id && action === 'subcontract' && sub) return await subcontractScreen(me, id, sub);
     if (section === 'jobs' && id) return await jobScreen(me, id, message);
     return await jobsScreen(me, message);
   } catch (err) {
@@ -4477,6 +4481,8 @@ async function jobScreen(me, id, message, only = null) {
       invoices: moneyCall('invoices', 'invoicing'),
       // The estimate is money too, but belongs to no module: it is the start of every job.
       estimate: canSeeMoney ? api('GET', `/api/projects/${id}/estimate`) : null,
+      // The trades out to subcontractors to bid (src/services/bids.js): money, like the estimate.
+      bidPackages: canSeeMoney ? api('GET', `/api/projects/${id}/bid-packages`).catch(() => []) : null,
       // What QuickBooks holds for this job (null until the job is linked there). The page still opens if this fails.
       books: canSeeMoney ? api('GET', `/api/projects/${id}/quickbooks`).catch(() => null) : null,
       // The board's totals for this job, and the job's receipts and their items (which photo has been read, which
@@ -4485,7 +4491,7 @@ async function jobScreen(me, id, message, only = null) {
       jobRx: canSeeMoney && has('payments') ? api('GET', `/api/projects/${id}/receipt-items`).catch(() => ({ receipts: [], lines: [] })) : { receipts: [], lines: [] },
     }).map(async ([k, call]) => [k, await call])));
   jobLoaded = { id, data };
-  const { job, statuses, crew, files, folderFiles, fileLabels, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books, boardMoney, jobRx } = data;
+  const { job, statuses, crew, files, folderFiles, fileLabels, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books, boardMoney, jobRx, bidPackages } = data;
   // Redrawing after a change keeps the reader where they were. reloadSteps: after a change to the steps only.
   const reload = async () => {
     const y = window.scrollY;
@@ -4531,6 +4537,7 @@ async function jobScreen(me, id, message, only = null) {
       ...(books ? quickbooksCards(books) : []),
       ...(estimate && money?.contractAmountCents > 0 ? estimateCards(job, estimate, canEditMoney, reload) : []),
     ]],
+    bidPackages && ['bids', 'Bids', [bidsCard(me, job, bidPackages, folderFiles, reload)]],
     ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, fileLabels, reload)]],
     // E-mail whose subject names this job, from the person's own Gmail; a new message starts with the job's name.
     canEdit && ['mail', 'E-mail', [mailCard(`/api/projects/${id}/mail`, `${job.name} - `)]],
@@ -5168,6 +5175,435 @@ function budgetCard(job, canEdit) {
   };
   draw();
   return card;
+}
+
+// --- Subcontractors and their bids (0055) ---------------------------------------------
+// More > Subcontractors (#/subs): the company's subs with trades, insurance and history (GET/POST/PUT /api/subs).
+// A job's Bids tab: one card per trade (GET/POST /api/projects/:id/bid-packages) with how many subs were invited and
+// have bid. A trade's page (#/jobs/<id>/bids/<package id>): the bids side by side (GET /api/bid-packages/:id/level),
+// the recommendation and the award (POST .../award), invites (POST .../invites), bids typed in by the office
+// (PUT /api/bid-invites/:id), and the subcontracts (sent to sign: POST /api/subcontracts/:id/send; printable:
+// #/jobs/<id>/subcontract/<id>; change orders: /api/subcontracts/:id/changes). The sub's own page is /bid#<secret>
+// (/api/public/bid/:token, no login). Money rights only; the server checks every call again.
+
+const subsView = { q: '', trade: '' };
+const pct1 = (rate) => `${Math.round(rate * 1000) / 10}%`;
+const whenWords = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+// <input type="datetime-local"> wants local time without a zone; the server keeps an instant.
+const localInput = (iso) => { if (!iso) return ''; const d = new Date(iso); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+const fromLocal = (v) => (v ? new Date(v).toISOString() : null);
+
+/** A sub's first-row chip: insurance run out or running out within 30 days, preferred, or new. */
+function subChip(s) {
+  const t = today();
+  if (s.coiExpires && s.coiExpires < t) return el('span', { class: 'chip excl' }, 'COI expired');
+  if (s.coiExpires && s.coiExpires <= addDays(t, 30)) return el('span', { class: 'chip excl' }, `COI expires ${day(s.coiExpires)}`);
+  if (s.preferred) return el('span', { class: 'chip ok' }, 'Preferred');
+  if (!s.bidsIn) return el('span', { class: 'chip rule' }, 'New');
+  return null;
+}
+const subHistory = (s) => (s.bidsIn || s.jobs ? `Won ${s.bidsWon} of ${s.bidsIn} · ${s.jobs} job${s.jobs === 1 ? '' : 's'} · CO ${s.coHistory ? pct1(s.coRate) : 'none yet'}` : 'No bids yet');
+
+async function subsScreen(me) {
+  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  const mayEdit = me.current.permissions.includes('financials.edit');
+  const list = await api('GET', '/api/subs');
+  const again = () => subsScreen(me);
+  const trades = [...new Set(list.flatMap((s) => s.trades))].sort();
+  const ul = el('ul', { class: 'lines pb-list', 'aria-label': 'Subcontractors' });
+  const search = el('input', { type: 'search', 'aria-label': 'Search subcontractors', value: subsView.q, oninput: () => { subsView.q = search.value; draw(); } });
+  const slot = el('span', { class: 'filter-slot' });
+  const row = (s) => {
+    const words = el('div', { class: 'what' },
+      el('div', { class: 'bud-row' }, el('b', {}, s.name), subChip(s)),
+      el('span', { class: 'fl-meta' }, s.trades.map((t) => el('span', { class: 'chip sheet' }, t))),
+      el('span', { class: 'fl-meta' }, subHistory(s)));
+    return el('li', {}, mayEdit ? el('button', { type: 'button', class: 'line as-row', onclick: () => subSheet(s, trades, again) }, words) : el('div', { class: 'line' }, words));
+  };
+  const draw = () => {
+    const q = subsView.q.trim().toLowerCase();
+    const inTrade = subsView.trade ? list.filter((s) => s.trades.includes(subsView.trade)) : list;
+    const shown = q ? inTrade.filter((s) => `${s.name} ${s.trades.join(' ')} ${s.contactName}`.toLowerCase().includes(q)) : inTrade;
+    search.placeholder = `Search ${subsView.trade || 'subs'} · ${inTrade.length}`;
+    slot.replaceChildren(filterIcon('Filter by trade', [['', `All (${list.length})`], ...trades.map((t) => [t, `${t} (${list.filter((s) => s.trades.includes(t)).length})`])], subsView.trade, (v) => { subsView.trade = v; draw(); }));
+    ul.replaceChildren(...(shown.length ? shown.map(row) : [el('li', { class: 'meta' }, list.length ? 'No subcontractors match.' : 'No subcontractors yet.')]));
+  };
+  draw();
+  show(header('Subcontractors', me, { href: '#/more', label: 'More' }), nav('more'), el('main', { class: 'main' },
+    el('section', { class: 'card', 'aria-label': 'Subcontractors' }, el('div', { class: 'search-wrap' }, search, slot), ul,
+      mayEdit && el('div', { class: 'quick-add' }, el('button', { type: 'button', class: 'qa-words', onclick: () => subSheet(null, trades, again) }, 'Add a subcontractor'), iconButton('plus', 'Add a subcontractor', { onclick: () => subSheet(null, trades, again) })))));
+}
+
+/** Adds or changes a sub; a sub is archived, never deleted (its past bids keep pointing at it). */
+function subSheet(s, trades, done) {
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': s ? `Edit ${s.name}` : 'New subcontractor' });
+  const f = el('form', { class: 'form' },
+    el('b', {}, s ? s.name : 'New subcontractor'),
+    el('label', {}, 'Company', el('input', { name: 'name', required: true, maxlength: 120, value: s?.name ?? '', autocomplete: 'off' })),
+    el('label', {}, 'Trades (comma between)', el('input', { name: 'trades', maxlength: 400, value: s?.trades.join(', ') ?? '', list: 'sub-trades', autocomplete: 'off' })),
+    el('datalist', { id: 'sub-trades' }, trades.map((t) => el('option', { value: t }))),
+    el('div', { class: 'est-grid2' },
+      el('label', {}, 'Contact', el('input', { name: 'contactName', maxlength: 120, value: s?.contactName ?? '', autocomplete: 'off' })),
+      el('label', {}, 'Phone', el('input', { name: 'phone', type: 'tel', inputmode: 'tel', maxlength: 40, value: s?.phone ?? '', autocomplete: 'off' }))),
+    el('label', {}, 'Email', el('input', { name: 'email', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, value: s?.email ?? '', autocomplete: 'off' })),
+    el('div', { class: 'est-grid2' },
+      el('label', {}, 'License', el('input', { name: 'license', maxlength: 60, value: s?.license ?? '', autocomplete: 'off' })),
+      el('label', {}, 'Insurance expires', el('input', { name: 'coiExpires', type: 'date', value: s?.coiExpires ?? '' }))),
+    el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'preferred', checked: s?.preferred ?? false }), el('span', {}, 'Preferred')),
+    el('label', {}, 'Notes', el('textarea', { name: 'notes', rows: 2, maxlength: 1000 }, s?.notes ?? '')),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')),
+    s && el('button', { type: 'button', class: 'link danger', onclick: async () => {
+      if (!confirm(`Archive "${s.name}"? Their past bids stay.`)) return;
+      try { await api('POST', `/api/subs/${s.id}/archive`, { archived: true }); sheet.close(); toast('Archived'); await done(); } catch (err) { toast(err.message); }
+    } }, icon('archive'), 'Archive'));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const body = { name: f.name.value, trades: f.trades.value.split(',').map((t) => t.trim()).filter(Boolean), contactName: f.contactName.value, phone: f.phone.value, email: f.email.value, license: f.license.value, coiExpires: f.coiExpires.value || null, preferred: f.preferred.checked, notes: f.notes.value };
+      if (s) await api('PUT', `/api/subs/${s.id}`, body); else await api('POST', '/api/subs', body);
+      sheet.close(); toast('Saved'); await done();
+    });
+  });
+  openSheet(sheet, f);
+}
+
+/** Shows a bottom sheet holding one form; it closes on a tap outside and goes away when closed. */
+function openSheet(sheet, body) {
+  sheet.append(body);
+  sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
+/** The job's Bids tab: one line per trade with its coverage, and a trade added from a sheet. */
+function bidsCard(me, job, packages, jobFiles, reload) {
+  const mayEdit = me.current.permissions.includes('financials.edit');
+  const low = packages.filter((p) => p.status === 'open' && p.invites.filter((i) => i.submittedAt).length < 2).length;
+  const line = (p) => {
+    const inN = p.invites.filter((i) => i.submittedAt).length;
+    const bids = p.invites.filter((i) => i.submittedAt).sort((a, b) => a.totalCents - b.totalCents);
+    const status = p.status === 'awarded' ? el('span', { class: 'chip ok' }, 'Awarded') : inN < 2 && p.invites.length ? el('span', { class: 'chip excl' }, `${inN} bid${inN === 1 ? '' : 's'}`) : el('span', { class: 'chip rule' }, 'Open');
+    const bar = el('i', { class: inN < 2 ? 'over' : inN < 3 ? 'full' : '' });
+    bar.style.setProperty('width', `${p.invites.length ? Math.round((inN / p.invites.length) * 100) : 0}%`);
+    return el('li', {}, el('a', { class: 'line bid-line', href: `#/jobs/${job.id}/bids/${p.id}` },
+      el('div', { class: 'what' },
+        el('div', { class: 'bud-row' }, el('b', {}, p.trade), status),
+        el('span', { class: 'bud-meta' }, [`${p.invites.length} invited · ${inN} in`, p.dueAt && `due ${whenWords(p.dueAt)}`].filter(Boolean).join(' · ')),
+        el('div', { class: 'bud-bar' }, bar),
+        el('span', { class: 'bud-meta' }, p.status === 'awarded' ? p.subcontracts.map((c) => `${c.subName} · ${dollars(c.amountCents)}`).join(' · ') : bids[0] ? `Low as bid ${dollars(bids[0].totalCents)} · ${bids[0].subName}` : p.invites.length ? 'No bids yet' : 'No one invited yet')),
+      icon('chevRight')));
+  };
+  return el('section', { class: 'card', 'aria-label': 'Bids' },
+    el('div', { class: 'chips' }, el('span', { class: 'chip' }, `${packages.length} trade${packages.length === 1 ? '' : 's'}`), packages.some((p) => p.status === 'awarded') && el('span', { class: 'chip ok' }, `${packages.filter((p) => p.status === 'awarded').length} awarded`), low > 0 && el('span', { class: 'chip excl' }, `${low} low coverage`)),
+    el('ul', { class: 'lines' }, packages.length ? packages.map(line) : [el('li', { class: 'meta' }, 'No trades out to bid yet.')]),
+    mayEdit && el('div', { class: 'quick-add' }, el('button', { type: 'button', class: 'qa-words', onclick: () => packageSheet(job, null, jobFiles, reload) }, 'Add a trade to bid'), iconButton('plus', 'Add a trade to bid', { onclick: () => packageSheet(job, null, jobFiles, reload) })));
+}
+
+/** Adds or changes a trade to bid: its scope list (one item per line), due date, walkthrough, schedule and drawings. */
+function packageSheet(job, p, jobFiles, done) {
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': p ? `Edit ${p.trade}` : 'New trade to bid' });
+  const chosen = new Set(p?.fileIds ?? []);
+  const f = el('form', { class: 'form' },
+    el('b', {}, p ? p.trade : 'New trade to bid'),
+    el('label', {}, 'Trade', el('input', { name: 'trade', required: true, maxlength: 60, value: p?.trade ?? '', autocomplete: 'off' })),
+    el('label', {}, 'Scope (one item per line)', el('textarea', { name: 'scope', rows: 6, required: true }, p ? p.scope.map((s) => s.name).join('\n') : '')),
+    el('div', { class: 'est-grid2' },
+      el('label', {}, 'Bids due', el('input', { name: 'dueAt', type: 'datetime-local', value: localInput(p?.dueAt) })),
+      el('label', {}, 'Walkthrough', el('input', { name: 'walkthroughAt', type: 'datetime-local', value: localInput(p?.walkthroughAt) }))),
+    el('div', { class: 'est-grid2' }, el('label', {}, 'Schedule (weeks)', el('input', { name: 'weeks', inputmode: 'numeric', value: p?.scheduleWeeks ?? '', autocomplete: 'off' })), el('span', {})),
+    jobFiles.length > 0 && el('fieldset', { class: 'bid-files' }, el('legend', {}, 'Drawings the subs can download'),
+      jobFiles.map((file) => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: chosen.has(file.id), onchange: (e) => (e.target.checked ? chosen.add(file.id) : chosen.delete(file.id)) }), el('span', {}, file.fileName)))),
+    el('label', {}, 'Notes for the subs', el('textarea', { name: 'notes', rows: 2, maxlength: 2000 }, p?.notes ?? '')),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')),
+    p && p.status === 'open' && el('button', { type: 'button', class: 'link danger', onclick: async () => {
+      if (!confirm(`Remove the ${p.trade} bids? The subs' links stop working.`)) return;
+      try { await api('DELETE', `/api/bid-packages/${p.id}`); sheet.close(); go(`#/jobs/${job.id}`); } catch (err) { toast(err.message); }
+    } }, icon('trash'), 'Remove this trade'));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const weeksValue = f.weeks.value.trim();
+      const body = { trade: f.trade.value, scope: f.scope.value.split('\n').map((x) => x.trim()).filter(Boolean), dueAt: fromLocal(f.dueAt.value), walkthroughAt: fromLocal(f.walkthroughAt.value), scheduleWeeks: weeksValue ? Number(weeksValue) : null, notes: f.notes.value, fileIds: [...chosen] };
+      if (p) await api('PUT', `/api/bid-packages/${p.id}`, body); else await api('POST', `/api/projects/${job.id}/bid-packages`, body);
+      sheet.close(); toast('Saved'); await done();
+    });
+  });
+  openSheet(sheet, f);
+}
+
+/** Invites subs of the trade (others can be found by search); each sub gets an e-mail with their own link. */
+async function inviteSheet(p, done) {
+  const all = await api('GET', '/api/subs');
+  const invited = new Set(p.invites.map((i) => i.subId));
+  const match = (s) => s.trades.some((t) => t.toLowerCase() === p.trade.toLowerCase());
+  const chosen = new Set();
+  const list = el('div', { class: 'fl-list' });
+  const q = el('input', { type: 'search', 'aria-label': 'Search subcontractors', placeholder: 'Search subs', oninput: () => draw() });
+  const draw = () => {
+    const words = q.value.trim().toLowerCase();
+    const shown = all.filter((s) => (words ? s.name.toLowerCase().includes(words) : match(s) || invited.has(s.id))).sort((a, b) => Number(invited.has(a.id)) - Number(invited.has(b.id)));
+    list.replaceChildren(...(shown.length ? shown.map((s) => el('label', { class: 'check fl-opt' },
+      el('input', { type: 'checkbox', checked: chosen.has(s.id), onchange: (e) => (e.target.checked ? chosen.add(s.id) : chosen.delete(s.id)) }),
+      el('span', {}, s.name), el('small', {}, invited.has(s.id) ? 'Invited · new link' : s.coiExpires && s.coiExpires < today() ? 'COI expired' : s.bidsIn ? `Won ${s.bidsWon} of ${s.bidsIn}` : 'New'))) : [el('p', { class: 'meta' }, `No ${p.trade} subs yet. Add them under More > Subcontractors.`)]));
+  };
+  draw();
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Invite: ${p.trade}` });
+  const f = el('form', { class: 'form' }, el('b', {}, `Invite: ${p.trade}`), q, list,
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      if (chosen.size === 0) throw new Error('Choose at least one subcontractor.');
+      const sent = await api('POST', `/api/bid-packages/${p.id}/invites`, { subIds: [...chosen] });
+      // A sub without an e-mail: their link is copied, to send by text or another way.
+      const missed = sent.invites.filter((i) => !i.emailed);
+      if (missed.length === 1) await navigator.clipboard?.writeText(`${location.origin}/bid#${missed[0].token}`).catch(() => {});
+      sheet.close();
+      toast(missed.length === 0 ? `${sent.invites.length} invited` : missed.length === 1 ? `${missed[0].subName}'s link copied` : `${sent.invites.length - missed.length} e-mailed · ${missed.length} have no e-mail`);
+      await done();
+    });
+  });
+  openSheet(sheet, f);
+}
+
+/** The office types in a bid a sub sent another way: a price per item, or excluded. */
+function typedBidSheet(p, inv, done) {
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Bid from ${inv.subName}` });
+  const rows = p.scope.map((s) => {
+    const v = inv.prices?.[s.key];
+    const box = el('input', { inputmode: 'decimal', 'aria-label': `${s.name}: price`, value: Number.isFinite(v) ? (v / 100).toFixed(2) : '', autocomplete: 'off' });
+    const out = el('input', { type: 'checkbox', 'aria-label': `${s.name}: excluded`, checked: v === null });
+    return { s, box, out, node: el('div', { class: 'bid-item' }, el('span', {}, s.name), box, el('label', { class: 'check' }, out, el('small', {}, 'Excl'))) };
+  });
+  // A PDF quote: the one the sub attached on their page, or one picked here from an e-mail. The reader fills the
+  // boxes as a draft (POST /api/bid-invites/:id/read-quote); nothing is saved until Save, which keeps the PDF.
+  let source = 'typed';
+  let quote = null;
+  const fill = (draft) => {
+    for (const r of rows) {
+      const v = draft.prices[r.s.key];
+      r.out.checked = v === null;
+      r.box.value = Number.isFinite(v) ? (v / 100).toFixed(2) : '';
+    }
+    if (draft.scheduleWeeks) f.weeks.value = draft.scheduleWeeks;
+    if (draft.exclusions) f.exclusions.value = draft.exclusions;
+    source = 'pdf';
+    note.textContent = draft.lumpSum ? 'One lump sum on the quote: it is on the first item; split it if needed.' : 'Read from the PDF. Check each price, then Save.';
+  };
+  const read = async (fileBase64) => {
+    note.textContent = 'Reading the quote…';
+    try { fill(await api('POST', `/api/bid-invites/${inv.id}/read-quote`, fileBase64 ? { fileBase64 } : {})); } catch (err) { note.textContent = err.message; }
+  };
+  const picker = el('input', { type: 'file', accept: 'application/pdf,.pdf', hidden: true, 'aria-label': 'Quote PDF', onchange: async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { note.textContent = 'The quote PDF can be up to 5 MB.'; return; }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    quote = { quoteBase64: btoa(bin), quoteFileName: file.name };
+    await read(quote.quoteBase64);
+  } });
+  const note = el('p', { class: 'meta', role: 'status' });
+  const f = el('form', { class: 'form' }, el('div', { class: 'row' }, el('b', {}, `Bid from ${inv.subName}`), el('span', { class: 'spacer' }),
+    inv.hasQuote && el('button', { type: 'button', class: 'small', onclick: () => read() }, 'Read their PDF'),
+    picker, iconButton('clip', 'Read a PDF quote', { onclick: () => picker.click() })), note, ...rows.map((r) => r.node),
+    el('div', { class: 'est-grid2' }, el('label', {}, 'Schedule (weeks)', el('input', { name: 'weeks', inputmode: 'numeric', value: inv.scheduleWeeks ?? '' })), el('span', {})),
+    el('label', {}, 'Exclusions and notes', el('textarea', { name: 'exclusions', rows: 2, maxlength: 2000 }, inv.exclusions ?? '')),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const prices = {};
+      for (const r of rows) {
+        if (r.out.checked) { prices[r.s.key] = null; continue; }
+        const c = parseDollars(r.box.value);
+        if (c === undefined) throw new Error(`Enter the price of “${r.s.name}” as a number.`);
+        if (c !== null) prices[r.s.key] = c;
+      }
+      await api('PUT', `/api/bid-invites/${inv.id}`, { prices, exclusions: f.exclusions.value, scheduleWeeks: f.weeks.value.trim() ? Number(f.weeks.value) : null, source, ...(quote ?? {}) });
+      sheet.close(); toast('Bid saved'); await done();
+    });
+  });
+  openSheet(sheet, f);
+}
+
+/** A trade's page: the bids compared, the recommendation, invites and who has not bid, then the subcontracts. */
+async function bidPackageScreen(me, jobId, packageId) {
+  if (!me.current.permissions.includes('financials.view')) return go(`#/jobs/${jobId}`);
+  const mayEdit = me.current.permissions.includes('financials.edit');
+  const [job, packages, jobFiles, lv] = await Promise.all([api('GET', `/api/projects/${jobId}`), api('GET', `/api/projects/${jobId}/bid-packages`), api('GET', `/api/projects/${jobId}/files`), api('GET', `/api/bid-packages/${packageId}/level`)]);
+  const p = packages.find((x) => x.id === packageId);
+  if (!p) return go(`#/jobs/${jobId}`);
+  const again = async () => { const y = window.scrollY; await bidPackageScreen(me, jobId, packageId); window.scrollTo(0, y); };
+  const open = p.status === 'open';
+  const rec = lv.recommendation;
+  const award = (inviteId, name) => async () => {
+    if (!confirm(`Award ${p.trade} to ${name}?${rec && rec.inviteId === inviteId && rec.splits.length ? ` Items they left out go to the lowest bidder for each.` : ''}`)) return;
+    try { await api('POST', `/api/bid-packages/${packageId}/award`, { inviteId }); toast('Awarded'); await again(); } catch (err) { toast(err.message); }
+  };
+  const flags = (b) => [b.late && el('span', { class: 'chip excl' }, 'Late'), b.slow && el('span', { class: 'chip excl' }, `${b.scheduleWeeks} weeks`), !b.coiOk && el('span', { class: 'chip excl' }, 'COI expired'),
+    b.source === 'typed' && el('span', { class: 'chip rule' }, 'Typed in'), b.source === 'pdf' && el('span', { class: 'chip rule' }, 'From PDF')].filter(Boolean);
+  const cell = (b, it) => {
+    const c = b.cells[it.key];
+    if (Number.isFinite(c.cents)) return el('td', { class: c.low ? 'lo' : '' }, dollars(c.cents));
+    return el('td', { class: 'pl' }, c.plugCents !== null ? `${c.excluded ? 'Excl' : 'Not priced'} → ${dollars(c.plugCents)}` : c.excluded ? 'Excl' : '—');
+  };
+  // Desktop: the full grid. Phones: one card per bid with the same figures (the grid would not fit).
+  const table = lv.bidders.length > 0 && el('div', { class: 'lv-wrap' }, el('table', { class: 'lv' },
+    el('thead', {}, el('tr', {}, el('th', {}, `Scope · ${lv.bidders.length} of ${lv.bidders.length + lv.notIn.length} bid`),
+      lv.bidders.map((b) => el('th', { class: rec?.inviteId === b.inviteId ? 'win' : '' }, el('b', {}, b.name), el('small', {}, `${b.coHistory ? `CO ${pct1(b.coRate)}` : `No history (${pct1(b.coRate)})`} · won ${b.bidsWon} of ${b.bidsIn}`), el('div', { class: 'chips' }, flags(b)))))),
+    el('tbody', {},
+      lv.items.map((it) => el('tr', {}, el('td', {}, it.name), lv.bidders.map((b) => cell(b, it)))),
+      el('tr', { class: 'tot' }, el('td', {}, 'As bid'), lv.bidders.map((b) => el('td', {}, dollars(b.rawCents)))),
+      el('tr', { class: 'lev' }, el('td', {}, 'Leveled (gaps plugged)'), lv.bidders.map((b) => el('td', {}, dollars(b.leveledCents)))),
+      el('tr', { class: 'tot' }, el('td', {}, 'Expected with change-order history'), lv.bidders.map((b) => el('td', { class: rec?.inviteId === b.inviteId ? 'lo' : '' }, dollars(b.expectedCents)))),
+      el('tr', {}, el('td', {}, 'Schedule'), lv.bidders.map((b) => el('td', { class: b.slow ? 'ex' : '' }, b.scheduleWeeks ? `${b.scheduleWeeks} weeks` : '—'))),
+      el('tr', {}, el('td', {}, 'Exclusions'), lv.bidders.map((b) => el('td', { class: 'note' }, b.exclusions || '—'))),
+      open && mayEdit && el('tr', {}, el('td', {}), lv.bidders.map((b) => el('td', {}, el('button', { type: 'button', class: 'small', onclick: award(b.inviteId, b.name) }, 'Award')))))));
+  // Phones: the recommended bid first, then by expected cost.
+  const byExpected = [...lv.bidders].sort((x, y) => (rec?.inviteId === y.inviteId) - (rec?.inviteId === x.inviteId) || x.expectedCents - y.expectedCents);
+  const cards = byExpected.map((b) => el('div', { class: `card bid-card${rec?.inviteId === b.inviteId ? ' win' : ''}` },
+    el('div', { class: 'bud-row' }, el('b', {}, b.name), el('span', { class: 'amount' }, dollars(b.expectedCents))),
+    el('div', { class: 'chips' }, rec?.inviteId === b.inviteId && el('span', { class: 'chip ok' }, 'Recommended'), ...flags(b)),
+    el('div', { class: 'bud-meta' }, `As bid ${dollars(b.rawCents)} · leveled ${dollars(b.leveledCents)} · CO ${pct1(b.coRate)}${b.coHistory ? '' : ' (no history)'}`),
+    el('ul', { class: 'bid-cells' }, lv.items.map((it) => { const c = b.cells[it.key]; return el('li', {}, el('span', {}, it.name), el('span', { class: Number.isFinite(c.cents) ? (c.low ? 'lo' : '') : 'pl' }, Number.isFinite(c.cents) ? dollars(c.cents) : c.plugCents !== null ? `${c.excluded ? 'Excl' : 'Not priced'} → ${dollars(c.plugCents)}` : 'Excl')); })),
+    b.exclusions && el('div', { class: 'bud-meta' }, `Exclusions: ${b.exclusions}`),
+    open && mayEdit && el('button', { type: 'button', class: 'small', onclick: award(b.inviteId, b.name) }, 'Award')));
+  const recCard = open && rec && el('section', { class: 'card', 'aria-label': 'Recommendation' },
+    el('h2', {}, 'Recommendation'),
+    el('p', {}, el('b', {}, rec.name), ` at ${dollars(rec.rawCents)}${rec.splits.filter((s) => s.inviteId).map((s) => `, plus ${lv.items.find((i) => i.key === s.key).name.toLowerCase()} from ${s.name} at ${dollars(s.cents)}`).join('')}. Lowest expected cost once gaps and past change orders are counted.`),
+    mayEdit && el('div', { class: 'row' }, el('button', { type: 'button', class: 'primary', onclick: award(rec.inviteId, rec.name) }, 'Award')));
+  const notIn = lv.notIn.length > 0 && el('section', { class: 'card', 'aria-label': 'Not in yet' }, el('h2', {}, 'Not in yet'),
+    el('ul', { class: 'lines' }, lv.notIn.map((n) => {
+      const inv = p.invites.find((i) => i.id === n.inviteId);
+      return el('li', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, n.name), el('span', {}, n.declined ? 'Not bidding' : n.viewed ? 'Opened the link' : 'Not opened yet')),
+        open && mayEdit && el('button', { type: 'button', class: 'small', onclick: () => typedBidSheet(p, inv, again) }, 'Type bid'));
+    })));
+  const contracts = p.subcontracts.length > 0 && el('section', { class: 'card', 'aria-label': 'Subcontracts' }, el('h2', {}, 'Subcontracts'),
+    el('ul', { class: 'lines' }, p.subcontracts.map((c) => el('li', { class: 'line' },
+      el('div', { class: 'what' }, el('b', {}, c.subName), el('span', { class: 'fl-meta' }, el('span', {}, `${c.itemKeys.length} item${c.itemKeys.length === 1 ? '' : 's'}`),
+        c.documentStatus === 'signed' ? el('span', { class: 'chip ok' }, 'Signed') : c.documentStatus === 'sent' ? el('span', { class: 'chip rule' }, 'Sent to sign') : null,
+        c.changeCents ? el('span', {}, `CO ${dollars(c.changeCents)}`) : null)),
+      el('span', { class: 'amount' }, dollars(c.amountCents + c.changeCents)),
+      iconButton('file', 'Subcontract PDF', { href: `#/jobs/${jobId}/subcontract/${c.id}` }),
+      mayEdit && c.documentStatus !== 'signed' && iconButton('send', 'Send to sign', { onclick: async () => {
+        try { const d = await api('POST', `/api/subcontracts/${c.id}/send`, {}); if (!d.emailed) { await navigator.clipboard?.writeText(`${location.origin}/sign#${d.token}`).catch(() => {}); toast('Link copied'); } else toast('Sent to sign'); await again(); } catch (err) { toast(err.message); }
+      } }),
+      mayEdit && iconButton('plus', 'Add a change order', { onclick: () => subChangeSheet(c, again) })))));
+  show(
+    header(`${p.trade} bids`, me, { href: `#/jobs/${jobId}`, label: job.name }),
+    nav('jobs'),
+    el('main', { class: 'main' },
+      el('section', { class: 'card', 'aria-label': p.trade },
+        el('div', { class: 'bud-row' }, el('b', {}, `${p.trade} · ${job.name}`), p.status === 'awarded' ? el('span', { class: 'chip ok' }, 'Awarded') : el('span', { class: 'chip rule' }, 'Open')),
+        el('div', { class: 'bud-meta' }, [p.dueAt && `Due ${whenWords(p.dueAt)}`, p.walkthroughAt && `walkthrough ${whenWords(p.walkthroughAt)}`, p.scheduleWeeks && `${p.scheduleWeeks} weeks`, `${p.scope.length} scope items`].filter(Boolean).join(' · ')),
+        open && mayEdit && el('div', { class: 'row' }, iconButton('pencil', 'Edit the trade', { onclick: () => packageSheet(job, p, jobFiles, again) }), el('span', { class: 'spacer' }), iconButton('mail', 'Invite subs', { class: 'primary-icon', onclick: () => inviteSheet(p, again) }))),
+      recCard,
+      lv.bidders.length ? el('section', { class: 'card lv-card', 'aria-label': 'Bids compared' }, table) : el('section', { class: 'card' }, el('p', { class: 'meta' }, p.invites.length ? 'No bids in yet.' : 'Invite subs to bid.')),
+      el('div', { class: 'bid-cards' }, cards),
+      notIn,
+      contracts),
+  );
+}
+
+/** A change order on a subcontract (it counts toward the sub's change-order rate). */
+function subChangeSheet(c, done) {
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Change order: ${c.subName}` });
+  const f = el('form', { class: 'form' }, el('b', {}, `Change order · ${c.subName}`),
+    el('label', {}, 'What changed', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' })),
+    el('div', { class: 'est-grid2' }, el('label', {}, 'Amount (minus to take off)', el('input', { name: 'amount', inputmode: 'decimal', required: true, autocomplete: 'off' })), el('label', {}, 'Date', el('input', { name: 'date', type: 'date', value: today() }))),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const raw = f.amount.value.trim();
+      const minus = raw.startsWith('-');
+      const cents = needDollars(raw.replace(/^-/, ''), 'the amount');
+      await api('POST', `/api/subcontracts/${c.id}/changes`, { title: f.title.value, amountCents: minus ? -cents : cents, changeDate: f.date.value || null });
+      sheet.close(); toast('Saved'); await done();
+    });
+  });
+  openSheet(sheet, f);
+}
+
+/** The subcontract as a page to print or save as PDF (the browser's Print > Save as PDF). */
+async function subcontractScreen(me, jobId, id) {
+  const w = await api('GET', `/api/subcontracts/${id}/wording`);
+  show(
+    header('Subcontract', me, { href: `#/jobs/${jobId}`, label: 'Job' }),
+    nav('jobs'),
+    el('main', { class: 'main' }, el('section', { class: 'card sc-doc', 'aria-label': w.title },
+      el('div', { class: 'row no-print' }, el('span', { class: 'spacer' }), iconButton('down', 'Print or save as PDF', { onclick: () => window.print() })),
+      el('h2', {}, w.title), el('pre', { class: 'prop-text sc-text' }, w.body),
+      el('div', { class: 'sc-sign' }, el('div', {}, el('span', {}, 'Contractor'), el('i', {})), el('div', {}, el('span', {}, 'Subcontractor'), el('i', {}))))),
+  );
+}
+
+/** The sub's bid page (/bid#secret, no login): the scope and drawings, a price per item or excluded, then send. */
+async function bidScreen() {
+  const token = location.hash.slice(1);
+  const at = `/api/public/bid/${encodeURIComponent(token)}`;
+  const page = (...nodes) => show(el('header', { class: 'header' }, brand()), el('main', { class: 'main narrow' }, ...nodes));
+  let v;
+  try { v = await api('GET', at); } catch {
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have expired or been replaced. Ask the company that sent it for a new link.')));
+  }
+  document.title = `${v.trade} bid · ${v.jobName}`;
+  const head = el('section', { class: 'card' },
+    el('span', { class: 'meta' }, `${v.companyName} · Bid request`),
+    el('h2', {}, `${v.trade} · ${v.jobName}`),
+    el('div', { class: 'bud-meta' }, [v.dueAt && `Due ${whenWords(v.dueAt)}`, v.walkthroughAt && `walkthrough ${whenWords(v.walkthroughAt)}`, v.scheduleWeeks && `${v.scheduleWeeks} weeks`].filter(Boolean).join(' · ')),
+    v.notes && el('p', { class: 'notes' }, v.notes),
+    v.files.length > 0 && el('div', { class: 'chips' }, v.files.map((file) => el('a', { class: 'chip sheet', href: `${at}/files/${file.id}`, download: file.fileName }, icon('down'), ` ${file.fileName}`))),
+    el('div', { class: 'chips' }, el('span', { class: 'chip rule' }, v.subName)));
+  if (!v.open) return page(head, el('section', { class: 'card' }, el('p', {}, 'This trade has been awarded. Thank you for bidding.')));
+  const total = el('b', {});
+  const rows = v.scope.map((s) => {
+    const was = v.bid?.prices?.[s.key];
+    const box = el('input', { inputmode: 'decimal', 'aria-label': `${s.name}: your price`, value: Number.isFinite(was) ? (was / 100).toFixed(2) : '', autocomplete: 'off', oninput: () => sum() });
+    const inc = el('input', { type: 'checkbox', role: 'switch', 'aria-label': `${s.name}: included`, checked: was !== null, onchange: () => { box.disabled = !inc.checked; sum(); } });
+    box.disabled = !inc.checked;
+    return { s, box, inc, node: el('div', { class: 'bid-item' }, el('span', {}, s.name), box, el('label', { class: 'switch' }, inc, el('i', {}))) };
+  });
+  const sum = () => { total.textContent = dollars(rows.reduce((n, r) => n + (r.inc.checked ? parseDollars(r.box.value) || 0 : 0), 0)); };
+  sum();
+  const quote = el('input', { type: 'file', accept: 'application/pdf,.pdf', 'aria-label': 'Attach your quote (PDF)' });
+  const f = el('form', { class: 'form' },
+    el('div', { class: 'sec' }, 'Your price by scope item'), ...rows.map((r) => r.node),
+    el('div', { class: 'est-calc' }, el('span', {}, 'Total'), total),
+    el('div', { class: 'est-grid2' }, el('label', {}, 'Schedule (weeks)', el('input', { name: 'weeks', inputmode: 'numeric', value: v.bid?.scheduleWeeks ?? '' })), el('span', {})),
+    el('label', {}, 'Exclusions and notes', el('textarea', { name: 'exclusions', rows: 3, maxlength: 2000 }, v.bid?.exclusions ?? '')),
+    el('label', {}, 'Or attach your quote (PDF)', quote),
+    el('button', { type: 'submit', class: 'primary' }, v.bid ? 'Update bid' : 'Submit bid'));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const prices = {};
+      for (const r of rows) {
+        if (!r.inc.checked) { prices[r.s.key] = null; continue; }
+        const c = parseDollars(r.box.value);
+        if (c === undefined) throw new Error(`Enter the price of “${r.s.name}” as a number, for example 42000.`);
+        if (c !== null) prices[r.s.key] = c;
+      }
+      const body = { prices, exclusions: f.exclusions.value, scheduleWeeks: f.weeks.value.trim() ? Number(f.weeks.value) : null };
+      const file = quote.files[0];
+      if (file) {
+        if (file.size > 5 * 1024 * 1024) throw new Error('The quote PDF can be up to 5 MB.');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        Object.assign(body, { quoteBase64: btoa(bin), quoteFileName: file.name });
+      }
+      await api('POST', at, body);
+      await bidScreen();
+      toast('Bid sent. Thank you.');
+    });
+  });
+  const decline = !v.bid && el('button', { type: 'button', class: 'link', onclick: async () => {
+    if (!confirm('Tell them you will not bid?')) return;
+    try { await api('POST', `${at}/decline`, {}); toast('Thank you for letting them know.'); } catch (err) { toast(err.message); }
+  } }, 'Not bidding this one');
+  page(head, v.bid && el('section', { class: 'card' }, el('span', { class: 'banner ok' }, `Bid sent ${moment(v.bid.submittedAt)} · ${dollars(v.bid.totalCents)}`)), el('section', { class: 'card' }, f, decline));
 }
 
 // --- Folders of files on a job or a client -------------------------------------
@@ -6025,7 +6461,7 @@ async function fileLabelsScreen(me, editing) {
 // Sent to the client as a private signing link; the signed record comes back
 // to the job. See src/services/documents.js for the rules.
 
-const KIND_WORDS = { contract: 'Contract', change_order: 'Change order', other: 'Document', proposal: 'Proposal' };
+const KIND_WORDS = { contract: 'Contract', change_order: 'Change order', other: 'Document', proposal: 'Proposal', subcontract: 'Subcontract' };
 // 5 MB, the same limit the server applies.
 const MAX_PDF_BYTES = 5 * 1024 * 1024;
 
@@ -9454,6 +9890,7 @@ function captureInvite() {
 async function start() {
   // A client opening a signing link has no account: skip sign-in entirely.
   if (location.pathname === '/sign') return signScreen();
+  if (location.pathname === '/bid') return bidScreen();
   if (location.pathname === '/invoice') return invoiceScreen();
   captureInvite();
   let me;

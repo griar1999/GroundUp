@@ -396,3 +396,20 @@ test('someone invited but not yet joined gets their first sign-in code at the mo
   assert.equal(back.headers.get('location'), '/auth/text');
   assert.deepEqual(sent, ['+16195550177']);
 });
+
+test('someone invited to start a company gets their first sign-in code at the mobile on that invitation', async () => {
+  const db = await freshDb();
+  await db.query("INSERT INTO company_invites (email, mobile, expires_at) VALUES ('nofactor@example.com', '+16195550188', now() + interval '7 days')");
+  const provider = fakeWorkos(PEOPLE);
+  const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
+  const sent = [];
+  const textCodes = { configured: true, start: async (to) => { sent.push(to); return true; }, check: async () => 'approved' };
+  const auth = createAuth({ db, workos, textCodes });
+  const app = createApp({ db, resolveSession: auth.resolveSession, auth });
+  const start = await app.request(`${ORIGIN}/auth/login`);
+  const cookie = start.headers.getSetCookie().map((l) => l.split(';')[0]).join('; ');
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const back = await app.request(`${ORIGIN}/auth/callback?code=code-nofactor&state=${state}`, { headers: { cookie } });
+  assert.equal(back.headers.get('location'), '/auth/text');
+  assert.deepEqual(sent, ['+16195550188']);
+});

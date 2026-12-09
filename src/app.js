@@ -46,6 +46,7 @@ import * as mail from './services/mail.js';
 import * as mailbox from './services/mailbox.js';
 import { companyMailer } from './services/companymail.js';
 import * as sms from './services/sms.js';
+import * as companyInvites from './services/company-invites.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
@@ -259,14 +260,20 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // --- Before a company context exists -------------------------------------
 
   // Tectura is used by one company: people join by invitation, so making a new company is refused unless the
-  // server was started with openSignup (local runs and tests) or the person is the platform admin.
+  // server was started with openSignup (local runs and tests), the person is the platform admin, or the admin
+  // invited this person to start one (src/services/company-invites.js; matched on their confirmed e-mail and used
+  // up by signUpCompany, so it makes one company only).
   app.post('/api/signup', async (c) => {
-    if (!openSignup && !(await loadIdentity(db, c.get('session'))).user?.isPlatformAdmin) {
+    const session = c.get('session');
+    const free = openSignup || (await loadIdentity(db, session)).user?.isPlatformAdmin === true;
+    const fromInvite = !free && Boolean(await companyInvites.pendingCompanyInvite(db, session.email));
+    if (!free && !fromInvite) {
       throw new HttpError(403, 'signup_closed', "Ask your company's owner to invite you.");
     }
     const body = await jsonBody(c);
     // Named fields only: nothing else from the request body reaches the service.
-    const { company, role } = await signUpCompany(db, c.get('session'), {
+    const { company, role } = await signUpCompany(db, session, {
+      fromInvite,
       companyName: body.companyName,
       phone: body.phone,
       addressLine: body.addressLine,
@@ -300,7 +307,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       // True only for the Metivo admin; the admin routes check it again.
       admin: user?.isPlatformAdmin === true,
       // Whether this person may make a new company (see POST /api/signup); otherwise they wait for an invitation.
-      canCreateCompany: openSignup || user?.isPlatformAdmin === true,
+      canCreateCompany: openSignup || user?.isPlatformAdmin === true || Boolean(await companyInvites.pendingCompanyInvite(db, session.email)),
       memberships,
       current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants, current.jobScope) } : null,
     });
@@ -318,6 +325,19 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   };
 
   app.get('/api/admin/companies', admin((c, tx) => plans.adminListCompanies(tx)));
+
+  // One-time "start your own company" invitations (src/services/company-invites.js). The admin shares the sign-up
+  // page link with the person; nothing is e-mailed from here.
+  app.get('/api/admin/company-invites', admin((c, tx) => companyInvites.listCompanyInvites(tx)));
+  app.post('/api/admin/company-invites', admin(async (c, tx, user) => {
+    const body = await jsonBody(c);
+    const made = await companyInvites.createCompanyInvite(tx, user.id, { email: body.email, mobile: body.mobile });
+    return { ...made, link: `${originOf(c)}/auth/signup` };
+  }));
+  app.delete('/api/admin/company-invites/:id', admin(async (c, tx) => {
+    await companyInvites.revokeCompanyInvite(tx, idParam(c, 'invitation_not_found'));
+    return { ok: true };
+  }));
 
   app.patch('/api/admin/companies/:id', admin(async (c, tx, user) => {
     const body = await jsonBody(c);

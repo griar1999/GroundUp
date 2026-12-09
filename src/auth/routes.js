@@ -36,6 +36,7 @@ import { createSession, findSession, revokeSession, randomToken, sha256Hex, crea
 import { withSystem } from '../db/tenant.js';
 import { e164 } from '../services/sms.js';
 import { invitationMobile } from '../services/members.js';
+import { pendingCompanyInvite } from '../services/company-invites.js';
 import { checkTwoFactor } from './two-factor.js';
 
 const LOGIN_COOKIE = 'gu_login';
@@ -123,9 +124,13 @@ function codePage(lastDigits, problem = '') {
 }
 
 // mobileFor(subject, email): where a sign-in code is texted. The Team profile number first; for someone invited
-// who has not joined yet, the number on their invitation (members.invitationMobile). `email` is always one the
-// sign-in service has confirmed (callback refuses unverified addresses), which the invitation match relies on.
-export function createAuth({ db, workos, textCodes = null, mobileFor = async (subject, email) => (await profileMobile(db, subject)) ?? invitationMobile(db, email) }) {
+// who has not joined yet, the number on their invitation (members.invitationMobile), or on the admin's invitation
+// to start a company (company-invites.js). `email` is always one the sign-in service has confirmed (callback
+// refuses unverified addresses), which both invitation matches rely on.
+const firstMobile = async (db, subject, email) => (await profileMobile(db, subject))
+  ?? (await invitationMobile(db, email))
+  ?? e164((await pendingCompanyInvite(db, email))?.mobile);
+export function createAuth({ db, workos, textCodes = null, mobileFor = (subject, email) => firstMobile(db, subject, email) }) {
   const fail = (c, reason, status = 403) => {
     const [title, text] = FAILURE_PAGES[reason] ?? FAILURE_PAGES.sign_in_failed;
     c.header('Cache-Control', 'no-store');

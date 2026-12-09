@@ -60,7 +60,7 @@ import { r2Storage } from './services/storage.js';
 
 export default {
   async fetch(request, env, ctx) {
-    if (!env.DATABASE_URL) return new Response('Metivo is not configured.', { status: 503 });
+    if (!env.DATABASE_URL) return new Response('Tectura is not configured.', { status: 503 });
     const db = poolDb(new Pool({ connectionString: env.DATABASE_URL }));
     try {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });

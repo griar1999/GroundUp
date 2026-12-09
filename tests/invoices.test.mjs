@@ -61,7 +61,7 @@ test('automatic: a project manager checks the step off and the invoice goes to t
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].to, ['pat@client.example']);
   assert.equal(sent[0].subject, 'Invoice 1001 for UPS 6626: $90,000.00');
-  assert.match(sent[0].from, /^Alpha Builders via Metivo </);
+  assert.match(sent[0].from, /^Alpha Builders via Tectura </);
   assert.equal(sent[0].reply_to, 'alice@example.com');
   // The private link opens the invoice without a login, and nothing else does.
   const token = sent[0].text.match(/\/invoice#([\w-]+)/)[1];

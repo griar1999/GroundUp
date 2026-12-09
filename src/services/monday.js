@@ -370,7 +370,7 @@ export async function copyFiles(deps, ctx, limit = 6) {
             fileId = (await addFile(tx, ctx, { kind: 'job', id: file.projectId }, { folder: file.folder, fileName: file.fileName, bytes }, deps.files)).id;
           } catch (err) {
             if (!(err instanceof HttpError) || err.status >= 500) throw err;
-            problem = err.code === 'invalid_file' ? 'Not a kind of file Metivo keeps' : 'Could not be added';
+            problem = err.code === 'invalid_file' ? 'Not a kind of file Tectura keeps' : 'Could not be added';
           }
         }
         await tx.query('UPDATE monday_files SET file_id = $2, problem = $3 WHERE asset_id = $1', [file.assetId, fileId, problem]);

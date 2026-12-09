@@ -8352,7 +8352,7 @@ function mailCard(path, subject = '', opts = {}) {
 // being read. Search is Gmail's own. Opening a conversation marks it read; archive, Trash,
 // star, unread and filing under a job change Gmail and the index together. Only people who
 // run jobs (projects.edit) have it, and each sees only their own mailbox.
-const MAIL_FOLDERS = [['inbox', 'Inbox'], ['starred', 'Starred'], ['sent', 'Sent'], ['drafts', 'Drafts'], ['all', 'All'], ['trash', 'Trash']];
+const MAIL_FOLDERS = [['inbox', 'Inbox'], ['unread', 'Unread'], ['starred', 'Starred'], ['sent', 'Sent'], ['drafts', 'Drafts'], ['all', 'All'], ['trash', 'Trash']];
 const mailView = { folder: 'inbox', q: '' };
 let mailTimer = null;
 
@@ -8362,6 +8362,42 @@ function mailWhen(iso) {
   const now = new Date();
   if (at.toDateString() === now.toDateString()) return at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   return at.toLocaleDateString(undefined, at.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+/**
+ * Two-way swipe on a list row (Mail): drag right past a third of the row (or 110px) to run `onRight` (delete,
+ * red behind the row), left to run `onLeft` (archive, green). A short drag springs back. A drag never counts as
+ * a tap, so the row's link does not open. Pointer events, so it works with a finger or a mouse.
+ */
+function mailSwipe(row, onRight, onLeft) {
+  const wrap = el('div', { class: 'mail-swipe' },
+    el('span', { class: 'ms-right', 'aria-hidden': 'true' }, icon('trash'), 'Delete'),
+    el('span', { class: 'ms-left', 'aria-hidden': 'true' }, 'Archive', icon('archive')),
+    row);
+  let from = null; let dx = 0; let sideways = null; let dragged = false;
+  const place = (x, glide) => { row.style.transition = glide ? 'transform .18s ease' : 'none'; row.style.transform = x ? `translateX(${x}px)` : ''; wrap.dataset.dir = x > 0 ? 'right' : x < 0 ? 'left' : ''; };
+  row.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; from = { x: e.clientX, y: e.clientY }; dx = 0; sideways = null; dragged = false; });
+  row.addEventListener('pointermove', (e) => {
+    if (!from) return;
+    const mx = e.clientX - from.x; const my = e.clientY - from.y;
+    if (sideways === null && (Math.abs(mx) > 8 || Math.abs(my) > 8)) { sideways = Math.abs(mx) > Math.abs(my); if (sideways) row.setPointerCapture(e.pointerId); }
+    if (!sideways) return;
+    dragged = true; dx = mx; place(dx, false);
+  });
+  const end = () => {
+    if (!from) return;
+    from = null;
+    if (!sideways) return;
+    const far = Math.min(110, wrap.getBoundingClientRect().width / 3);
+    if (dx > far) { place(wrap.getBoundingClientRect().width, true); setTimeout(() => { place(0, false); onRight(); }, 180); }
+    else if (dx < -far) { place(-wrap.getBoundingClientRect().width, true); setTimeout(() => { place(0, false); onLeft(); }, 180); }
+    else place(0, true);
+  };
+  row.addEventListener('pointerup', end);
+  row.addEventListener('pointercancel', () => { from = null; place(0, true); });
+  // A drag is not a tap: the link stays closed.
+  row.addEventListener('click', (e) => { if (dragged) { e.preventDefault(); e.stopPropagation(); dragged = false; } }, true);
+  return wrap;
 }
 
 async function mailScreen(me, id) {
@@ -8374,7 +8410,21 @@ async function mailScreen(me, id) {
   const chips = el('span', { class: 'filter-slot' });
   let shown = [];
   let more = false;
-  const row = (t) => el(
+  // Swiping a conversation: to the right deletes it (Gmail's trash), to the left archives it; Undo brings it back
+  // for a few seconds (undoable). Not in Trash, where neither applies.
+  const act = (t, node, action, words) => {
+    const wrap = node.closest('.mail-swipe') ?? node;
+    wrap.hidden = true;
+    undoable(`mail:${t.id}`, `${words} "${(t.subject || 'No subject').slice(0, 40)}"`, async () => {
+      await api('PATCH', `/api/mail/threads/${encodeURIComponent(t.id)}`, { action });
+      shown = shown.filter((x) => x.id !== t.id);
+    }, () => { wrap.hidden = false; });
+  };
+  const row = (t) => {
+    const node = mailRow(t);
+    return mailView.folder === 'trash' && !mailView.q ? node : mailSwipe(node, () => act(t, node, 'trash', 'Deleted'), () => act(t, node, 'archive', 'Archived'));
+  };
+  const mailRow = (t) => el(
     'a',
     { class: t.unread ? 'mail-row unread' : 'mail-row', href: `#/mail/${encodeURIComponent(t.id)}` },
     el('span', { class: 'mail-who' }, t.senders || 'No sender', t.count > 1 && el('small', {}, ` ${t.count}`)),
@@ -8386,14 +8436,14 @@ async function mailScreen(me, id) {
   const draw = (got) => {
     mailBadge.unread = got.counts.inbox;
     mailBadge.at = Date.now();
-    const counted = (key, label) => (key === 'inbox' && got.counts.inbox > 0 ? `${label} (${got.counts.inbox})` : key === 'drafts' && got.counts.drafts > 0 ? `${label} (${got.counts.drafts})` : label);
+    const counted = (key, label) => (key === 'inbox' && got.counts.inbox > 0 ? `${label} (${got.counts.inbox})` : key === 'unread' && got.counts.unread > 0 ? `${label} (${got.counts.unread})` : key === 'drafts' && got.counts.drafts > 0 ? `${label} (${got.counts.drafts})` : label);
     chips.replaceChildren(filterIcon('Folder', MAIL_FOLDERS.map(([key, label]) => [key, counted(key, label)]), mailView.folder, (key) => { mailView.folder = key; mailView.q = ''; search.value = ''; load(); }));
     // The box's placeholder names the folder showing.
     search.placeholder = `Search ${counted(mailView.folder, MAIL_FOLDERS.find(([k]) => k === mailView.folder)?.[1] ?? 'mail').toLowerCase()}`;
     list.replaceChildren(...(!got.connected
       ? [el('a', { class: 'js-row rp-row', href: '#/settings/connections/gmail' }, el('span', { class: 'js-words' }, 'Connect Gmail'), icon('chevDown'))]
       : [
-        ...shown.map(row),
+        ...shown.filter((t) => !gone.has(`mail:${t.id}`)).map(row),
         shown.length === 0 && el('p', { class: 'meta' }, reading ? 'Reading your mailbox…' : mailView.q ? 'No mail matches.' : 'No mail here.'),
         more && iconButton('down', 'Show older mail', { class: 'mail-more', onclick: () => load(shown[shown.length - 1].at) }),
       ].filter(Boolean)));

@@ -107,7 +107,7 @@ test('the index follows Gmail and the list is cut by folder', async () => {
 
   const inbox = (await call('alice', 'GET', '/api/mail?folder=inbox')).body;
   assert.deepEqual(inbox.threads.map((t) => t.id), ['t1', 't3']);
-  assert.deepEqual(inbox.counts, { inbox: 2, drafts: 1 });
+  assert.deepEqual(inbox.counts, { inbox: 2, unread: 2, drafts: 1 });
   const first = inbox.threads[0];
   assert.deepEqual([first.subject, first.senders, first.snippet, first.count, first.unread, first.starred, first.hasAttachment, first.projectId, first.jobName],
     ['UPS 6626 floor schedule', 'Eddie Sample, me', 'Perfect, thank you', 3, true, false, true, job.id, 'UPS 6626']);
@@ -196,7 +196,7 @@ test('an index is private to its person; crew and other companies get nothing; d
   await connect('alice');
   await syncAll('alice');
   // Pam runs jobs in the same company: she sees none of Alice's mail and cannot open or change it.
-  assert.deepEqual((await call('pam', 'GET', '/api/mail')).body, { connected: false, threads: [], more: false, counts: { inbox: 0, drafts: 0 } });
+  assert.deepEqual((await call('pam', 'GET', '/api/mail')).body, { connected: false, threads: [], more: false, counts: { inbox: 0, unread: 0, drafts: 0 } });
   assert.deepEqual((await call('pam', 'GET', '/api/mail/count')).body, { unread: 0 });
   assert.equal((await call('pam', 'GET', '/api/mail/threads/t1')).status, 409);
   assert.equal((await call('pam', 'PATCH', '/api/mail/threads/t1', { action: 'trash' })).status, 404);

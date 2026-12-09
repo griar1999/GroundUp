@@ -2286,17 +2286,63 @@ function jobsTable(title, list, ctx) {
     if (!opened) return [row];
     return [row, el('tr', { class: 'sub' }, el('td', { colspan: String(columns + 1) }, jobGrid(job, money, may, redraw, estimate)))];
   });
-  return el(
+  const table = el(
     'section',
     { class: 'jb-panel', 'aria-label': title },
     el('h2', { class: 'jb-title' }, el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`), el('span', { class: 'spacer' }), iconButton('filter', 'Choose columns', { class: 'jb-cols', onclick: () => columnsSheet(redraw) })),
     el(
       'table',
       { class: 'jb' },
-      el('thead', {}, el('tr', {}, el('th', { class: 'grip' }), el('th', { class: 'left' }, 'Job'), JOB_COLUMNS.filter(([key]) => col(key)).map(([, words]) => el('th', {}, words)), el('th', {}))),
+      el('thead', {}, el('tr', {}, el('th', { class: 'grip' }), sizedHead(title, 'job', 'Job', 'left'), JOB_COLUMNS.filter(([key]) => col(key)).map(([key, words]) => sizedHead(title, key, words)), el('th', { class: 'acts' }))),
       el('tbody', {}, rows),
     ),
   );
+  return table;
+}
+
+// --- Column widths on the computer's jobs tables -------------------------------------
+// Each status section's table keeps its own column widths, dragged from the edge of a column heading (or set with
+// the arrow keys on that edge), remembered on this device by section name. Double-clicking an edge forgets that
+// column's width. The table stays as wide as its card and the columns without a width share what is left.
+// Widths are set through the style object: the live site allows no style attributes.
+const COLW_KEY = 'tectura.colWidths';
+const colWidths = (section) => { try { return JSON.parse(localStorage.getItem(COLW_KEY) || '{}')[section] ?? {}; } catch { return {}; } };
+function saveColWidth(section, key, px) {
+  let all = {};
+  try { all = JSON.parse(localStorage.getItem(COLW_KEY) || '{}'); } catch { /* starts empty */ }
+  const mine = { ...(all[section] ?? {}) };
+  if (px === null) delete mine[key]; else mine[key] = Math.round(px);
+  all[section] = mine;
+  localStorage.setItem(COLW_KEY, JSON.stringify(all));
+}
+/** A column heading with a drag handle on its right edge. */
+function sizedHead(section, key, words, cls = '') {
+  const th = el('th', { class: `${cls} sizable`.trim(), 'data-col': key }, words);
+  const width = colWidths(section)[key];
+  if (width) th.style.width = `${width}px`;
+  const set = (px) => { const w = Math.max(60, Math.min(800, px)); th.style.width = `${w}px`; return w; };
+  const handle = el('span', {
+    class: 'col-resize', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': `Width of ${words} in ${section}`, title: 'Drag to change the width; double-click to reset',
+    onpointerdown: (e) => {
+      e.preventDefault(); e.stopPropagation();
+      // Only the dragged column gets a width; the table keeps the full width and the other columns share the rest,
+      // so nothing is pushed out of sight.
+      const from = e.clientX; const start = th.getBoundingClientRect().width;
+      handle.setPointerCapture(e.pointerId);
+      const move = (m) => set(start + m.clientX - from);
+      const up = (u) => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); saveColWidth(section, key, set(start + u.clientX - from)); };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+    },
+    ondblclick: (e) => { e.stopPropagation(); th.style.width = ''; saveColWidth(section, key, null); },
+    onkeydown: (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      saveColWidth(section, key, set(th.getBoundingClientRect().width + (e.key === 'ArrowRight' ? 16 : -16)));
+    },
+  });
+  th.append(handle);
+  return th;
 }
 
 /**

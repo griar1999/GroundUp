@@ -2283,9 +2283,9 @@ function jobsTable(title, list, ctx) {
         job.taskCount > 0 && el('span', { class: 'cnt' }, `${job.doneCount} of ${job.taskCount}`))),
       col('date') && el('td', {}, job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
       // Every client has either a PM or a project coordinator: with no PM, the coordinator is shown, marked PC.
-      col('pm') && el('td', { class: 'wrap' }, job.clientPm || (job.coordinatorName ? [job.coordinatorName, ' ', el('span', { class: 'pc-tag', title: 'Project coordinator' }, 'PC')] : el('span', { class: 'dash' }, '—'))),
+      col('pm') && el('td', {}, job.clientPm || (job.coordinatorName ? [job.coordinatorName, ' ', el('span', { class: 'pc-tag', title: 'Project coordinator' }, 'PC')] : el('span', { class: 'dash' }, '—'))),
       // The city alone: the state is on the job's own screen and only widened this column.
-      col('city') && el('td', { class: 'wrap' }, job.city || el('span', { class: 'dash' }, '—')),
+      col('city') && el('td', {}, job.city || el('span', { class: 'dash' }, '—')),
       col('signature') && filled(job, 'Signature', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
       col('payment') && payCell,
       col('phase') && filled(job, 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId')),
@@ -2295,9 +2295,16 @@ function jobsTable(title, list, ctx) {
     if (!opened) return [row];
     return [row, el('tr', { class: 'sub' }, el('td', { colspan: String(columns + 1) }, jobGrid(job, money, may, redraw, estimate)))];
   });
+  // A cell cut short with "…" shows its whole text on hover: the tooltip is set the first time the pointer is over
+  // it, and only where the text does not fit (never wrapped, owner 2026-12-09).
+  const fullOnHover = (e) => {
+    for (let node = e.target; node && node.tagName !== 'TR'; node = node.parentElement) {
+      if (node.scrollWidth > node.clientWidth + 1) { if (!node.title) node.title = node.textContent.replace(/\s+/g, ' ').trim(); return; }
+    }
+  };
   const table = el(
     'section',
-    { class: 'jb-panel', 'aria-label': title },
+    { class: 'jb-panel', 'aria-label': title, onmouseover: fullOnHover, oncolresize: () => fitJobsTable(table) },
     el('h2', { class: 'jb-title' }, el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`), el('span', { class: 'spacer' }), iconButton('filter', 'Choose columns', { class: 'jb-cols', onclick: () => columnsSheet(redraw) })),
     el(
       'table',
@@ -2306,7 +2313,38 @@ function jobsTable(title, list, ctx) {
       el('tbody', {}, rows),
     ),
   );
+  // Fit again whenever the card changes width (window resized, menu shown); the first call comes once it is on screen.
+  new ResizeObserver(() => fitJobsTable(table)).observe(table);
   return table;
+}
+
+/**
+ * Never wrapped: lays the jobs table out by its content and, only if that is wider than its card, trims the widest
+ * columns first, down to one common cap, so short values (dates, cities, dashes) stay whole and only long text ends
+ * in "…" rather than wrapping. The drag handle and icon columns keep their width. A column width the person dragged
+ * counts as that column's content width.
+ */
+function fitJobsTable(panel) {
+  const table = panel.querySelector(':scope > table.jb');
+  const ths = table ? [...table.tHead.rows[0].cells] : [];
+  if (!ths.length || !panel.clientWidth) return;
+  table.style.setProperty('table-layout', 'auto');
+  for (const th of ths) if (th.dataset.col) th.style.width = th.dataset.userWidth ? `${th.dataset.userWidth}px` : '';
+  const room = panel.clientWidth;
+  if (table.offsetWidth <= room + 1) return;
+  const natural = ths.map((th) => th.getBoundingClientRect().width);
+  const stays = ths.map((th) => !th.dataset.col);
+  const kept = natural.reduce((s, w, i) => s + (stays[i] ? w : 0), 0);
+  // The cap: the largest value such that every column at min(its width, weight x cap) fits the room left. The job
+  // name weighs most, so it stays readable longest; the date and the next step a little more than the rest.
+  const WEIGHT = { job: 2.2, next: 1.3, pm: 1.2, date: 1.15 };
+  const weight = ths.map((th) => WEIGHT[th.dataset.col] ?? 1);
+  const fill = (cap) => natural.reduce((s, w, i) => s + (stays[i] ? 0 : Math.min(w, weight[i] * cap)), 0);
+  let lo = 30;
+  let hi = Math.max(...natural);
+  for (let k = 0; k < 30; k += 1) { const mid = (lo + hi) / 2; if (fill(mid) <= room - kept) lo = mid; else hi = mid; }
+  ths.forEach((th, i) => { th.style.width = `${Math.floor(stays[i] ? natural[i] : Math.min(natural[i], weight[i] * lo))}px`; });
+  table.style.setProperty('table-layout', 'fixed');
 }
 
 // --- Column widths on the computer's jobs tables -------------------------------------
@@ -2326,10 +2364,12 @@ function saveColWidth(section, key, px) {
 }
 /** A column heading with a drag handle on its right edge. */
 function sizedHead(section, key, words, cls = '') {
-  const th = el('th', { class: `${cls} sizable`.trim(), 'data-col': key }, words);
+  const th = el('th', { class: `${cls} sizable`.trim(), 'data-col': key }, el('span', { class: 'th-words' }, words));
   const width = colWidths(section)[key];
-  if (width) th.style.width = `${width}px`;
-  const set = (px) => { const w = Math.max(60, Math.min(800, px)); th.style.width = `${w}px`; return w; };
+  if (width) { th.style.width = `${width}px`; th.dataset.userWidth = String(width); }
+  // After a drag, the table fits itself to its card again (fitJobsTable).
+  const refit = () => th.dispatchEvent(new Event('colresize', { bubbles: true }));
+  const set = (px) => { const w = Math.max(60, Math.min(800, px)); th.style.width = `${w}px`; th.dataset.userWidth = String(w); return w; };
   const handle = el('span', {
     class: 'col-resize', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': `Width of ${words} in ${section}`, title: 'Drag to change the width; double-click to reset',
     onpointerdown: (e) => {
@@ -2339,15 +2379,16 @@ function sizedHead(section, key, words, cls = '') {
       const from = e.clientX; const start = th.getBoundingClientRect().width;
       handle.setPointerCapture(e.pointerId);
       const move = (m) => set(start + m.clientX - from);
-      const up = (u) => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); saveColWidth(section, key, set(start + u.clientX - from)); };
+      const up = (u) => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); saveColWidth(section, key, set(start + u.clientX - from)); refit(); };
       handle.addEventListener('pointermove', move);
       handle.addEventListener('pointerup', up);
     },
-    ondblclick: (e) => { e.stopPropagation(); th.style.width = ''; saveColWidth(section, key, null); },
+    ondblclick: (e) => { e.stopPropagation(); th.style.width = ''; delete th.dataset.userWidth; saveColWidth(section, key, null); refit(); },
     onkeydown: (e) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
       saveColWidth(section, key, set(th.getBoundingClientRect().width + (e.key === 'ArrowRight' ? 16 : -16)));
+      refit();
     },
   });
   th.append(handle);

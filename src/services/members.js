@@ -3,6 +3,10 @@
 // Serves /api/members and /api/invitations in src/app.js.
 // Reads/writes: memberships, users, invitations, audit_log.
 //
+// An invitation to the company's own people needs a mobile number as well as an e-mail (0057): the link can go
+// by text, the first sign-in code is texted to that number (src/auth/routes.js, invitationMobile below), and the
+// number becomes the new member's Team profile mobile when they accept. Outside collaborators may leave it empty.
+//
 // Who may do what: every member can see the member list; only owners change
 // roles, titles, permission grants and job scope, disable people or invite. The API checks this first (permissions.js)
 // and row-level security enforces it again in the database.
@@ -16,6 +20,7 @@ import { HttpError, isUniqueViolation } from '../errors.js';
 import { ROLES, normalizeGrants } from '../permissions.js';
 import { recordAudit } from './audit.js';
 import { upsertUser } from './companies.js';
+import { e164 } from './sms.js';
 
 // Long enough to forward to a crew member and have them act on it over a
 // weekend, short enough that a forgotten link stops working.
@@ -117,11 +122,16 @@ export async function updateMember(tx, ctx, membershipId, { role, status, title,
  * Creates an invitation and returns the one-time token. The token is shown to
  * the caller once and only its hash is stored.
  */
-export async function createInvitation(tx, ctx, { email, role, jobScope = 'all', projectId = null }) {
+export async function createInvitation(tx, ctx, { email, role, jobScope = 'all', projectId = null, mobile = '' }) {
   if (!JOB_SCOPES.includes(jobScope)) throw new HttpError(400, 'invalid_job_scope');
   const cleanEmail = String(email ?? '').trim().toLowerCase();
   if (!EMAIL.test(cleanEmail) || cleanEmail.length > 254) throw new HttpError(400, 'invalid_email');
   if (!ROLES.includes(role)) throw new HttpError(400, 'invalid_role');
+  // Stored dialable (+15035550100) so the invitation text and sign-in codes can use it as it is.
+  const typed = String(mobile ?? '').trim();
+  const cleanMobile = typed ? e164(typed) : '';
+  if (cleanMobile === null) throw new HttpError(400, 'invalid_mobile', 'Enter a mobile number with its area code.');
+  if (!cleanMobile && role !== 'guest') throw new HttpError(400, 'mobile_required', 'Enter their mobile number.');
   // Invitations are e-mails sent in Metivo's name to any address, so a company gets 30 a day: plenty for a real
   // team, too few for anyone who signs up to send unwanted mail through us.
   if ((await tx.query("SELECT count(*)::int AS n FROM invitations WHERE created_at > now() - interval '24 hours'")).rows[0].n >= 30) throw new HttpError(429, 'too_many_invitations', 'That is the most invitations for one day. Send the rest tomorrow.');
@@ -137,10 +147,10 @@ export async function createInvitation(tx, ctx, { email, role, jobScope = 'all',
   await tx.query('DELETE FROM invitations WHERE lower(email) = $1 AND accepted_at IS NULL', [cleanEmail]);
   const token = newToken();
   const { rows } = await tx.query(
-    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope, project_id)
-     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7, $8)
-     RETURNING id, email, role, expires_at AS "expiresAt", job_scope AS "jobScope", project_id AS "projectId"`,
-    [ctx.companyId, cleanEmail, role, await sha256Hex(token), ctx.userId, INVITATION_DAYS, role === 'guest' ? 'assigned' : role === 'crew' ? jobScope : 'all', jobId],
+    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope, project_id, mobile)
+     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7, $8, $9)
+     RETURNING id, email, role, expires_at AS "expiresAt", job_scope AS "jobScope", project_id AS "projectId", mobile`,
+    [ctx.companyId, cleanEmail, role, await sha256Hex(token), ctx.userId, INVITATION_DAYS, role === 'guest' ? 'assigned' : role === 'crew' ? jobScope : 'all', jobId, cleanMobile],
   );
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invitation.created', target: cleanEmail, detail: { role } });
   return { ...rows[0], token };
@@ -148,7 +158,7 @@ export async function createInvitation(tx, ctx, { email, role, jobScope = 'all',
 
 export async function listInvitations(tx) {
   const { rows } = await tx.query(
-    `SELECT id, email, role, job_scope AS "jobScope", expires_at AS "expiresAt", created_at AS "createdAt",
+    `SELECT id, email, mobile, role, job_scope AS "jobScope", expires_at AS "expiresAt", created_at AS "createdAt",
             (SELECT p.name FROM projects p WHERE p.id = invitations.project_id) AS "jobName"
        FROM invitations WHERE accepted_at IS NULL AND expires_at > now() ORDER BY created_at DESC`,
   );
@@ -163,13 +173,13 @@ export async function listInvitations(tx) {
 export async function resendInvitation(tx, ctx, invitationId) {
   // The table allows adding and removing invitations but not changing one (0001), so the
   // pending invitation is replaced by a new one with the same role and jobs.
-  const old = (await tx.query('DELETE FROM invitations WHERE id = $1 AND accepted_at IS NULL RETURNING email, role, job_scope, project_id', [invitationId])).rows[0];
+  const old = (await tx.query('DELETE FROM invitations WHERE id = $1 AND accepted_at IS NULL RETURNING email, role, job_scope, project_id, mobile', [invitationId])).rows[0];
   if (!old) throw new HttpError(404, 'invitation_not_found');
   const token = newToken();
   const { rows } = await tx.query(
-    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope, project_id)
-     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7, $8) RETURNING id, email, role`,
-    [ctx.companyId, old.email, old.role, await sha256Hex(token), ctx.userId, INVITATION_DAYS, old.job_scope, old.project_id],
+    `INSERT INTO invitations (company_id, email, role, token_hash, invited_by, expires_at, job_scope, project_id, mobile)
+     VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6), $7, $8, $9) RETURNING id, email, role, mobile`,
+    [ctx.companyId, old.email, old.role, await sha256Hex(token), ctx.userId, INVITATION_DAYS, old.job_scope, old.project_id, old.mobile],
   );
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invitation.resent', target: rows[0].email });
   return { ...rows[0], token };
@@ -198,7 +208,7 @@ export async function acceptInvitation(db, session, token) {
   return withSystem(db, async (tx) => {
     const inv = (
       await tx.query(
-        `SELECT id, company_id, email, role, job_scope, project_id FROM invitations
+        `SELECT id, company_id, email, role, job_scope, project_id, mobile FROM invitations
           WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now() FOR UPDATE`,
         [tokenHash],
       )
@@ -207,7 +217,9 @@ export async function acceptInvitation(db, session, token) {
 
     const user = await upsertUser(tx, session);
     try {
-      await tx.query('INSERT INTO memberships (company_id, user_id, role, job_scope) VALUES ($1, $2, $3, $4)', [inv.company_id, user.id, inv.role, inv.job_scope]);
+      // The invited mobile becomes their Team profile number. Texting alerts stays off (sms_ok) until they or the
+      // owner turn it on: being invited is not agreeing to job texts.
+      await tx.query('INSERT INTO memberships (company_id, user_id, role, job_scope, mobile) VALUES ($1, $2, $3, $4, $5)', [inv.company_id, user.id, inv.role, inv.job_scope, inv.mobile ?? '']);
     } catch (err) {
       if (isUniqueViolation(err)) throw new HttpError(409, 'already_member', 'You are already a member of this company.');
       throw err;
@@ -220,4 +232,22 @@ export async function acceptInvitation(db, session, token) {
     await recordAudit(tx, { companyId: inv.company_id, actorUserId: user.id, action: 'invitation.accepted', target: inv.email, detail: { role: inv.role } });
     return { companyId: inv.company_id, role: inv.role };
   });
+}
+
+/**
+ * The mobile number on a pending invitation for this e-mail, for the very first sign-in, before the person is a
+ * member and has a Team profile number (src/auth/routes.js). Runs with withSystem because they belong to no company
+ * yet. Security: the e-mail must be one the sign-in service has confirmed (the caller checks email_verified), the
+ * same rule acceptInvitation relies on, so nobody can have a code sent to an invited number by claiming its e-mail.
+ * The newest live invitation wins. @returns {Promise<string|null>} +15035550100, or null
+ */
+export async function invitationMobile(db, email) {
+  const clean = String(email ?? '').trim().toLowerCase();
+  if (!clean) return null;
+  const row = await withSystem(db, async (tx) => (await tx.query(
+    `SELECT mobile FROM invitations WHERE lower(email) = $1 AND accepted_at IS NULL AND expires_at > now() AND mobile <> ''
+      ORDER BY created_at DESC LIMIT 1`,
+    [clean],
+  )).rows[0]);
+  return row ? e164(row.mobile) : null;
 }

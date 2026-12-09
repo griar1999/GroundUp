@@ -24,7 +24,7 @@ async function setup(env = { CONNECTIONS_KEY: KEY, DROPBOX_CLIENT_ID: 'id', DROP
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   for (const [who, role] of [['pam', 'pm'], ['carl', 'crew']]) {
-    const inv = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role })).body;
+    const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: `${who}@example.com`, role })).body;
     await call(who, 'POST', '/api/invitations/accept', { token: inv.token });
   }
   const back = async (user, query) => { const res = await app.request(`/api/connections/callback?${query}`, { headers: { 'x-test-user': user }, redirect: 'manual' }); return res.headers.get('location'); };
@@ -134,7 +134,7 @@ test('only the owner (or someone granted it) connects, re-points or disconnects 
   const db = await freshDb();
   const { call } = testApp(db, { alice: person('alice'), olga: person('olga') });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'olga@example.com', role: 'office' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'olga@example.com', role: 'office' })).body;
   await call('olga', 'POST', '/api/invitations/accept', { token: inv.token });
   // Dropbox and Google Drive receive contract files, the spreadsheet and QuickBooks fill the money ledgers:
   // whose account that is must not be the office's to choose.

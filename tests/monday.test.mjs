@@ -72,7 +72,7 @@ async function setup() {
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   for (const [who, role] of [['pam', 'pm'], ['olga', 'office']]) {
-    const invite = (await call('alice', 'POST', '/api/invitations', { email: `${who}@example.com`, role })).body;
+    const invite = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: `${who}@example.com`, role })).body;
     await call(who, 'POST', '/api/invitations/accept', { token: invite.token });
   }
   const connect = async (user) => {

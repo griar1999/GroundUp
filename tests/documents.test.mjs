@@ -19,7 +19,7 @@ async function setup() {
   const { app, call } = testApp(db, sessions);
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'crew' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626' })).body;
   // The client has no session at all: no test-user header.

@@ -12,7 +12,7 @@ async function setup() {
   const { call } = testApp(db, { alice: person('alice'), bob: person('bob'), dana: person('dana') });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'crew' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626', jobNumber: '2318' })).body;
   return { db, call, job };

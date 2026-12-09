@@ -48,7 +48,7 @@ async function setup() {
   const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam') }, { connectors });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'pam@example.com', role: 'pm' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'pam@example.com', role: 'pm' })).body;
   await call('pam', 'POST', '/api/invitations/accept', { token: inv.token });
   const state = new URL((await call('alice', 'POST', '/api/connections/quickbooks/connect')).body.url).searchParams.get('state');
   await app.request(`/api/connections/callback?state=${state}&code=good&realmId=999`, { headers: { 'x-test-user': 'alice' }, redirect: 'manual' });

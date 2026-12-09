@@ -17,9 +17,9 @@ async function setup() {
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   const jobA = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626', clientName: 'UPS Store' })).body;
   const jobB = (await call('alice', 'POST', '/api/projects', { name: 'Little Caesars' })).body;
-  const crew = (await call('alice', 'POST', '/api/invitations', { email: 'carl@example.com', role: 'crew' })).body;
+  const crew = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
   await call('carl', 'POST', '/api/invitations/accept', { token: crew.token });
-  const guest = (await call('alice', 'POST', '/api/invitations', { email: 'gina@example.com', role: 'guest', projectId: jobA.id })).body;
+  const guest = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'gina@example.com', role: 'guest', projectId: jobA.id })).body;
   await call('gina', 'POST', '/api/invitations/accept', { token: guest.token });
   // Uploads are raw bytes, with the folder and name in the address.
   const put = async (user, base, folder, name = 'a.pdf', bytes = PDF) => {
@@ -89,7 +89,7 @@ test('client files are for money people; job counts follow what each person may 
   assert.deepEqual(seen.jobs.map((j) => [j.name, j.folder, j.n]).sort(), [['UPS 6626', 'bids', 1], ['UPS 6626', 'plans', 1]]);
 
   // A project manager runs jobs but does not see money.
-  const { body: inv } = await call('alice', 'POST', '/api/invitations', { email: 'bob@example.com', role: 'pm' });
+  const { body: inv } = await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'bob@example.com', role: 'pm' });
   await call('bob', 'POST', '/api/invitations/accept', { token: inv.token });
   const alpha = (await call('alice', 'GET', '/api/me')).body.current.companyId;
   const asPm = { 'x-company-id': alpha };

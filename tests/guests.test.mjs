@@ -15,7 +15,7 @@ async function setup() {
   const jobA = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626' })).body;
   const jobB = (await call('alice', 'POST', '/api/projects', { name: 'Little Caesars' })).body;
   await call('alice', 'PUT', `/api/projects/${jobA.id}/money`, { contractAmountCents: 5000000, paymentStatusId: null });
-  const crew = (await call('alice', 'POST', '/api/invitations', { email: 'carl@example.com', role: 'crew' })).body;
+  const crew = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
   await call('carl', 'POST', '/api/invitations/accept', { token: crew.token });
   return { db, call, jobA, jobB };
 }
@@ -23,10 +23,10 @@ async function setup() {
 test('a guest is invited to a job and sees only that job', async () => {
   const { db, call, jobA, jobB } = await setup();
   // A job is required, and it must be one of the company's own.
-  assert.equal((await call('alice', 'POST', '/api/invitations', { email: 'gina@example.com', role: 'guest' })).status, 400);
+  assert.equal((await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'gina@example.com', role: 'guest' })).status, 400);
   const theirs = (await call('bob', 'POST', '/api/projects', { name: 'Their job' })).body;
-  assert.equal((await call('alice', 'POST', '/api/invitations', { email: 'gina@example.com', role: 'guest', projectId: theirs.id })).status, 400);
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'gina@example.com', role: 'guest', projectId: jobA.id, jobScope: 'all' })).body;
+  assert.equal((await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'gina@example.com', role: 'guest', projectId: theirs.id })).status, 400);
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'gina@example.com', role: 'guest', projectId: jobA.id, jobScope: 'all' })).body;
   assert.equal(inv.jobScope, 'assigned');
   assert.equal((await call('alice', 'GET', '/api/invitations')).body[0].jobName, 'UPS 6626');
   assert.equal((await call('gina', 'POST', '/api/invitations/accept', { token: inv.token })).body.role, 'guest');
@@ -63,7 +63,7 @@ test('a guest is invited to a job and sees only that job', async () => {
 
 test('a guest cannot be given extra permissions or a wider view', async () => {
   const { call, jobA } = await setup();
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'gina@example.com', role: 'guest', projectId: jobA.id })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'gina@example.com', role: 'guest', projectId: jobA.id })).body;
   await call('gina', 'POST', '/api/invitations/accept', { token: inv.token });
   const gina = (await call('alice', 'GET', '/api/members')).body.find((m) => m.role === 'guest');
   assert.equal((await call('alice', 'PATCH', `/api/members/${gina.id}`, { grants: ['financials.view'] })).status, 400);

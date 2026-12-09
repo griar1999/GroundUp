@@ -27,7 +27,7 @@ async function setup({ apiKey = 'test-key', ok = true } = {}) {
 
 test('an invitation is emailed with its one-time link', async () => {
   const { call, sent } = await setup();
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'Dana@Example.com', role: 'crew' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'Dana@Example.com', role: 'crew' })).body;
   assert.equal(inv.emailed, true);
   assert.equal(sent.length, 1);
   const mail = sent[0];
@@ -49,7 +49,7 @@ test('an invitation is emailed with its one-time link', async () => {
 test('without a key, or when Resend fails, the work is still saved and the link returned', async () => {
   for (const options of [{ apiKey: '' }, { ok: false }]) {
     const { call, sent } = await setup(options);
-    const inv = await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' });
+    const inv = await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'crew' });
     assert.equal(inv.status, 200);
     assert.equal(inv.body.emailed, false);
     assert.ok(inv.body.token);

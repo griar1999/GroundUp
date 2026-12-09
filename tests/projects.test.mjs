@@ -16,7 +16,7 @@ async function setup() {
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   // Dana is crew at Alpha.
-  const inv = (await call('alice', 'POST', '/api/invitations', { email: 'dana@example.com', role: 'crew' })).body;
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'dana@example.com', role: 'crew' })).body;
   await call('dana', 'POST', '/api/invitations/accept', { token: inv.token });
   const phases = async (user) => (await call(user, 'GET', '/api/settings/statuses')).body.filter((s) => s.kind === 'phase');
   const ctxFor = async (user) => {
@@ -445,9 +445,9 @@ test('a crew member can be limited to assigned jobs, in the API and in the datab
   assert.equal((await call('dana', 'GET', '/api/projects')).body.length, 2);
 
   // The choice is made when inviting, and only ever limits crew.
-  const sessions = (await call('alice', 'POST', '/api/invitations', { email: 'eve@example.com', role: 'crew', jobScope: 'assigned' })).body;
+  const sessions = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'eve@example.com', role: 'crew', jobScope: 'assigned' })).body;
   assert.equal(sessions.jobScope, 'assigned');
-  assert.equal((await call('alice', 'POST', '/api/invitations', { email: 'pm@example.com', role: 'pm', jobScope: 'assigned' })).body.jobScope, 'all');
+  assert.equal((await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'pm@example.com', role: 'pm', jobScope: 'assigned' })).body.jobScope, 'all');
   // An owner marked "assigned" by mistake still sees everything.
   const aliceMember = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'alice@example.com');
   await call('alice', 'PATCH', `/api/members/${aliceMember.id}`, { jobScope: 'assigned' });

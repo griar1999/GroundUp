@@ -424,11 +424,14 @@ function companyStep(me, message) {
 // --- Invitations (shared by set-up step 2 and the Team screen) ---------------
 
 /**
- * Email + role + Invite. Calls onCreated(link, email, emailed) after each invitation.
+ * Email + mobile + role + Invite. Calls onCreated(link, email, emailed, texted) after each invitation.
+ * The mobile number is required for the company's own people (the link can go by text, the first sign-in code goes
+ * to it, and it becomes their Team profile number); an outside collaborator may leave it empty.
  * jobs: when given (Team screen), an outside collaborator can be invited to one of them.
  */
 function inviteForm(onCreated, jobs = []) {
   const email = el('input', { type: 'email', name: 'email', required: true, autocomplete: 'off', inputmode: 'email' });
+  const mobile = el('input', { type: 'tel', name: 'mobile', required: true, autocomplete: 'off', inputmode: 'tel', placeholder: '(503) 555-0100' });
   // Crew is the default because most people a contractor invites are crew,
   // and it is the role that can see the least.
   const role = el('select', { name: 'role' }, ['crew', 'pm', 'office', 'owner', ...(jobs.length > 0 ? ['guest'] : [])].map((r) => el('option', { value: r }, ROLE_LABELS[r])));
@@ -439,7 +442,7 @@ function inviteForm(onCreated, jobs = []) {
   // An outside collaborator is invited to one job and sees nothing else.
   const job = el('select', { name: 'projectId' }, jobs.map((j) => el('option', { value: j.id }, j.name)));
   const jobLabel = el('label', { hidden: true }, 'Job', job);
-  role.addEventListener('change', () => { scopeLabel.hidden = role.value !== 'crew'; jobLabel.hidden = role.value !== 'guest'; });
+  role.addEventListener('change', () => { scopeLabel.hidden = role.value !== 'crew'; jobLabel.hidden = role.value !== 'guest'; mobile.required = role.value !== 'guest'; });
   const form = el(
     'form',
     {
@@ -447,12 +450,13 @@ function inviteForm(onCreated, jobs = []) {
       onsubmit: (e) => {
         e.preventDefault();
         submitting(form, async () => {
-          const created = await api('POST', '/api/invitations', { email: email.value, role: role.value, jobScope: role.value === 'crew' ? scope.value : 'all', projectId: role.value === 'guest' ? job.value : undefined });
-          await onCreated(`${location.origin}/invite?token=${created.token}`, created.email, created.emailed);
+          const created = await api('POST', '/api/invitations', { email: email.value, mobile: mobile.value, role: role.value, jobScope: role.value === 'crew' ? scope.value : 'all', projectId: role.value === 'guest' ? job.value : undefined });
+          await onCreated(`${location.origin}/invite?token=${created.token}`, created.email, created.emailed, created.texted);
         });
       },
     },
     el('label', {}, 'Email', email),
+    el('label', {}, 'Mobile', mobile),
     el('label', {}, 'Role', role),
     scopeLabel,
     jobLabel,
@@ -469,11 +473,11 @@ function scopeSelect(value, attrs = {}) {
 }
 
 /** After an invitation is created: nothing when it was e-mailed; otherwise its one-time link with a Copy button. */
-function inviteLink(link, email, emailed) {
+function inviteLink(link, email, emailed, texted) {
   // E-mailed invitations need nothing more from the person: the link is only shown when the
-  // e-mail could not be sent, so the invitation can still reach its recipient.
+  // e-mail could not be sent, so the invitation can still reach its recipient. texted: it also went by text.
   if (emailed) {
-    toast(`Invitation sent to ${email}`);
+    toast(texted ? `Invitation sent to ${email} and by text` : `Invitation sent to ${email}`);
     return el('span', { hidden: true });
   }
   const input = el('input', { class: 'link-box', readonly: true, value: link, 'aria-label': `Invitation link for ${email}`, onfocus: (e) => e.target.select() });
@@ -483,7 +487,7 @@ function inviteLink(link, email, emailed) {
     { class: 'form' },
     // The link is shown once: only a scrambled copy is stored, so it cannot be
     // shown again later.
-    notice(`The e-mail could not be sent. Send this link to ${email}. It works once, only for that address, for 7 days, and will not be shown again.`),
+    notice(texted ? `Sent by text. The e-mail could not be sent; you can also send this link to ${email}. It works once, only for that address, for 7 days, and will not be shown again.` : `The e-mail could not be sent. Send this link to ${email}. It works once, only for that address, for 7 days, and will not be shown again.`),
     input,
     el(
       'div',
@@ -515,8 +519,8 @@ function inviteStep(me) {
   };
   const skip = iconButton('right', 'Skip for now', { onclick: () => finish(`${me.current.companyName} is set up. You can invite people any time from Team.`) });
   const done = iconButton('check', 'Done', { class: 'primary', hidden: true, onclick: () => finish(`${me.current.companyName} is set up.`) });
-  const form = inviteForm((link, email, emailed) => {
-    links.prepend(inviteLink(link, email, emailed));
+  const form = inviteForm((link, email, emailed, texted) => {
+    links.prepend(inviteLink(link, email, emailed, texted));
     form.reset();
     // Once someone has been invited the way forward is "Done", not "Skip".
     skip.hidden = true;
@@ -3125,6 +3129,8 @@ async function editJobScreen(me, id) {
 
 /** A phone number as a link the phone can dial: digits and a leading + only. */
 const telHref = (phone) => `tel:${phone.replace(/(?!^\+)[^0-9]/g, '')}`;
+/** +15035550100 as (503) 555-0100; other countries' numbers stay as stored. */
+const phoneText = (n) => { const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(String(n ?? '')); return m ? `(${m[1]}) ${m[2]}-${m[3]}` : String(n ?? ''); };
 
 /**
  * The Job tab's cards: the job at a glance. Everyone on the job sees it.
@@ -10078,8 +10084,8 @@ function inviteSection(reload, invitations, created, jobs) {
     'section',
     { class: 'card' },
     el('h2', {}, 'Invite someone'),
-    inviteForm((link, email, emailed) => reload({ link, email, emailed }), jobs),
-    created && inviteLink(created.link, created.email, created.emailed),
+    inviteForm((link, email, emailed, texted) => reload({ link, email, emailed, texted }), jobs),
+    created && inviteLink(created.link, created.email, created.emailed, created.texted),
     invitations.length > 0 &&
       el(
         'ul',
@@ -10096,13 +10102,13 @@ function inviteSection(reload, invitations, created, jobs) {
                 el('span', { class: 'inv-chips' }, el('span', { class: 'chip' }, ROLE_LABELS[inv.role] ?? inv.role),
                   inv.role === 'crew' && el('span', { class: 'chip' }, SCOPE_LABELS[inv.jobScope]),
                   inv.jobName && el('span', { class: 'chip' }, inv.jobName)),
-                el('span', { class: 'meta' }, `Pending · expires ${new Date(inv.expiresAt).toLocaleDateString()}`)),
+                el('span', { class: 'meta' }, [inv.mobile && phoneText(inv.mobile), 'Pending', `expires ${new Date(inv.expiresAt).toLocaleDateString()}`].filter(Boolean).join(' · '))),
               // Re-send makes a new link (the old one stops working) and e-mails it; when the
               // e-mail cannot be sent the new link is shown instead, as for a new invitation.
               iconButton('send', `Re-send the invitation to ${inv.email}`, { onclick: async () => {
                 try {
                   const again = await api('POST', `/api/invitations/${inv.id}/resend`);
-                  await reload({ link: `${location.origin}/invite?token=${again.token}`, email: again.email, emailed: again.emailed });
+                  await reload({ link: `${location.origin}/invite?token=${again.token}`, email: again.email, emailed: again.emailed, texted: again.texted });
                 } catch (err) {
                   toast(err.message);
                 }

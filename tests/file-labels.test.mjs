@@ -16,7 +16,7 @@ async function setup() {
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6718' })).body;
-  const crew = (await call('alice', 'POST', '/api/invitations', { email: 'carl@example.com', role: 'crew' })).body;
+  const crew = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
   await call('carl', 'POST', '/api/invitations/accept', { token: crew.token });
   const put = async (user, labels, name = 'a.pdf') => {
     const res = await app.request(`/api/projects/${job.id}/files?labels=${labels.join(',')}&name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'x-test-user': user, 'content-type': 'application/octet-stream' }, body: PDF });

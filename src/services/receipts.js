@@ -95,6 +95,40 @@ export function costMicros(response) {
 }
 
 // What one read is assumed to cost while it is in flight (25 cents, well above a real read), in millionths of a dollar.
+// What the reader returns for a subcontractor quote: per scope item a status and an amount in dollars, plus the
+// quote's own exclusions, duration and total.
+const QUOTE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['items', 'exclusions', 'schedule_weeks', 'total'],
+  properties: {
+    items: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['key', 'status', 'amount'], properties: { key: { type: 'string' }, status: { type: 'string', enum: ['priced', 'excluded', 'not_listed'] }, amount: { type: 'number' } } } },
+    exclusions: { type: 'string' },
+    schedule_weeks: { type: 'integer' },
+    total: { type: 'number' },
+  },
+};
+
+/**
+ * What the reader said about a quote, as a draft bid the office checks before saving: prices in cents by scope key
+ * (null = excluded; an item not listed is left out). A lump-sum quote is put on the first item and flagged, so
+ * the office can split it. Anything odd is dropped, never an error.
+ */
+export function quoteFrom(scope, read) {
+  const keys = new Set(scope.map((x) => x.key));
+  const prices = {};
+  for (const it of Array.isArray(read?.items) ? read.items : []) {
+    if (!keys.has(it?.key)) continue;
+    if (it.status === 'excluded') prices[it.key] = null;
+    else if (it.status === 'priced' && Number(it.amount) >= 0) prices[it.key] = Math.round(Number(it.amount) * 100);
+  }
+  const totalCents = Number(read?.total) > 0 ? Math.round(Number(read.total) * 100) : 0;
+  const lumpSum = !Object.values(prices).some((v) => v !== null) && totalCents > 0 && scope.length > 0;
+  if (lumpSum) prices[scope[0].key] = totalCents;
+  const weeks = Number.isInteger(read?.schedule_weeks) && read.schedule_weeks >= 1 && read.schedule_weeks <= 520 ? read.schedule_weeks : null;
+  return { prices, exclusions: String(read?.exclusions ?? '').trim().slice(0, 2000), scheduleWeeks: weeks, totalCents, lumpSum };
+}
+
 const HOLD_MICROS = 250_000;
 
 /** The Pacific calendar day, which is the day the cap counts by. */
@@ -106,7 +140,7 @@ const pacificDay = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { time
  * read that went ahead (or failed after being paid for) is then added to the company's row for the day.
  * @param sys runs a function as the system role (the usage table is closed to signed-in people)
  */
-export async function readCapped(sys, reader, companyId, bytes, mime) {
+export async function readCapped(sys, reader, companyId, bytes, mime, run = () => reader.read(bytes, mime)) {
   const day = pacificDay();
   const cap = reader.dailyCapMicros ?? 25_000_000;
   // A hold is written BEFORE the read and settled after it, in place of "check, read, then record": requests
@@ -125,7 +159,7 @@ export async function readCapped(sys, reader, companyId, bytes, mime) {
     throw new HttpError(429, 'reader_cap', 'Today’s limit for reading receipts is reached. Type this one in, or try again tomorrow.');
   }
   try {
-    const { costMicros: cost = 0, ...draft } = await reader.read(bytes, mime);
+    const { costMicros: cost = 0, ...draft } = await run();
     await settle(cost, 1);
     return draft;
   } catch (err) {
@@ -157,51 +191,72 @@ export function createReader(env = {}, fetchFn = undefined) {
     // The most reading may cost in one Pacific day, in millionths of a dollar: $25 unless the Worker variable READER_DAILY_CAP_USD says otherwise.
     dailyCapMicros: Math.round((Number(env.READER_DAILY_CAP_USD) > 0 ? Number(env.READER_DAILY_CAP_USD) : 25) * 1_000_000),
     /** @returns the draft receipt read from one picture (see draftFrom) */
-    async read(bytes, mime) {
-      if (!key) throw new HttpError(409, 'reader_off', 'Reading receipts is not set up yet.');
-      if (!READABLE.includes(mime)) throw invalid('Only a picture or a PDF of the receipt can be read.');
-      if (bytes.length > MAX_RECEIPT_BYTES) throw invalid('The file can be up to 5 MB.');
-      // A key that is not tied to one workspace must say which workspace to bill: its id (not a secret) is the
-      // Worker variable ANTHROPIC_WORKSPACE_ID, sent as the anthropic-workspace-id header.
-      const workspace = /^[A-Za-z0-9_-]{6,80}$/.test(String(env.ANTHROPIC_WORKSPACE_ID ?? '').trim()) ? String(env.ANTHROPIC_WORKSPACE_ID).trim() : '';
-      const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), ...(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {}), maxRetries: 1, timeout: 60_000 });
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      const request = {
-        model: 'claude-opus-5-5',
-        max_tokens: 8000,
-        output_config: { effort: 'low', format: { type: 'json_schema', schema: RECEIPT_SCHEMA } },
-        system: 'You read photographed store receipts and invoices for a construction company. Report only what is printed. Do not invent lines; leave out discounts, subtotals, tax and payment lines from the item list. If a value cannot be read, use an empty string or 0.',
-        messages: [{ role: 'user', content: [{ type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: 'Read this receipt.' }] }],
-      };
-      // What went wrong, in words the person can act on. The service's own message is passed on (cut short): it
-      // describes the request, never the key or the picture. Only the kind of failure goes to the log.
-      const explain = (err) => {
-        const said = String(err?.error?.error?.message ?? err?.message ?? '').replace(/\s+/g, ' ').slice(0, 160);
-        console.error(`Receipt reader failed: ${err?.status ?? 'no answer'} ${err?.error?.error?.type ?? err?.name ?? ''}`);
-        if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) return new HttpError(502, 'reader_failed', 'The receipt reader’s key was not accepted. Check it in Cloudflare.');
-        if (/workspace/i.test(said) && /header|scoped/i.test(said)) return new HttpError(502, 'reader_failed', 'The receipt reader’s key needs its workspace named. Add ANTHROPIC_WORKSPACE_ID in Cloudflare (the workspace ID from the Claude site), or make a key inside a workspace.');
-        if (/credit balance|billing/i.test(said)) return new HttpError(502, 'reader_failed', 'The Anthropic account has no credit yet. Add credit under Billing on the Claude site, then try again.');
-        if (err instanceof Anthropic.RateLimitError) return new HttpError(502, 'reader_failed', 'The receipt reader is busy. Try again in a minute.');
-        return new HttpError(502, 'reader_failed', `The receipt could not be read (${err?.status ?? 'no answer'}${said ? `: ${said}` : ''}). Type it in, or try again.`);
-      };
-      let response;
-      try {
-        // If the model declines a picture, the API tries its own fallback instead of handing back a refusal.
-        response = await client.beta.messages.create({ ...request, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
-      } catch (err) {
-        // A request the service will not take in that form (an account without the fallback feature, say) is asked
-        // once more in its plainest form before giving up. Money and key problems are not retried.
-        if (!(err instanceof Anthropic.BadRequestError) || /credit balance|billing|workspace/i.test(String(err?.error?.error?.message ?? err?.message ?? ''))) throw explain(err);
-        try { response = await client.messages.create(request); } catch (again) { throw explain(again); }
-      }
-      // From here on the read has been paid for, so even a failure carries its cost back to the daily cap.
-      const failed = () => Object.assign(new HttpError(502, 'reader_failed', 'The receipt could not be read. Type it in, or try another picture.'), { costMicros: costMicros(response) });
-      if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw failed();
-      const text = response.content.find((block) => block.type === 'text')?.text ?? '';
-      try { return { ...draftFrom(JSON.parse(text)), costMicros: costMicros(response) }; } catch { throw failed(); }
-    },
+    read: (bytes, mime) => ask(bytes, mime, {
+      what: 'receipt',
+      schema: RECEIPT_SCHEMA,
+      system: 'You read photographed store receipts and invoices for a construction company. Report only what is printed. Do not invent lines; leave out discounts, subtotals, tax and payment lines from the item list. If a value cannot be read, use an empty string or 0.',
+      prompt: 'Read this receipt.',
+      shape: draftFrom,
+    }),
+    /**
+     * A subcontractor's PDF quote read against a bid package's scope list (src/services/bids.js).
+     * @returns { prices, exclusions, scheduleWeeks, totalCents, lumpSum } (see quoteFrom)
+     */
+    readQuote: (bytes, scope) => ask(bytes, 'application/pdf', {
+      what: 'quote',
+      schema: QUOTE_SCHEMA,
+      system: 'You read subcontractor quotes for a construction company and match their prices to the company\'s scope list. Report only what the quote says. For each scope item give the price the quote shows for it (status priced), or status excluded when the quote says it is excluded or by others, or status not_listed when the quote does not mention it. Do not split one price across items. If the quote prices the whole scope as one lump sum, set every item to not_listed and give that sum as the total. Copy the quote\'s exclusions and qualifications as short plain text. schedule_weeks is the duration the quote states, in weeks, or 0.',
+      prompt: `Scope items (key: name):\n${scope.map((x) => `${x.key}: ${x.name}`).join('\n')}\n\nRead this quote.`,
+      shape: (read) => quoteFrom(scope, read),
+    }),
   };
+
+  // One read: a picture or PDF asked against a JSON schema, under the error wording below. `what` names the
+  // paper in messages ("receipt", "quote").
+  async function ask(bytes, mime, { what, schema, system, prompt, shape }) {
+    if (!key) throw new HttpError(409, 'reader_off', `Reading ${what}s is not set up yet.`);
+    if (!READABLE.includes(mime)) throw invalid(`Only a picture or a PDF of the ${what} can be read.`);
+    if (bytes.length > MAX_RECEIPT_BYTES) throw invalid('The file can be up to 5 MB.');
+    // A key that is not tied to one workspace must say which workspace to bill: its id (not a secret) is the
+    // Worker variable ANTHROPIC_WORKSPACE_ID, sent as the anthropic-workspace-id header.
+    const workspace = /^[A-Za-z0-9_-]{6,80}$/.test(String(env.ANTHROPIC_WORKSPACE_ID ?? '').trim()) ? String(env.ANTHROPIC_WORKSPACE_ID).trim() : '';
+    const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), ...(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {}), maxRetries: 1, timeout: 60_000 });
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const request = {
+      model: 'claude-opus-5-5',
+      max_tokens: 8000,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema } },
+      system,
+      messages: [{ role: 'user', content: [{ type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: prompt }] }],
+    };
+    // What went wrong, in words the person can act on. The service's own message is passed on (cut short): it
+    // describes the request, never the key or the picture. Only the kind of failure goes to the log.
+    const explain = (err) => {
+      const said = String(err?.error?.error?.message ?? err?.message ?? '').replace(/\s+/g, ' ').slice(0, 160);
+      console.error(`Reader failed (${what}): ${err?.status ?? 'no answer'} ${err?.error?.error?.type ?? err?.name ?? ''}`);
+      if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) return new HttpError(502, 'reader_failed', `The ${what} reader’s key was not accepted. Check it in Cloudflare.`);
+      if (/workspace/i.test(said) && /header|scoped/i.test(said)) return new HttpError(502, 'reader_failed', `The ${what} reader’s key needs its workspace named. Add ANTHROPIC_WORKSPACE_ID in Cloudflare (the workspace ID from the Claude site), or make a key inside a workspace.`);
+      if (/credit balance|billing/i.test(said)) return new HttpError(502, 'reader_failed', 'The Anthropic account has no credit yet. Add credit under Billing on the Claude site, then try again.');
+      if (err instanceof Anthropic.RateLimitError) return new HttpError(502, 'reader_failed', `The ${what} reader is busy. Try again in a minute.`);
+      return new HttpError(502, 'reader_failed', `The ${what} could not be read (${err?.status ?? 'no answer'}${said ? `: ${said}` : ''}). Type it in, or try again.`);
+    };
+    let response;
+    try {
+      // If the model declines a picture, the API tries its own fallback instead of handing back a refusal.
+      response = await client.beta.messages.create({ ...request, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+    } catch (err) {
+      // A request the service will not take in that form (an account without the fallback feature, say) is asked
+      // once more in its plainest form before giving up. Money and key problems are not retried.
+      if (!(err instanceof Anthropic.BadRequestError) || /credit balance|billing|workspace/i.test(String(err?.error?.error?.message ?? err?.message ?? ''))) throw explain(err);
+      try { response = await client.messages.create(request); } catch (again) { throw explain(again); }
+    }
+    // From here on the read has been paid for, so even a failure carries its cost back to the daily cap.
+    const failed = () => Object.assign(new HttpError(502, 'reader_failed', `The ${what} could not be read. Type it in, or try another ${what === 'quote' ? 'file' : 'picture'}.`), { costMicros: costMicros(response) });
+    if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw failed();
+    const text = response.content.find((block) => block.type === 'text')?.text ?? '';
+    try { return { ...shape(JSON.parse(text)), costMicros: costMicros(response) }; } catch { throw failed(); }
+  }
 }
 
 /** Checks what the person saved. @returns the clean receipt */

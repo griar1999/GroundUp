@@ -166,7 +166,9 @@ const texter = createTexter({ TWILIO_ACCOUNT_SID: 'ACdev', TWILIO_AUTH_TOKEN: 'd
   return new Response('{}', { status: 201 });
 });
 // Stand-in receipt reader: answers every picture with the same small Home Depot receipt, so the screens can be tried without an API key.
-const reader = { configured: true, read: async () => ({ job: 'PO 0002', supplier: 'Home Depot', date: new Date().toISOString().slice(0, 10), totalCents: 53000, taxCents: 2776, lines: [{ description: 'Thinset mortar 50 lb', qty: 6, unitCents: 2498 }, { description: 'Tile spacers 1/8 in', qty: 4, unitCents: 647 }, { description: 'Grout, charcoal 25 lb', qty: 5, unitCents: 3250 }, { description: 'Corner trim 8 ft', qty: 9, unitCents: 1822 }] }) };
+// Stand-in quote reader: prices every scope item at $1,000 a line except the last, which it reads as excluded.
+const readQuote = async (bytes, scope) => ({ prices: Object.fromEntries(scope.map((s, i) => [s.key, i === scope.length - 1 ? null : 100000 * (i + 1)])), exclusions: 'Read from the PDF (stand-in reader)', scheduleWeeks: 6, totalCents: 0, lumpSum: false });
+const reader = { configured: true, readQuote, read: async () => ({ job: 'PO 0002', supplier: 'Home Depot', date: new Date().toISOString().slice(0, 10), totalCents: 53000, taxCents: 2776, lines: [{ description: 'Thinset mortar 50 lb', qty: 6, unitCents: 2498 }, { description: 'Tile spacers 1/8 in', qty: 4, unitCents: 647 }, { description: 'Grout, charcoal 25 lb', qty: 5, unitCents: 3250 }, { description: 'Corner trim 8 ft', qty: 9, unitCents: 1822 }] }) };
 const app = createApp({ db, resolveSession: auth.resolveSession, auth, connectors, texter, reader });
 app.get('/dev/texts', (c) => c.json(DEV_TEXTS));
 

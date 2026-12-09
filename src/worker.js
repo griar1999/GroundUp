@@ -16,6 +16,8 @@
 //   FILES              R2      private bucket for file contents (src/services/storage.js)
 //   CONNECTIONS_KEY    secret  base64 of 32 random bytes; encrypts the tokens of
 //                              connected services (src/services/connections.js)
+//   APP_ORIGIN                     the live address (https://app.tecturainc.com), for links in the daily e-mails
+//                                  that have no request to take it from (bid reminders to subcontractors)
 //   OPEN_SIGNUP                    '1' lets anyone signed in make a new company; unset (the live site), people join
 //                                  by invitation and only the platform admin makes companies
 //   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_VERIFY_SID  Twilio account and its Verify service: sign-in
@@ -53,6 +55,8 @@ import { runScheduleDrafts } from './services/schedulemail.js';
 import { createReader } from './services/receipts.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
+import { runBidReminders } from './services/bids.js';
+import { bidInviteEmail } from './services/email.js';
 import { companyMailer } from './services/companymail.js';
 import { createTexter, runDailyTexts } from './services/sms.js';
 import { syncAll } from './services/quickbooks.js';
@@ -80,6 +84,9 @@ export default {
       const reminded = await runReminders({ db, mailer: companyMailer({ db, connectors: createConnectors(env), mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) }) });
       // A count only: never names, amounts or addresses in the logs.
       console.log(`Milestone reminders sent: ${reminded}`);
+      // Subs whose bids are due within two days and who have not bid yet. A count only. APP_ORIGIN (wrangler.jsonc)
+      // is the live address their link points at; a daily run has no request to take it from.
+      if (env.APP_ORIGIN) console.log(`Bid reminders sent: ${await runBidReminders({ db, mailer: companyMailer({ db, connectors: createConnectors(env), mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) }), origin: env.APP_ORIGIN, emailFor: bidInviteEmail })}`);
       // The calendar's text alerts (job starts, deliveries tomorrow, invoices still unpaid). A count only.
       console.log(`Text alerts sent: ${await runDailyTexts({ db, texter: createTexter(env) })}`);
       // The construction-schedule e-mail, drafted (never sent) for jobs six weeks from their construction date. A count only.

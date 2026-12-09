@@ -7989,6 +7989,51 @@ const adminView = { query: '', plan: null };
  * client's jobs, money or documents.
  * Reads/writes /api/admin/companies and /api/admin/plans.
  */
+/**
+ * Admin: invite one person to start a company of their own (/api/admin/company-invites). Sign-up stays closed to
+ * everyone else; the person signs up with this e-mail on the sign-up page, and the first sign-in code is texted to
+ * this mobile. The link is the same sign-up page for everyone, so it is shown with Copy and, on phones, Share.
+ */
+function startInvites(pending) {
+  const email = el('input', { type: 'email', name: 'email', required: true, autocomplete: 'off', inputmode: 'email' });
+  const mobile = el('input', { type: 'tel', name: 'mobile', required: true, autocomplete: 'off', inputmode: 'tel', placeholder: '(503) 555-0100' });
+  const out = el('div', {});
+  const share = (link, who) => {
+    const copied = el('span', { class: 'meta', role: 'status' });
+    return el('div', { class: 'form' },
+      notice(`${who} can now start one company. Send them this link and tell them to sign up with ${who}. It works for 7 days.`),
+      el('input', { class: 'link-box', readonly: true, value: link, 'aria-label': 'Sign-up link', onfocus: (e) => e.target.select() }),
+      el('div', { class: 'row' },
+        iconButton('copy', 'Copy link', { onclick: async () => {
+          try { await navigator.clipboard.writeText(link); copied.textContent = 'Copied'; } catch { copied.textContent = 'Press and hold the link to copy it.'; }
+        } }),
+        navigator.share && iconButton('send', 'Share link', { onclick: () => navigator.share({ title: 'Try Tectura', text: `Sign up for Tectura with ${who}:`, url: link }).catch(() => {}) }),
+        copied));
+  };
+  const rows = el('ul', { class: 'list', 'aria-label': 'Waiting to start a company' });
+  const draw = (list) => rows.replaceChildren(...list.map((inv) => el('li', {}, el('div', { class: 'inv-row' },
+    el('div', { class: 'inv-what' }, el('span', { class: 'name' }, inv.email),
+      el('span', { class: 'meta' }, `${phoneText(inv.mobile)} · Waiting · expires ${new Date(inv.expiresAt).toLocaleDateString()}`)),
+    iconButton('trash', `Cancel the invitation for ${inv.email}`, { onclick: async () => {
+      if (!confirm(`Cancel ${inv.email}'s invitation to start a company?`)) return;
+      try { await api('DELETE', `/api/admin/company-invites/${inv.id}`); draw(await api('GET', '/api/admin/company-invites')); toast('Invitation cancelled'); } catch (err) { toast(err.message); }
+    } })))));
+  draw(pending);
+  const form = el('form', { class: 'form inline', onsubmit: (e) => {
+    e.preventDefault();
+    submitting(form, async () => {
+      const made = await api('POST', '/api/admin/company-invites', { email: email.value, mobile: mobile.value });
+      out.replaceChildren(share(made.link, made.email));
+      form.reset();
+      draw(await api('GET', '/api/admin/company-invites'));
+    });
+  } },
+  el('label', {}, 'Email', email),
+  el('label', {}, 'Mobile', mobile),
+  iconButton('plus', 'Invite to start a company', { type: 'submit', class: 'primary' }));
+  return el('section', { class: 'card', 'aria-label': 'Start a company' }, el('h2', {}, 'Invite someone to start a company'), form, out, rows);
+}
+
 async function adminScreen(me, tab) {
   const onPlans = tab === 'plans';
   const [companies, plans] = await Promise.all([api('GET', '/api/admin/companies'), api('GET', '/api/admin/plans')]);
@@ -8052,7 +8097,7 @@ async function adminScreen(me, tab) {
         list.replaceChildren(...cards());
       },
     });
-    return show(...top, el('main', { class: 'main' }, back, el('div', { class: 'toolbar' }, search), problem, list));
+    return show(...top, el('main', { class: 'main' }, back, startInvites(await api('GET', '/api/admin/company-invites')), el('div', { class: 'toolbar' }, search), problem, list));
   }
 
   const plan = plans.find((p) => p.id === adminView.plan) ?? plans[0];

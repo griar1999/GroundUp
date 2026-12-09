@@ -1,7 +1,7 @@
 // src/services/companies.js
 // Company signup and "who is this person, and which companies are they in".
 // Serves POST /api/signup and the request middleware in src/app.js.
-// Reads/writes: users, companies, memberships, status_options, templates, audit_log.
+// Reads/writes: users, companies, memberships, status_options, templates, audit_log, company_invites (0058).
 //
 // signUpCompany and loadIdentity run with withSystem (no company restriction)
 // because they happen before a company context exists. They take the identity
@@ -11,6 +11,7 @@
 
 import { STARTER_LABELS } from './files.js';
 import { seedPrices } from './price-book.js';
+import { claimCompanyInvite } from './company-invites.js';
 import { withSystem } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
 import { DEFAULT_STATUS_OPTIONS, STARTER_TEMPLATES } from './defaults.js';
@@ -66,7 +67,11 @@ function cleanProfile(input) {
  * the starter board labels. Only the name is required; the other details
  * (phone, address, license number, trade) are optional.
  */
-export async function signUpCompany(db, session, { companyName, ...details }) {
+// fromInvite: the person may make a company only because the platform admin invited them to start one
+// (src/services/company-invites.js). The invitation is used up in this same transaction, so a second company is
+// refused, and such a company starts with an empty price book: the starter prices are this business's own past
+// bid prices and are not handed to someone outside it.
+export async function signUpCompany(db, session, { companyName, fromInvite = false, ...details }) {
   const name = String(companyName ?? '').trim();
   if (name.length < 1 || name.length > 120) {
     throw new HttpError(400, 'invalid_company_name', 'Company name must be 1 to 120 characters.');
@@ -82,7 +87,12 @@ export async function signUpCompany(db, session, { companyName, ...details }) {
         [name, ...profile],
       )
     ).rows[0];
-    await tx.query("INSERT INTO memberships (company_id, user_id, role) VALUES ($1, $2, 'owner')", [company.id, user.id]);
+    if (fromInvite && !(await claimCompanyInvite(tx, session.email, company.id))) {
+      throw new HttpError(403, 'signup_closed', "Ask your company's owner to invite you.");
+    }
+    // An invited owner's first sign-in code went to the mobile on their invitation; it becomes their profile number.
+    const invitedMobile = fromInvite ? (await tx.query('SELECT mobile FROM company_invites WHERE company_id = $1', [company.id])).rows[0]?.mobile ?? '' : '';
+    await tx.query("INSERT INTO memberships (company_id, user_id, role, mobile) VALUES ($1, $2, 'owner', $3)", [company.id, user.id, invitedMobile]);
     let order = 0;
     for (const opt of DEFAULT_STATUS_OPTIONS) {
       await tx.query(
@@ -95,7 +105,7 @@ export async function signUpCompany(db, session, { companyName, ...details }) {
       await tx.query('INSERT INTO file_labels (company_id, name, color, access, legacy_folder, sort_order) VALUES ($1, $2, $3, $4, $5, $6)', [company.id, label, color, access, folder, i]);
     }
     // The starting price book (src/services/price-book.js): the recurring prices of past UPS Elite Bids.
-    await seedPrices(tx, company.id);
+    if (!fromInvite) await seedPrices(tx, company.id);
     for (const t of STARTER_TEMPLATES) {
       await tx.query(
         'INSERT INTO templates (company_id, kind, name, doc_kind, slot, subject, body, is_starter) VALUES ($1, $2, $3, $4, $5, $6, $7, true)',

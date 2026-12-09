@@ -1833,3 +1833,26 @@ button.ftag:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px
 .col-resize::after { content: ""; position: absolute; top: 25%; bottom: 25%; left: 4px; width: 2px; border-radius: 1px; background: transparent; }
 .jb th.sizable:hover .col-resize::after, .col-resize:focus-visible::after { background: var(--green); }
 .col-resize:focus-visible { outline: none; }
+/* Big screens (1100px and wider): pages use up to 1400px beside the menu instead of a 720px strip. Forms
+   (.main.narrow) stay narrow to read; stacks of cards sit side by side where they are separate subjects. */
+@media (min-width: 1100px) {
+  .main:not(.narrow):not(.board) { max-width: 1400px; }
+  /* A job's tabs: Job and Money cards in two columns (each card whole); a tab with one card uses the full width. */
+  .panel:not([hidden]):not(:has(> :only-child)) { display: block; columns: 2 520px; column-gap: 12px; }
+  .panel:not([hidden]):not(:has(> :only-child)) > * { break-inside: avoid; margin-bottom: 10px; }
+  /* Home: My work beside the money card. */
+  .main:has(> .hm-card) { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .main:has(> .hm-card) > :not(.hm-card) { grid-column: 1 / -1; }
+  /* Money > Needs you, and Team: their two cards side by side. */
+  .main:has(> section[aria-label="Receipts to check"]), .main:has(.member-row) { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .main:has(> section[aria-label="Receipts to check"]) > :not(.card), .main:has(.member-row) > :not(.card) { grid-column: 1 / -1; }
+  /* Settings: the area cards in rows of three. */
+  .main:has(> .set-card) { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }
+  .main:has(> .set-card) > :not(.set-card) { grid-column: 1 / -1; }
+  /* Clients and coordinators: a grid of cards. */
+  .main:not(.board) > .groups { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); align-items: start; }
+}
+@media (min-width: 1100px) {
+  /* The tab rows (a job's or client's tabs, the Money tabs) on one line, as wide as the page below them. */
+  .subtabs:not(.many), .subtabs.many, .mtabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-columns: none; max-width: none; width: min(1368px, calc(100% - 32px)); margin: 16px auto 0; }
+}

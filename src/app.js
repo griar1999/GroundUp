@@ -54,6 +54,7 @@ import * as monday from './services/monday.js';
 import * as sheets from './services/sheets.js';
 import * as reconcile from './services/reconcile.js';
 import * as estimates from './services/estimates.js';
+import * as priceBook from './services/price-book.js';
 import * as reports from './services/reports.js';
 import * as ledger from './services/ledger.js';
 import * as receipts from './services/receipts.js';
@@ -980,6 +981,21 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.post('/api/projects/:id/estimate/lines', tenant('financials.edit', async (c, tx, ctx) => estimates.addLine(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
   app.put('/api/projects/:id/estimate/lines/:lineId', tenant('financials.edit', async (c, tx, ctx) => estimates.saveLine(tx, ctx, idParam(c, 'project_not_found'), lineParam(c), await jsonBody(c))));
   app.delete('/api/projects/:id/estimate/lines/:lineId', tenant('financials.edit', (c, tx, ctx) => estimates.removeLine(tx, ctx, idParam(c, 'project_not_found'), lineParam(c))));
+  // Saved versions of an estimate (a BUDGET bid kept when the FIRM one is made from it).
+  app.post('/api/projects/:id/estimate/versions', tenant('financials.edit', async (c, tx, ctx) => estimates.saveVersion(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.get('/api/projects/:id/estimate/versions/:version', tenant('financials.view', (c, tx) => {
+    const version = Number(c.req.param('version'));
+    if (!Number.isInteger(version) || version < 1 || version > 1000) throw new HttpError(404, 'estimate_version_not_found');
+    return estimates.getVersion(tx, idParam(c, 'project_not_found'), version);
+  }));
+
+  // --- Price book and markup rules (src/services/price-book.js) ------------------
+  // Money: financials.view to read, financials.edit to change (also enforced by row-level security).
+  app.get('/api/price-items', tenant('financials.view', (c, tx) => priceBook.listItems(tx)));
+  app.post('/api/price-items', tenant('financials.edit', async (c, tx, ctx) => priceBook.createItem(tx, ctx, await jsonBody(c))));
+  app.put('/api/price-items/:id', tenant('financials.edit', async (c, tx, ctx) => priceBook.updateItem(tx, ctx, idParam(c, 'price_item_not_found'), await jsonBody(c))));
+  app.delete('/api/price-items/:id', tenant('financials.edit', (c, tx, ctx) => priceBook.deleteItem(tx, ctx, idParam(c, 'price_item_not_found'))));
+  app.put('/api/estimate-rules', tenant('financials.edit', async (c, tx, ctx) => priceBook.saveRules(tx, ctx, await jsonBody(c))));
 
   app.get('/api/projects/:id/files', tenant('projects.view', (c, tx) => folders.listJobFiles(tx, idParam(c, 'project_not_found'))));
   // File labels: the list for everyone who sees jobs; Settings people add, change and delete them.

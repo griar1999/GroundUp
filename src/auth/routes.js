@@ -75,7 +75,7 @@ function providerSessionId(accessToken) {
   }
 }
 
-const PAGE_HEAD = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Metivo sign-in</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;line-height:1.5">';
+const PAGE_HEAD = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tectura sign-in</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;line-height:1.5">';
 const PAGE_FOOT = '<p><a href="/auth/login">Try signing in again</a></p></body></html>';
 
 // Fixed text only. Nothing from the request or from WorkOS is placed in these
@@ -85,7 +85,7 @@ const FAILURE_PAGES = {
   code_not_sent: ['The code could not be sent', 'The text with your sign-in code did not go out. Wait a minute and sign in again.'],
   code_expired: ['That code can no longer be used', 'The code is too old or was tried too many times. Sign in again for a new one.'],
   sign_in_method_not_allowed: ['That sign-in method is not available', 'Please sign in with a passkey, or with your email and password plus your authenticator app code.'],
-  impersonation_not_allowed: ['Sign-in not allowed', 'This kind of sign-in is not permitted in Metivo.'],
+  impersonation_not_allowed: ['Sign-in not allowed', 'This kind of sign-in is not permitted in Tectura.'],
   email_not_verified: ['Confirm your email first', 'Your email address has not been confirmed yet. Check your inbox for the confirmation message, then sign in again.'],
   sign_in_failed: ['Sign-in did not complete', 'Something interrupted the sign-in. No account details were changed.'],
 };

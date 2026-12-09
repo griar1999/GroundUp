@@ -158,7 +158,7 @@ test('a board comes in whole; importing again completes jobs instead of repeatin
   assert.ok(asked.fetched.length === 3 && asked.fetched.every((f) => f.auth === undefined), 'no token is sent to the file links; the file Monday no longer has is not fetched');
   const files = (await call('alice', 'GET', `/api/projects/${job.id}/files`)).body;
   assert.deepEqual(files.map((f) => `${f.folder}/${f.fileName}`).sort(), ['contracts/c.pdf', 'photos/site.png']);
-  assert.deepEqual((await db.query('SELECT asset_id, problem FROM monday_files WHERE problem IS NOT NULL ORDER BY asset_id')).rows, [{ asset_id: '503', problem: 'Not a kind of file Metivo keeps' }, { asset_id: '504', problem: 'No longer in Monday.com' }]);
+  assert.deepEqual((await db.query('SELECT asset_id, problem FROM monday_files WHERE problem IS NOT NULL ORDER BY asset_id')).rows, [{ asset_id: '503', problem: 'Not a kind of file Tectura keeps' }, { asset_id: '504', problem: 'No longer in Monday.com' }]);
   // Importing once more brings no file twice.
   assert.deepEqual((await call('alice', 'POST', '/api/monday/import', { boardId: '77' })).body, { added: 0, updated: 3, files: 0, missing: [] });
   assert.deepEqual((await call('alice', 'POST', '/api/monday/files')).body, { copied: 2, waiting: 0, skipped: 2 });

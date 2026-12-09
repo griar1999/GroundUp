@@ -36,7 +36,7 @@ export const PROVIDERS = {
   gdrive: { label: 'Google Drive', group: 'Files', options: { checkSheet: ['sheet', 'Check register spreadsheet'], copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
   monday: { label: 'Monday.com', group: 'Jobs', options: {} },
   // The signature is the person's own: it is put at the foot of what they write in Metivo (src/services/mailbox.js signature).
-  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { signature: ['rich', 'Signature'], sendForCompany: ['switch', 'Send Metivo’s e-mails from this mailbox'], showOnJobs: ['switch', 'Show e-mail on jobs'] } },
+  gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { signature: ['rich', 'Signature'], sendForCompany: ['switch', 'Send Tectura’s e-mails from this mailbox'], showOnJobs: ['switch', 'Show e-mail on jobs'] } },
   quickbooks: { label: 'QuickBooks', group: 'Accounting and bank', options: { invoices: ['switch', 'Invoices'], payments: ['switch', 'Payments received'], costs: ['switch', 'Costs and checks'] } },
   plaid: { label: 'Plaid', group: 'Accounting and bank', options: { matchPayments: ['switch', 'Match deposits to invoices'] } },
 };
@@ -273,7 +273,7 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         });
         if (!res.ok) throw new HttpError(502, 'connection_failed', 'Google did not accept the sign-in. Try again.');
         const tokens = await res.json();
-        if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Metivo to stay connected. Try again.');
+        if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Tectura to stay connected. Try again.');
         const who = await fetchFn('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tokens.access_token}` } });
         const account = who.ok ? await who.json() : {};
         return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token }, accountLabel: account.email || 'Google account' };
@@ -318,7 +318,7 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         });
         if (!res.ok) throw new HttpError(502, 'connection_failed', 'Google did not accept the sign-in. Try again.');
         const tokens = await res.json();
-        if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Metivo to stay connected. Try again.');
+        if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Tectura to stay connected. Try again.');
         // The person may untick the mailbox on Google's screen; without it there is nothing to read.
         if (!String(tokens.scope ?? '').includes('gmail.readonly')) throw new HttpError(502, 'connection_failed', 'Gmail was not allowed on Google’s screen. Try again and tick the box for e-mail.');
         const who = await fetchFn('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tokens.access_token}` } });

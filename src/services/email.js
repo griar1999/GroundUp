@@ -27,7 +27,7 @@
 
 // The product is named Metivo; the address is still on heygroundup.com, the
 // only domain set up for sending, until a Metivo domain is bought and verified.
-const DEFAULT_FROM = 'Metivo <noreply@heygroundup.com>';
+const DEFAULT_FROM = 'Tectura <noreply@heygroundup.com>';
 
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const oneLine = (value) => String(value).replace(/[\r\n]+/g, ' ').trim();
@@ -53,7 +53,7 @@ export function createMailer({ apiKey, from, fetchImpl = fetch } = {}) {
         const res = await fetchImpl('https://api.resend.com/emails', {
           method: 'POST',
           headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ from: shownAs ? `${shownAs} via Metivo <${address}>` : sender, to: [to], subject: oneLine(subject).slice(0, 200), text, html, reply_to: replyTo || undefined }),
+          body: JSON.stringify({ from: shownAs ? `${shownAs} via Tectura <${address}>` : sender, to: [to], subject: oneLine(subject).slice(0, 200), text, html, reply_to: replyTo || undefined }),
         });
         // The status is logged, never the message: it contains a private link.
         if (!res.ok) console.error(`Email not sent: Resend answered ${res.status}`);
@@ -85,8 +85,8 @@ export function invitationEmail({ to, companyName, inviterName, link, days }) {
     to,
     fromName: companyName,
     ...message(
-      `Join ${oneLine(companyName)} on Metivo`,
-      [`${oneLine(inviterName) || 'Your company'} invited you to join ${oneLine(companyName)} on Metivo.`],
+      `Join ${oneLine(companyName)} on Tectura`,
+      [`${oneLine(inviterName) || 'Your company'} invited you to join ${oneLine(companyName)} on Tectura.`],
       link,
       'Accept the invitation',
       `This link works once, only for ${to}, for ${days} days. If you were not expecting it, you can ignore this email.`,

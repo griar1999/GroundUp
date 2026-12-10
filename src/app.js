@@ -63,7 +63,8 @@ import * as reports from './services/reports.js';
 import * as ledger from './services/ledger.js';
 import * as receipts from './services/receipts.js';
 import { moduleForPath } from './modules.js';
-import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail } from './services/email.js';
+import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail, submittalReviewEmail, submittalDecisionEmail, submittalInEmail } from './services/email.js';
+import * as submittals from './services/submittals.js';
 import * as rfis from './services/rfis.js';
 import { listAudit } from './services/audit.js';
 import { memoryStorage } from './services/storage.js';
@@ -198,6 +199,28 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     await mailer.send(rfiInEmail({ to: got.creatorEmail, what: `New RFI from ${got.subName}`, label: got.label, subject: got.subject, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
     return noStore(c, { ok: true, label: got.label });
   });
+
+  // Submittals (src/services/submittals.js): the reviewer's page (one submittal's latest package per link) and the
+  // sub's uploads on their job link. Packages are PDFs of at most 25 MB, sent as the raw request body.
+  const packageBody = async (c) => {
+    if (Number(c.req.header('content-length') ?? 0) > submittals.MAX_PACKAGE_BYTES) throw new HttpError(400, 'invalid_submittal', 'A package can be up to 25 MB. Split a larger one into parts.');
+    return { fileName: c.req.query('name') ?? '', notes: c.req.query('notes') ?? '', bytes: new Uint8Array(await c.req.arrayBuffer()) };
+  };
+  const pdfDownload = (c, f) => c.body(f.bytes, 200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${f.fileName.replace(/[^\w. -]/g, '_')}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  app.get('/api/public/submittal/:token', async (c) => noStore(c, await submittals.reviewerView(db, c.req.param('token'))));
+  app.get('/api/public/submittal/:token/file', async (c) => pdfDownload(c, await submittals.reviewerFile(db, c.req.param('token'), files)));
+  app.post('/api/public/submittal/:token', async (c) => {
+    const got = await submittals.reviewerDecide(db, c.req.param('token'), await jsonBody(c));
+    await mailer.send(submittalInEmail({ to: got.creatorEmail, what: `Reviewed (${got.decision})`, label: got.label, title: got.title, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
+    return noStore(c, { ok: true });
+  });
+  app.get('/api/public/rfi-ask/:token/submittals', async (c) => noStore(c, await submittals.subList(db, c.req.param('token'))));
+  app.post('/api/public/rfi-ask/:token/submittals/:id', async (c) => {
+    const got = await submittals.subUpload(db, c.req.param('token'), c.req.param('id'), await packageBody(c), files);
+    await mailer.send(submittalInEmail({ to: got.creatorEmail, what: `Package in from ${got.subName} (Rev ${got.rev})`, label: got.label, title: got.title, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
+    return noStore(c, { ok: true, rev: got.rev });
+  });
+  app.get('/api/public/rfi-ask/:token/submittals/:id/files/:rev', async (c) => pdfDownload(c, await submittals.subFile(db, c.req.param('token'), c.req.param('id'), Number(c.req.param('rev')), files)));
 
   // The client's invoice page: the same kind of private link, read-only.
   app.get('/api/public/invoice/:token', async (c) => noStore(c, await invoices.publicView(db, c.req.param('token'))));
@@ -1168,6 +1191,52 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const made = await rfis.makeLink(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c));
     return { subName: made.subName, email: made.email, jobName: made.jobName, link: `${originOf(c)}/rfi-ask#${made.token}` };
   }, (c, ctx, made) => (made.email ? mailer.send(rfiLinkEmail({ to: made.email, replyTo: c.get('session').email, companyName: ctx.companyName, subName: made.subName, jobName: made.jobName, link: made.link, days: rfis.SUB_LINK_DAYS }), ctx.companyId) : false)));
+
+  // Submittals on a job (src/services/submittals.js): projects.edit, like RFIs. The subs' job links are shared with
+  // RFIs (rfi_links), listed here too for people with money rights.
+  app.get('/api/projects/:id/submittals', tenant('projects.edit', async (c, tx, ctx) => {
+    const projectId = idParam(c, 'project_not_found');
+    return { submittals: await submittals.listSubmittals(tx, projectId), links: ctx.permissions.includes('financials.view') ? await rfis.listLinks(tx, projectId) : null };
+  }));
+  app.post('/api/projects/:id/submittals', tenant('projects.edit', async (c, tx, ctx) => submittals.createSubmittals(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.patch('/api/submittals/:id', tenant('projects.edit', async (c, tx, ctx) => submittals.updateSubmittal(tx, ctx, idParam(c, 'submittal_not_found'), await jsonBody(c))));
+  app.delete('/api/submittals/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const keys = await withTenant(db, ctx, (tx) => submittals.deleteSubmittal(tx, ctx, idParam(c, 'submittal_not_found')));
+    // The packages go once the rows are gone; a file left behind by a failure here is unreachable, never shown.
+    for (const key of keys) await files.delete(key).catch(() => {});
+    return c.body(null, 204);
+  });
+  app.post('/api/submittals/:id/revisions', tenant('projects.edit', async (c, tx, ctx) => submittals.addRevision(tx, ctx, idParam(c, 'submittal_not_found'), await packageBody(c), files)));
+  app.get('/api/submittals/:id/revisions/:rev/file', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return pdfDownload(c, await withTenant(db, ctx, (tx) => submittals.revisionFile(tx, idParam(c, 'submittal_not_found'), Number(c.req.param('rev')), files)));
+  });
+  // The reader checks the latest package against the requirements, under the daily reading cap (each check costs
+  // money on the Anthropic account). The result is saved on the revision and shown beside it.
+  app.post('/api/submittals/:id/check', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const id = idParam(c, 'submittal_not_found');
+    const job = await withTenant(db, ctx, (tx) => submittals.forCheck(tx, id, files));
+    const check = await receipts.readCapped((fn) => withSystem(db, fn), reader, ctx.companyId, job.bytes, 'application/pdf', () => reader.checkSubmittal(job.bytes, job));
+    await withTenant(db, ctx, (tx) => submittals.saveCheck(tx, job.revisionId, check));
+    return c.json(check);
+  });
+  app.post('/api/submittals/:id/decide', tenantThen('projects.edit', async (c, tx, ctx) => submittals.decide(tx, ctx, idParam(c, 'submittal_not_found'), await jsonBody(c), c.get('session').name || c.get('session').email), async (c, ctx, s) => {
+    const to = await submittals.subEmail(db, ctx.companyId, s.subId);
+    const r = s.revisions[0];
+    return to ? mailer.send(submittalDecisionEmail({ to, replyTo: c.get('session').email, companyName: ctx.companyName, label: s.label, title: s.title, jobName: s.jobName, rev: r.rev, decision: submittals.DECISION_WORDS[r.decision], notes: r.decisionNotes }), ctx.companyId) : false;
+  }));
+  app.post('/api/submittals/:id/send', tenantThen('projects.edit', async (c, tx, ctx) => {
+    const { submittal, token } = await submittals.sendToReviewer(tx, ctx, idParam(c, 'submittal_not_found'), await jsonBody(c));
+    return { ...submittal, link: `${originOf(c)}/submittal#${token}` };
+  }, (c, ctx, s) => mailer.send(submittalReviewEmail({
+    to: s.reviewerEmail, replyTo: c.get('session').email, companyName: ctx.companyName, reviewerName: s.reviewerName, label: s.label, title: s.title,
+    specSection: s.specSection, jobName: s.jobName, rev: s.revisions[0].rev, link: s.link, days: submittals.REVIEWER_LINK_DAYS,
+  }), ctx.companyId)));
 
   app.get('/api/subcontracts/:id/wording', tenant('financials.view', (c, tx) => bids.subcontractWording(tx, idParam(c, 'subcontract_not_found'))));
   app.get('/api/subcontracts/:id/changes', tenant('financials.view', (c, tx) => bids.listChanges(tx, idParam(c, 'subcontract_not_found'))));

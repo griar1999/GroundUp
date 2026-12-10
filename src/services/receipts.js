@@ -38,6 +38,10 @@ const invalid = (message) => new HttpError(400, 'invalid_receipt', message);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
+// A submittal package can be long (100+ pages). The reading service takes a request of up to 32 MB, and the PDF
+// grows by a third when encoded, so a package of up to 20 MB can be checked; a bigger one is checked in parts by
+// the person (split it), and the page says so.
+export const MAX_SUBMITTAL_READ_BYTES = 20 * 1024 * 1024;
 // Pictures, and PDF invoices (a supplier's e-mailed invoice is as much a receipt as a photographed one).
 const READABLE = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf'];
 
@@ -114,6 +118,39 @@ const QUOTE_SCHEMA = {
  * (null = excluded; an item not listed is left out). A lump-sum quote is put on the first item and flagged, so
  * the office can split it. Anything odd is dropped, never an error.
  */
+// The reader's check of a submittal package against its requirements (src/services/submittals.js).
+const SUBMITTAL_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary', 'items'],
+  properties: {
+    summary: { type: 'string' },
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['requirement', 'status', 'found', 'page'],
+        properties: {
+          requirement: { type: 'string' },
+          status: { type: 'string', enum: ['matches', 'differs', 'missing', 'unclear'] },
+          found: { type: 'string' },
+          page: { type: 'integer' },
+        },
+      },
+    },
+  },
+};
+
+/** The check as stored and shown: short texts, known statuses, at most 60 items. Anything odd is dropped. */
+export function submittalCheckFrom(read) {
+  const clip = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const items = (Array.isArray(read?.items) ? read.items : []).slice(0, 60)
+    .map((i) => ({ requirement: clip(i?.requirement, 300), status: ['matches', 'differs', 'missing', 'unclear'].includes(i?.status) ? i.status : 'unclear', found: clip(i?.found, 400), page: Number.isInteger(i?.page) && i.page > 0 && i.page < 10000 ? i.page : null }))
+    .filter((i) => i.requirement);
+  return { summary: clip(read?.summary, 600), items };
+}
+
 export function quoteFrom(scope, read) {
   const keys = new Set(scope.map((x) => x.key));
   const prices = {};
@@ -209,23 +246,38 @@ export function createReader(env = {}, fetchFn = undefined) {
       prompt: `Scope items (key: name):\n${scope.map((x) => `${x.key}: ${x.name}`).join('\n')}\n\nRead this quote.`,
       shape: (read) => quoteFrom(scope, read),
     }),
+    /**
+     * A subcontractor's submittal package (a PDF) checked against what it must meet (src/services/submittals.js).
+     * Only the package and the company's requirement text are sent; the person asked for the check.
+     * @returns { summary, items: [{ requirement, status, found, page }] } (see submittalCheckFrom)
+     */
+    checkSubmittal: (bytes, { title, specSection, requirements }) => ask(bytes, 'application/pdf', {
+      what: 'submittal',
+      schema: SUBMITTAL_SCHEMA,
+      maxBytes: MAX_SUBMITTAL_READ_BYTES,
+      timeoutMs: 180_000,
+      maxTokens: 16000,
+      system: 'You review construction submittal packages for a general contractor. Compare the package to the requirements the contractor gives, one requirement at a time: make, model, size, rating, finish, color, quantity, standard. Report status matches when the package shows exactly what is required, differs when it shows something else (say what it shows), missing when the package does not cover it, unclear when it cannot be told. Give the page number of the package where you found it, or 0. Report only what the package says; do not judge anything the requirements do not ask. If no requirements are given, list the main products the package submits (make, model, size) as items with status unclear. The summary is two sentences at most, plain words.',
+      prompt: `Submittal: ${specSection ? `${specSection} ` : ''}${title}\n\nRequirements:\n${requirements || '(none given)'}\n\nCheck this package.`,
+      shape: submittalCheckFrom,
+    }),
   };
 
   // One read: a picture or PDF asked against a JSON schema, under the error wording below. `what` names the
   // paper in messages ("receipt", "quote").
-  async function ask(bytes, mime, { what, schema, system, prompt, shape }) {
+  async function ask(bytes, mime, { what, schema, system, prompt, shape, maxBytes = MAX_RECEIPT_BYTES, timeoutMs = 60_000, maxTokens = 8000 }) {
     if (!key) throw new HttpError(409, 'reader_off', `Reading ${what}s is not set up yet.`);
     if (!READABLE.includes(mime)) throw invalid(`Only a picture or a PDF of the ${what} can be read.`);
-    if (bytes.length > MAX_RECEIPT_BYTES) throw invalid('The file can be up to 5 MB.');
+    if (bytes.length > maxBytes) throw invalid(`The file can be up to ${Math.round(maxBytes / 1024 / 1024)} MB to be read.`);
     // A key that is not tied to one workspace must say which workspace to bill: its id (not a secret) is the
     // Worker variable ANTHROPIC_WORKSPACE_ID, sent as the anthropic-workspace-id header.
     const workspace = /^[A-Za-z0-9_-]{6,80}$/.test(String(env.ANTHROPIC_WORKSPACE_ID ?? '').trim()) ? String(env.ANTHROPIC_WORKSPACE_ID).trim() : '';
-    const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), ...(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {}), maxRetries: 1, timeout: 60_000 });
+    const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), ...(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {}), maxRetries: 1, timeout: timeoutMs });
     let binary = '';
     for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     const request = {
       model: 'claude-opus-5-5',
-      max_tokens: 8000,
+      max_tokens: maxTokens,
       output_config: { effort: 'low', format: { type: 'json_schema', schema } },
       system,
       messages: [{ role: 'user', content: [{ type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: prompt }] }],

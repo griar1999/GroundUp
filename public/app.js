@@ -4671,6 +4671,8 @@ async function jobScreen(me, id, message, only = null) {
     ['schedule', 'To Do', [schedule(job, canEdit, reloadSteps, files, crew)]],
     // RFIs (0059): questions about the plans, for the people who run jobs.
     canEdit && ['rfis', 'RFIs', [rfisCard(me, job, folderFiles)]],
+    // Submittals (0060): the subs' packages for their scope, and the decisions.
+    canEdit && ['submittals', 'Submittals', [submittalsCard(me, job)]],
     (money || documents) && ['money', 'Money', [
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, { documents: documents ?? [], spentCents }) : []),
@@ -5911,24 +5913,24 @@ async function rfiSheet(job, jobFiles, money, done, r = null) {
   f.subject.focus();
 }
 
-/** Subs' private RFI links for this job (money rights): who has one, and send one to another sub. */
+/** Subs' private job links (money rights; one link per sub for RFIs and submittals): who has one, and send one. */
 function rfiLinks(job, links, reload) {
   const out = el('div', {});
   const pick = el('select', { name: 'subId' }, el('option', { value: '' }, 'Choose a sub'));
   api('GET', '/api/subs').then((subs) => pick.append(...subs.filter((s) => !s.archived).map((s) => el('option', { value: s.id }, s.name)))).catch(() => {});
-  const f = el('form', { class: 'form inline' }, el('label', {}, 'Send a sub their RFI link', pick), el('button', { type: 'submit' }, 'Send link'));
+  const f = el('form', { class: 'form inline' }, el('label', {}, 'Send a sub their job link', pick), el('button', { type: 'submit' }, 'Send link'));
   f.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!pick.value) return toast('Choose a sub.');
     submitting(f, async () => {
       const made = await api('POST', `/api/projects/${job.id}/rfi-links`, { subId: pick.value });
-      if (made.emailed) { toast(`RFI link sent to ${made.subName}`); reload(); return; }
+      if (made.emailed) { toast(`Job link sent to ${made.subName}`); reload(); return; }
       out.replaceChildren(notice(made.email ? `The e-mail could not be sent. Send this link to ${made.subName}.` : `${made.subName} has no e-mail on file. Send them this link.`),
-        el('input', { class: 'link-box', readonly: true, value: made.link, 'aria-label': `RFI link for ${made.subName}`, onfocus: (ev) => ev.target.select() }));
+        el('input', { class: 'link-box', readonly: true, value: made.link, 'aria-label': `Job link for ${made.subName}`, onfocus: (ev) => ev.target.select() }));
     });
   });
   return el('div', { class: 'rfi-links' },
-    el('small', { class: 'jc-lab' }, 'Subs who can ask on their own link'),
+    el('small', { class: 'jc-lab' }, 'Subs with their own job link (RFIs and submittals)'),
     el('div', { class: 'chips' }, links.length ? links.map((l) => el('span', { class: 'chip' }, l.subName)) : el('span', { class: 'meta' }, 'None yet')),
     f, out);
 }
@@ -5960,7 +5962,7 @@ async function rfiAnswerScreen() {
   page(head, v.answer && el('section', { class: 'card' }, el('span', { class: 'banner ok' }, 'Your answer has been sent. You can change it until the company settles the RFI.')), el('section', { class: 'card' }, f));
 }
 
-/** The sub's RFI page (/rfi-ask#token): ask a question about the plans, and read the answers to theirs. No login. */
+/** The sub's job page (/rfi-ask#token): their submittals (subSubmittals), then their RFIs: ask a question about the plans and read the answers. No login. */
 async function rfiAskScreen() {
   const token = location.hash.slice(1);
   const at = `/api/public/rfi-ask/${encodeURIComponent(token)}`;
@@ -5969,7 +5971,8 @@ async function rfiAskScreen() {
   try { v = await api('GET', at); } catch {
     return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have expired or been replaced. Ask the company that sent it for a new link.')));
   }
-  document.title = `RFIs · ${v.jobName}`;
+  document.title = v.jobName;
+  const submittalCards = await subSubmittals(token);
   const f = el('form', { class: 'form' },
     el('b', {}, 'Ask a question'),
     el('label', {}, 'Subject', el('input', { name: 'subject', required: true, maxlength: 160, autocomplete: 'off' })),
@@ -5985,8 +5988,259 @@ async function rfiAskScreen() {
     r.sheet && el('div', { class: 'bud-meta' }, r.sheet),
     el('p', { class: 'notes' }, r.question),
     r.answer && el('div', { class: 'rfi-answer' }, el('small', { class: 'jc-lab' }, 'Answer'), el('p', { class: 'notes' }, r.answer)));
-  page(el('section', { class: 'card' }, el('span', { class: 'meta' }, `${v.companyName} · ${v.subName}`), el('h2', {}, `RFIs · ${v.jobName}`)),
+  page(el('section', { class: 'card' }, el('span', { class: 'meta' }, `${v.companyName} · ${v.subName}`), el('h2', {}, v.jobName)),
+    ...(submittalCards ?? []),
+    el('h2', { class: 'sm-head' }, 'RFIs'),
     el('section', { class: 'card' }, f), ...v.rfis.map(item));
+}
+
+// --- Submittals (0060) ------------------------------------------------------------------------------------------------
+// A job's Submittals tab (people who run jobs, projects.edit): the items each sub must submit (spec section, title,
+// what it must meet), their packages as revisions, and the decisions. Reads and writes /api/projects/:id/submittals
+// and /api/submittals/* (src/services/submittals.js). Packages are PDFs sent as raw bytes (sendPackage). The reader's
+// check (POST /api/submittals/:id/check) is a suggestion shown beside the package. The sub uploads on their job page
+// (rfiAskScreen, /rfi-ask#token) and the architect or engineer reviews on /submittal#token (submittalReviewScreen).
+
+const SUBMITTAL_WORDS = { requested: 'Waiting for package', submitted: 'To review', with_reviewer: 'With reviewer', reviewed: 'Review back', approved: 'Approved', approved_as_noted: 'Approved as noted', revise_resubmit: 'Revise and resubmit', rejected: 'Rejected', in_review: 'In review' };
+const SUBMITTAL_CHIP = { requested: '', submitted: 'alw', with_reviewer: 'sheet', reviewed: 'alw', approved: 'rule', approved_as_noted: 'rule', revise_resubmit: 'excl', rejected: 'excl', in_review: 'sheet' };
+const DECISION_OPTIONS = [['approved', 'Approved'], ['approved_as_noted', 'Approved as noted'], ['revise_resubmit', 'Revise and resubmit'], ['rejected', 'Rejected']];
+
+function submittalChip(status, dueOn) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+  if (status === 'requested' && dueOn && dueOn < today) return el('span', { class: 'chip excl' }, 'Overdue');
+  return el('span', { class: `chip ${SUBMITTAL_CHIP[status] ?? ''}`.trim() }, SUBMITTAL_WORDS[status] ?? status);
+}
+
+/** Sends a package PDF as the request body. path already carries any query; the file name is added. */
+async function sendPackage(path, file, { company = true } = {}) {
+  if (file.size > 25 * 1024 * 1024) throw new Error('A package can be up to 25 MB. Split a larger one into parts.');
+  const headers = { accept: 'application/json', 'content-type': 'application/pdf' };
+  const companyId = company && localStorage.getItem(COMPANY_KEY);
+  if (companyId) headers['x-company-id'] = companyId;
+  let res;
+  try { res = await fetch(`${path}${path.includes('?') ? '&' : '?'}name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file }); } catch {
+    throw new ApiError(0, 'offline', 'Tectura could not be reached. Check your connection and try again.');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, data?.error, data?.message);
+  return data;
+}
+
+function submittalsCard(me, job) {
+  const card = el('section', { class: 'card', 'aria-label': 'Submittals', 'aria-busy': 'true' }, el('p', { class: 'meta' }, 'Loading submittals…'));
+  const money = me.current.permissions.includes('financials.edit');
+  const open = new Set();
+  const load = async () => {
+    let data;
+    try { data = await api('GET', `/api/projects/${job.id}/submittals`); } catch (err) { card.replaceChildren(el('p', { class: 'meta' }, err.message)); return; }
+    card.removeAttribute('aria-busy');
+    const items = data.submittals;
+    const done = items.filter((s) => ['approved', 'approved_as_noted'].includes(s.status)).length;
+    card.replaceChildren(
+      el('div', { class: 'bud-row' }, el('b', {}, 'Submittals'), el('span', { class: 'meta' }, items.length ? `${done} of ${items.length} approved` : '')),
+      items.length ? el('div', { class: 'rfi-list' }, items.map((s) => submittalRow(s, job, open, load))) : el('p', { class: 'meta' }, 'No submittals on this job yet.'),
+      el('div', { class: 'quick-add' },
+        el('button', { type: 'button', class: 'qa-words', onclick: () => submittalSheet(job, money, load) }, 'Add submittals'),
+        iconButton('plus', 'Add submittals', { onclick: () => submittalSheet(job, money, load) })),
+      data.links && rfiLinks(job, data.links, load));
+  };
+  load();
+  return card;
+}
+
+/** One submittal: a focusable card that opens in place with its requirements, revisions, check and decision. */
+function submittalRow(s, job, open, reload) {
+  const isOpen = open.has(s.id);
+  const latest = s.revisions[0];
+  const toggle = () => { if (open.has(s.id)) open.delete(s.id); else open.add(s.id); reload(); };
+  const top = el('div', { class: 'card rfi-row', tabindex: '0', role: 'button', 'aria-expanded': String(isOpen), 'aria-label': `${s.label} ${s.title}`,
+    onclick: toggle, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } },
+  el('div', { class: 'bud-row' }, el('b', { class: 'rfi-name' }, `${s.label} · ${[s.specSection, s.title].filter(Boolean).join(' ')}`), submittalChip(s.status, s.dueOn)),
+  el('div', { class: 'bud-meta' }, [s.fromName && `From ${s.fromName}`, latest && `Rev ${latest.rev}`, s.dueOn && `Due ${day(s.dueOn)}`].filter(Boolean).join(' · ') || ' '));
+  if (!isOpen) return top;
+  const stop = (e) => e.stopPropagation();
+  const problem = el('div', {});
+  const fail = (err) => problem.replaceChildren(notice(err.message, 'error'));
+  const file = el('input', { type: 'file', accept: 'application/pdf,.pdf', 'aria-label': `Upload a package for ${s.label}`, onchange: async () => {
+    const f = file.files[0]; if (!f) return;
+    try { await sendPackage(`/api/submittals/${s.id}/revisions`, f); toast(`${s.label}: Rev ${latest ? latest.rev + 1 : 0} uploaded`); reload(); } catch (err) { fail(err); }
+  } });
+  const detail = el('div', { class: 'rfi-detail', onclick: stop, onkeydown: stop },
+    s.requirements && el('div', { class: 'rfi-answer' }, el('small', { class: 'jc-lab' }, 'Must meet'), el('p', { class: 'notes' }, s.requirements)),
+    problem,
+    s.revisions.length ? el('ul', { class: 'lines sm-revs', 'aria-label': `${s.label} revisions` }, s.revisions.map((r) => el('li', { class: 'sm-rev' },
+      el('div', { class: 'bud-row' },
+        el('button', { type: 'button', class: 'link', onclick: () => openFile(`/api/submittals/${s.id}/revisions/${r.rev}/file`, r.fileName).catch(fail) }, `Rev ${r.rev} · ${r.fileName}`),
+        r.decision && el('span', { class: `chip ${SUBMITTAL_CHIP[r.decision]}` }, SUBMITTAL_WORDS[r.decision])),
+      el('div', { class: 'bud-meta' }, [`${r.submittedBy === 'sub' ? 'From the sub' : 'Uploaded by us'} ${day(String(r.submittedAt).slice(0, 10))}`, (r.sizeBytes >= 1024 * 1024 ? `${(r.sizeBytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(r.sizeBytes / 1024))} KB`), r.notes].filter(Boolean).join(' · ')),
+      r.decision && r.decisionNotes && el('p', { class: 'notes' }, r.decisionNotes),
+      r.reviewerDecision && el('div', { class: 'bud-meta' }, `Reviewer (${r.reviewerBy}): ${SUBMITTAL_WORDS[r.reviewerDecision]}${r.reviewerNotes ? ` · ${r.reviewerNotes}` : ''}`)))) : el('p', { class: 'meta' }, 'No package yet.'),
+    latest && submittalCheck(s, latest, reload, fail),
+    el('label', { class: 'button sm-upload' }, icon('up'), ' Upload a package (PDF)', file),
+    latest && !['approved', 'approved_as_noted'].includes(s.status) && submittalDecisionForm(s, latest, reload),
+    latest && !['approved', 'approved_as_noted'].includes(s.status) && submittalReviewerForm(s, reload),
+    el('div', { class: 'row' },
+      el('button', { type: 'button', class: 'link', onclick: () => submittalEditSheet(s, reload) }, 'Edit'),
+      el('button', { type: 'button', class: 'link danger', onclick: async () => {
+        if (!confirm(`Delete ${s.label} and its packages? This cannot be undone.`)) return;
+        try { await api('DELETE', `/api/submittals/${s.id}`); open.delete(s.id); toast(`${s.label} deleted`); reload(); } catch (err) { fail(err); }
+      } }, 'Delete')));
+  return el('div', { class: 'rfi-open' }, top, detail);
+}
+
+/** The reader's check of the latest package: its findings, or a button to run it (it costs a little each time). */
+function submittalCheck(s, r, reload, fail) {
+  const words = { matches: ['Matches', 'rule'], differs: ['Differs', 'excl'], missing: ['Missing', 'excl'], unclear: ['Unclear', 'alw'] };
+  const run = el('button', { type: 'button', onclick: async () => {
+    run.disabled = true; run.textContent = 'Checking… (up to 3 minutes)';
+    try { await api('POST', `/api/submittals/${s.id}/check`); toast('Checked'); reload(); } catch (err) { run.disabled = false; run.textContent = 'Check with AI'; fail(err); }
+  } }, r.aiCheck ? 'Check again' : 'Check with AI');
+  if (!r.aiCheck) return el('div', { class: 'row' }, run, el('span', { class: 'meta' }, s.requirements ? 'Compares the package to what it must meet.' : 'Lists what the package submits. Add what it must meet (Edit) for a full check.'));
+  return el('div', { class: 'rfi-answer sm-check', 'aria-label': 'AI check' },
+    el('small', { class: 'jc-lab' }, `AI check of Rev ${r.rev} · a suggestion, check before deciding`),
+    r.aiCheck.summary && el('p', { class: 'notes' }, r.aiCheck.summary),
+    el('ul', { class: 'lines' }, r.aiCheck.items.map((i) => el('li', { class: 'sm-find' },
+      el('div', { class: 'bud-row' }, el('span', {}, i.requirement), el('span', { class: `chip ${words[i.status][1]}` }, words[i.status][0])),
+      (i.found || i.page) && el('div', { class: 'bud-meta' }, [i.found, i.page && `page ${i.page}`].filter(Boolean).join(' · '))))),
+    el('div', { class: 'row' }, run));
+}
+
+/** The company's decision on the latest package; a reviewer's decision is filled in, to accept or change. */
+function submittalDecisionForm(s, r, reload) {
+  const pick = r.decision ?? r.reviewerDecision ?? '';
+  const f = el('form', { class: 'form' },
+    el('label', {}, s.status === 'reviewed' ? 'Decision (the reviewer’s, change if needed)' : 'Decision', el('select', { name: 'decision', required: true }, el('option', { value: '' }, 'Choose'), DECISION_OPTIONS.map(([v, w]) => el('option', { value: v, selected: v === pick }, w)))),
+    el('label', {}, 'Notes for the sub', el('textarea', { name: 'notes', rows: 2, maxlength: 4000 }, r.decisionNotes || r.reviewerNotes || '')),
+    el('button', { type: 'submit', class: 'primary' }, s.status === 'reviewed' ? 'Accept and send' : 'Save decision'));
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitting(f, async () => {
+      const done = await api('POST', `/api/submittals/${s.id}/decide`, { decision: f.decision.value, notes: f.notes.value });
+      toast(done.emailed ? `${s.label}: ${SUBMITTAL_WORDS[f.decision.value]} · ${s.fromName} told by e-mail` : `${s.label}: ${SUBMITTAL_WORDS[f.decision.value]}`);
+      reload();
+    });
+  });
+  return f;
+}
+
+function submittalReviewerForm(s, reload) {
+  const out = el('div', {});
+  const f = el('form', { class: 'form inline rfi-send' },
+    el('label', {}, 'Reviewer', el('input', { name: 'name', maxlength: 120, autocomplete: 'off', value: s.reviewerName ?? '', placeholder: 'Architect or engineer' })),
+    el('label', {}, 'Reviewer e-mail', el('input', { name: 'email', type: 'email', required: true, autocomplete: 'off', inputmode: 'email', value: s.reviewerEmail ?? '' })),
+    el('button', { type: 'submit' }, s.status === 'with_reviewer' ? 'Send again' : 'Send for review'));
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitting(f, async () => {
+      const sent = await api('POST', `/api/submittals/${s.id}/send`, { name: f.name.value, email: f.email.value });
+      if (sent.emailed) { toast(`${s.label} sent to ${sent.reviewerEmail}`); reload(); return; }
+      out.replaceChildren(notice(`The e-mail could not be sent. Send this link to ${sent.reviewerEmail}; it works for 30 days.`), el('input', { class: 'link-box', readonly: true, value: sent.link, 'aria-label': 'Reviewer link', onfocus: (ev) => ev.target.select() }));
+    });
+  });
+  return el('div', {}, f, out);
+}
+
+/** Adds submittals, many at once: one per line, the spec section first when there is one. */
+async function submittalSheet(job, money, done) {
+  const subs = money ? await api('GET', '/api/subs').catch(() => []) : [];
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Add submittals' });
+  const f = el('form', { class: 'form' },
+    el('b', {}, 'Add submittals'),
+    el('label', {}, 'Items (one per line, spec section first)', el('textarea', { name: 'lines', rows: 6, required: true, placeholder: '08 71 00 Door hardware\n08 11 13 Hollow metal frames' })),
+    subs.length ? el('label', {}, 'From', el('select', { name: 'subId' }, el('option', { value: '' }, 'No sub'), subs.filter((x) => !x.archived).map((x) => el('option', { value: x.id }, x.name))))
+      : el('label', {}, 'From', el('input', { name: 'fromName', maxlength: 120, autocomplete: 'off', placeholder: 'Who submits these' })),
+    el('label', {}, 'Due', el('input', { name: 'dueOn', type: 'date' })),
+    el('label', {}, 'What they must meet (brands, models, sizes, finishes)', el('textarea', { name: 'requirements', rows: 3, maxlength: 6000 })),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Add'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const made = await api('POST', `/api/projects/${job.id}/submittals`, { lines: f.lines.value, subId: f.subId?.value || null, fromName: f.fromName?.value ?? '', dueOn: f.dueOn.value || null, requirements: f.requirements.value });
+      toast(made.length === 1 ? `${made[0].label} added` : `${made.length} submittals added`);
+      sheet.close(); await done();
+    });
+  });
+  sheet.append(f);
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+  f.lines.focus();
+}
+
+function submittalEditSheet(s, done) {
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Edit ${s.label}` });
+  const f = el('form', { class: 'form' },
+    el('b', {}, s.label),
+    el('div', { class: 'est-grid2' },
+      el('label', {}, 'Spec section', el('input', { name: 'specSection', maxlength: 40, value: s.specSection, autocomplete: 'off' })),
+      el('label', {}, 'Due', el('input', { name: 'dueOn', type: 'date', value: s.dueOn ?? '' }))),
+    el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 160, value: s.title, autocomplete: 'off' })),
+    el('label', {}, 'What it must meet', el('textarea', { name: 'requirements', rows: 4, maxlength: 6000 }, s.requirements)),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      await api('PATCH', `/api/submittals/${s.id}`, { specSection: f.specSection.value, title: f.title.value, requirements: f.requirements.value, dueOn: f.dueOn.value || null });
+      sheet.close(); toast('Saved'); await done();
+    });
+  });
+  sheet.append(f);
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
+/** The reviewer's page (/submittal#token): the item, what it must meet, the package, and their decision. No login. */
+async function submittalReviewScreen() {
+  const token = location.hash.slice(1);
+  const at = `/api/public/submittal/${encodeURIComponent(token)}`;
+  const page = (...nodes) => show(el('header', { class: 'header' }, brand()), el('main', { class: 'main narrow' }, ...nodes));
+  let v;
+  try { v = await api('GET', at); } catch {
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have expired, been replaced by a newer package, or the submittal may be settled. Ask the company that sent it.')));
+  }
+  document.title = `${v.label} · ${v.jobName}`;
+  const head = el('section', { class: 'card' },
+    el('span', { class: 'meta' }, `${v.companyName} · Submittal for review`),
+    el('h2', {}, `${v.label} · ${[v.specSection, v.title].filter(Boolean).join(' ')}`),
+    el('div', { class: 'bud-meta' }, [v.jobName, v.fromName && `From ${v.fromName}`, `Revision ${v.rev}`].filter(Boolean).join(' · ')),
+    v.requirements && el('div', { class: 'rfi-answer' }, el('small', { class: 'jc-lab' }, 'Must meet'), el('p', { class: 'notes' }, v.requirements)),
+    v.notes && el('p', { class: 'notes' }, v.notes),
+    el('div', { class: 'chips' }, el('a', { class: 'chip sheet', href: `${at}/file`, download: v.fileName }, icon('down'), ` ${v.fileName}`)));
+  const f = el('form', { class: 'form' },
+    el('label', {}, 'Your decision', el('select', { name: 'decision', required: true }, el('option', { value: '' }, 'Choose'), DECISION_OPTIONS.map(([k, w]) => el('option', { value: k, selected: k === v.decision }, w)))),
+    el('label', {}, 'Notes', el('textarea', { name: 'notes', rows: 4, maxlength: 4000 }, v.decisionNotes ?? '')),
+    el('button', { type: 'submit', class: 'primary' }, v.decision ? 'Update review' : 'Send review'));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => { await api('POST', at, { decision: f.decision.value, notes: f.notes.value }); await submittalReviewScreen(); toast('Review sent. Thank you.'); });
+  });
+  page(head, v.decision && el('section', { class: 'card' }, el('span', { class: 'banner ok' }, `Your review (${SUBMITTAL_WORDS[v.decision]}) has been sent. You can change it until the company accepts it.`)), el('section', { class: 'card' }, f));
+}
+
+/** The sub's submittals on their job page: what is asked, upload a package, their revisions and the decisions. */
+async function subSubmittals(token) {
+  const at = `/api/public/rfi-ask/${encodeURIComponent(token)}/submittals`;
+  const items = await api('GET', at).catch(() => []);
+  if (!items.length) return null;
+  const card = (s) => {
+    const problem = el('div', {});
+    const file = el('input', { type: 'file', accept: 'application/pdf,.pdf', 'aria-label': `Upload your package for ${s.label}`, onchange: async () => {
+      const f = file.files[0]; if (!f) return;
+      try { const done = await sendPackage(`${at}/${s.id}`, f, { company: false }); toast(`${s.label}: Rev ${done.rev} sent`); await rfiAskScreen(); } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+    } });
+    const approved = ['approved', 'approved_as_noted'].includes(s.status);
+    return el('section', { class: 'card', 'aria-label': s.label },
+      el('div', { class: 'bud-row' }, el('b', {}, `${s.label} · ${[s.specSection, s.title].filter(Boolean).join(' ')}`), submittalChip(s.status, s.dueOn)),
+      s.dueOn && el('div', { class: 'bud-meta' }, `Due ${day(s.dueOn)}`),
+      s.requirements && el('div', { class: 'rfi-answer' }, el('small', { class: 'jc-lab' }, 'Must meet'), el('p', { class: 'notes' }, s.requirements)),
+      s.revisions.length > 0 && el('ul', { class: 'lines sm-revs' }, s.revisions.map((r) => el('li', { class: 'sm-rev' },
+        el('div', { class: 'bud-row' }, el('a', { href: `${at}/${s.id}/files/${r.rev}`, download: r.fileName }, `Rev ${r.rev} · ${r.fileName}`), r.decision && el('span', { class: `chip ${SUBMITTAL_CHIP[r.decision]}` }, SUBMITTAL_WORDS[r.decision])),
+        r.decisionNotes && el('p', { class: 'notes' }, r.decisionNotes)))),
+      problem,
+      !approved && el('label', { class: 'button sm-upload' }, icon('up'), s.revisions.length ? ' Upload a new revision (PDF)' : ' Upload your package (PDF)', file));
+  };
+  return [el('h2', { class: 'sm-head' }, 'Submittals'), ...items.map(card)];
 }
 
 // --- Bids (0056) ----------------------------------------------------------------------
@@ -10459,6 +10713,7 @@ async function start() {
   if (location.pathname === '/bid') return bidScreen();
   if (location.pathname === '/rfi') return rfiAnswerScreen();
   if (location.pathname === '/rfi-ask') return rfiAskScreen();
+  if (location.pathname === '/submittal') return submittalReviewScreen();
   if (location.pathname === '/invoice') return invoiceScreen();
   captureInvite();
   let me;

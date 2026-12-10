@@ -2015,3 +2015,15 @@ button.small { min-height: 40px; padding: 0 12px; }
 .rfi-answer { display: grid; gap: 4px; padding: 10px 12px; border-left: 3px solid var(--accent); background: #fff; border-radius: 8px; }
 .rfi-links { display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #e6ebe1; }
 .rfi-send input { min-width: 0; }
+
+/* Submittals (0060): revisions, the AI check and the upload button. The file input sits inside its label button,
+   hidden from sight but still reachable by keyboard; the label shows the focus ring. */
+.sm-revs { margin: 0; }
+.sm-rev { display: grid; gap: 4px; padding: 8px 0; }
+.sm-rev .link { text-align: left; overflow-wrap: anywhere; }
+.sm-check .lines { margin: 0; }
+.sm-find { display: grid; gap: 2px; padding: 6px 0; }
+.sm-upload { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; justify-self: start; cursor: pointer; }
+.sm-upload input[type=file] { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.sm-upload:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sm-head { font-size: 1.05rem; margin: 14px 4px 6px; }

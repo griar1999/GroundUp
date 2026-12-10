@@ -176,7 +176,7 @@ export async function invite(tx, ctx, packageId, input) {
     )).rows[0].id;
     out.push({ inviteId: id, subName: s.name, email: s.email, phone: s.phone, token });
   }
-  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'bid.invited', target: `${p.jobName}: ${p.trade} (${subs.length})` });
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'bid.invited', target: `${p.jobName}: ${p.trade} (${subs.length})`, detail: { emails: subs.length } });
   return { trade: p.trade, jobName: p.jobName, dueAt: p.dueAt, invites: out };
 }
 

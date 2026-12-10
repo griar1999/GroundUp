@@ -23,6 +23,23 @@ export async function firstInWhile(tx, { companyId, action, target, minutes = 15
   return seen.rows.length === 0;
 }
 
+// E-mails a company sends to people outside it in a day (security review follow-up, 2026-12-10): bid invitations, RFI
+// requests to engineers, subs' job links, submittal reviews, documents to sign and invoices. 200 a day is far more
+// than a real company sends, and stops anyone using Tectura to mail strangers in bulk. Invitations to join a company
+// have their own limit (members.js). Counted from the audit log, as the system: whoever sends may not read the log.
+export const OUTBOUND_PER_DAY = 200;
+const OUTBOUND_ACTIONS = ['bid.invited', 'rfi.sent', 'rfi.link', 'submittal.sent', 'document.sent', 'document.link_renewed', 'invoice.sent'];
+
+/** How many outside e-mails the company has sent in the last 24 hours (a bid invitation to 12 subs counts 12). */
+export async function outboundToday(sys, companyId) {
+  const { rows } = await sys.query(
+    `SELECT coalesce(sum(coalesce((detail->>'emails')::int, 1)), 0)::int AS n FROM audit_log
+      WHERE company_id = $1 AND action = ANY($2) AND created_at > now() - interval '24 hours'`,
+    [companyId, OUTBOUND_ACTIONS],
+  );
+  return rows[0].n;
+}
+
 /** Newest first. Row-level security returns nothing unless the caller is an owner. */
 export async function listAudit(tx, { limit = 100 } = {}) {
   const capped = Math.min(Math.max(Number(limit) || 100, 1), 500);

@@ -65,6 +65,7 @@ import * as receipts from './services/receipts.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail, submittalReviewEmail, submittalDecisionEmail, submittalInEmail } from './services/email.js';
 import * as submittals from './services/submittals.js';
+import * as planSheets from './services/plan-sheets.js';
 import * as rfis from './services/rfis.js';
 import { listAudit } from './services/audit.js';
 import { memoryStorage } from './services/storage.js';
@@ -1237,6 +1238,11 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     to: s.reviewerEmail, replyTo: c.get('session').email, companyName: ctx.companyName, reviewerName: s.reviewerName, label: s.label, title: s.title,
     specSection: s.specSection, jobName: s.jobName, rev: s.revisions[0].rev, link: s.link, days: submittals.REVIEWER_LINK_DAYS,
   }), ctx.companyId)));
+
+  // The plan viewer's scale and marks per sheet of a job PDF (src/services/plan-sheets.js). Anyone who may see the
+  // file may read them (crew too); saving needs projects.edit.
+  app.get('/api/files/:id/sheets', tenant('projects.view', (c, tx) => planSheets.listSheets(tx, idParam(c, 'file_not_found'))));
+  app.put('/api/files/:id/sheets/:page', tenant('projects.edit', async (c, tx, ctx) => planSheets.saveSheet(tx, ctx, idParam(c, 'file_not_found'), Number(c.req.param('page')), await jsonBody(c))));
 
   app.get('/api/subcontracts/:id/wording', tenant('financials.view', (c, tx) => bids.subcontractWording(tx, idParam(c, 'subcontract_not_found'))));
   app.get('/api/subcontracts/:id/changes', tenant('financials.view', (c, tx) => bids.listChanges(tx, idParam(c, 'subcontract_not_found'))));

@@ -3621,6 +3621,12 @@ const CLIP_TYPES = 'application/pdf,image/jpeg,image/png,.xlsx,.xls,.csv,text/cs
 /** Opens a file that needs the company header, so it cannot be a plain link.
     PDFs and pictures open in the browser; anything else (spreadsheets) is
     saved to the device under its own name. */
+/** Opens a job PDF in the plan viewer (public/plan-viewer.js, loaded only now). People who run jobs keep what they measure. */
+async function openPlans(file) {
+  const { openPlanViewer } = await import('/plan-viewer.js');
+  await openPlanViewer({ fileId: file.id, fileName: file.fileName, canSave: Boolean(session?.current?.permissions.includes('projects.edit')) });
+}
+
 async function openFile(path, fileName) {
   const headers = {};
   const companyId = localStorage.getItem(COMPANY_KEY);
@@ -6994,7 +7000,10 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     const words = el('div', { class: 'what' }, el('b', { class: 'wrap' }, file.fileName), meta);
     const mark = el('span', { class: `file-icon ${file.mime === 'application/pdf' || file.href ? 'pdf' : file.mime?.startsWith('image/') ? 'img' : ''}`.trim() }, icon('file'));
     if (file.href) return el('li', {}, el('a', { class: 'line', href: file.href }, mark, words));
-    const open = () => openFile(`/api/files/${file.id}/file`, file.fileName).catch((err) => problem.replaceChildren(notice(err.message, 'error')));
+    // A job PDF (plans, mostly) opens in the plan viewer, to read and measure; anything else opens as before.
+    const open = () => (file.mime === 'application/pdf'
+      ? openPlans(file).catch((err) => problem.replaceChildren(notice(err.message, 'error')))
+      : openFile(`/api/files/${file.id}/file`, file.fileName).catch((err) => problem.replaceChildren(notice(err.message, 'error'))));
     return el('li', {}, lineSwipe(mayRemove(file), file.fileName, [el('div', { class: 'file-open', role: 'button', tabindex: '0', 'aria-label': `Open ${file.fileName}`, onclick: (e) => { if (!e.target.closest('.ftag')) open(); }, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) open(); } }, mark, words)], async () => {
       if (!confirm(`Remove "${file.fileName}"?`)) return;
       try { await api('DELETE', `/api/files/${file.id}`); await reload(); } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }

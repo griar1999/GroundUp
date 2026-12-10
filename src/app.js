@@ -61,6 +61,7 @@ import * as subs from './services/subs.js';
 import * as bids from './services/bids.js';
 import * as reports from './services/reports.js';
 import * as ledger from './services/ledger.js';
+import { jobCostsData } from './services/job-costs.js';
 import * as receipts from './services/receipts.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail, submittalReviewEmail, submittalDecisionEmail, submittalInEmail } from './services/email.js';
@@ -603,6 +604,8 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   // All money out, each payment counted once (src/services/ledger.js): the Money out screen.
   app.get('/api/reports/money-out', tenant('financials.view', (c, tx) => ledger.moneyOut(tx)));
+  // Per job: billed, collected, and the money out by source, counted once (src/services/job-costs.js): Money > Job costs.
+  app.get('/api/reports/job-costs', tenant('financials.view', (c, tx) => jobCostsData(tx)));
 
   app.get('/api/projects/:id', tenant('projects.view', (c, tx) => projects.getProject(tx, idParam(c, 'project_not_found'))));
 

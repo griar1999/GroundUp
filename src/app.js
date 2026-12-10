@@ -1242,6 +1242,31 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // The plan viewer's scale and marks per sheet of a job PDF (src/services/plan-sheets.js). Anyone who may see the
   // file may read them (crew too); saving needs projects.edit.
   app.get('/api/files/:id/sheets', tenant('projects.view', (c, tx) => planSheets.listSheets(tx, idParam(c, 'file_not_found'))));
+  // A question about the plans to the reader (src/services/receipts.js askPlans): about one sheet (a picture of it
+  // and of the part zoomed in on, made by the viewer) or about the whole set (the PDF, read from storage). For people
+  // who run jobs, under the daily reading cap, since each question costs money on the Anthropic account. Nothing is
+  // stored; the viewer keeps the conversation.
+  app.post('/api/files/:id/ask', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const id = idParam(c, 'file_not_found');
+    const body = await jsonBody(c);
+    const q = planSheets.readQuestion(body);
+    let bytes; let mime; let extra = [];
+    if (q.scope === 'set') {
+      bytes = await withTenant(db, ctx, (tx) => planSheets.pdfBytes(tx, id, files));
+      mime = 'application/pdf';
+    } else {
+      // The file must still be one this person may see, even though only the viewer's pictures are sent.
+      await withTenant(db, ctx, (tx) => planSheets.listSheets(tx, id));
+      const sheet = planSheets.readPicture(body.imageBase64);
+      if (!sheet) throw new HttpError(400, 'invalid_question', 'The sheet picture could not be read. Close the sheet and open it again.');
+      ({ bytes, mime } = sheet);
+      const zoomed = planSheets.readPicture(body.zoomBase64);
+      if (zoomed) extra = [zoomed];
+    }
+    return c.json(await receipts.readCapped((fn) => withSystem(db, fn), reader, ctx.companyId, bytes, mime, () => reader.askPlans(bytes, mime, { ...q, extra })));
+  });
   app.put('/api/files/:id/sheets/:page', tenant('projects.edit', async (c, tx, ctx) => planSheets.saveSheet(tx, ctx, idParam(c, 'file_not_found'), Number(c.req.param('page')), await jsonBody(c))));
 
   app.get('/api/subcontracts/:id/wording', tenant('financials.view', (c, tx) => bids.subcontractWording(tx, idParam(c, 'subcontract_not_found'))));

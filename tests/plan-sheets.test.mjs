@@ -21,9 +21,9 @@ test('lengths read and shown in feet and inches; areas in square feet; counts', 
   assert.equal(measure({ kind: 'line', points: [[0, 0], [1, 1]] }, null), 'Set the scale');
 });
 
-async function setup() {
+async function setup(extra = {}) {
   const db = await freshDb();
-  const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), carl: person('carl') });
+  const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), carl: person('carl') }, extra);
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
@@ -59,4 +59,29 @@ test('a sheet keeps its scale and marks: saved by people who run jobs, read by c
   assert.equal((await call('alice', 'PUT', `/api/files/${plan.id}/sheets/0`, { marks: [] })).status, 400);
   const photo = await upload('site.png', Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
   assert.equal((await call('alice', 'GET', `/api/files/${photo.id}/sheets`)).status, 404, 'only PDFs have sheets');
+});
+
+test('questions about the plans: a sheet picture or the whole set to the reader, for people who run jobs', async () => {
+  const asked = [];
+  const reader = {
+    configured: true,
+    dailyCapMicros: 25_000_000,
+    askPlans: async (bytes, mime, q) => { asked.push({ size: bytes.length, mime, ...q, extra: q.extra.map((x) => x.mime) }); return { answer: '9\' 0" per the RCP.', sheets: ['A6.1'], assumptions: [], confidence: 'high', costMicros: 40_000 }; },
+  };
+  const { call, upload } = await setup({ reader });
+  const plan = await upload('A-set.pdf', new TextEncoder().encode('%PDF-1.4 whole set'));
+  const jpeg = btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, 1, 2, 3));
+  const png = btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a));
+  const history = Array.from({ length: 9 }, (_, i) => ({ q: `Q${i}`, a: `A${i}` }));
+  const one = await call('alice', 'POST', `/api/files/${plan.id}/ask`, { question: ' Ceiling height in the break room? ', imageBase64: jpeg, zoomBase64: png, context: 'Scale: 1/4"', history });
+  assert.deepEqual([one.status, one.body.answer, one.body.sheets, one.body.confidence], [200, '9\' 0" per the RCP.', ['A6.1'], 'high']);
+  assert.deepEqual([asked[0].mime, asked[0].extra, asked[0].question, asked[0].context, asked[0].history.map((x) => x.q)], ['image/jpeg', ['image/png'], 'Ceiling height in the break room?', 'Scale: 1/4"', ['Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8']]);
+  // The whole set: the PDF itself, read from storage.
+  await call('alice', 'POST', `/api/files/${plan.id}/ask`, { question: 'How many 2x4 studs for the partitions?', scope: 'set' });
+  assert.deepEqual([asked[1].mime, asked[1].size], ['application/pdf', 18]);
+  assert.equal((await call('alice', 'POST', `/api/files/${plan.id}/ask`, { question: '', imageBase64: jpeg })).status, 400);
+  assert.equal((await call('alice', 'POST', `/api/files/${plan.id}/ask`, { question: 'x', imageBase64: btoa('GIF89a') })).status, 400, 'only JPEG or PNG pictures');
+  assert.equal((await call('carl', 'POST', `/api/files/${plan.id}/ask`, { question: 'x', imageBase64: jpeg })).status, 403, 'crew do not ask (each question costs money)');
+  assert.equal((await call('bob', 'POST', `/api/files/${plan.id}/ask`, { question: 'x', imageBase64: jpeg })).status, 404, 'not another company\'s plans');
+  assert.equal(asked.length, 2);
 });

@@ -2065,3 +2065,21 @@ body.pv-open { overflow: hidden; }
 @media (min-width: 720px) { .pv-menu { inset: 70px 16px auto auto; width: 380px; } }
 .pv-tools > button { flex: 0 0 auto; white-space: nowrap; }
 .pv-top > button { flex: 0 0 auto; white-space: nowrap; }
+
+/* Plan viewer: Ask about the plans. A panel over the sheet (bottom sheet on phones, side panel on wide screens). */
+.pv-askpanel { position: absolute; left: 8px; right: 8px; bottom: 8px; max-height: 70vh; display: grid; grid-template-rows: auto 1fr auto; gap: 8px; padding: 12px 14px; border-radius: 12px; background: #fff; color: #111; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); }
+@media (min-width: 900px) { .pv-askpanel { left: auto; top: 64px; bottom: 120px; width: 420px; max-height: none; } }
+.pv-askhead { display: flex; align-items: center; justify-content: space-between; }
+.pv-askhead .pv-btn { background: #f4f6f2; color: #111; border-color: #dbe1d1; }
+.pv-log { overflow: auto; display: grid; gap: 12px; align-content: start; }
+.pv-log .pv-hint, .pv-a .pv-hint { color: #5a6368; margin: 0; }
+.pv-qa { display: grid; gap: 6px; }
+.pv-q { justify-self: end; max-width: 90%; margin: 0; padding: 8px 12px; border-radius: 12px; background: #34432b; color: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pv-a { display: grid; gap: 6px; padding: 10px 12px; border-radius: 12px; background: #f4f6f2; border: 1px solid #dbe1d1; }
+.pv-a p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pv-assume { margin: 0; padding-left: 18px; color: #3d4540; font-size: 0.9rem; }
+.pv-err { color: #b42318; margin: 0; }
+.pv-askform { display: grid; grid-template-columns: auto 1fr auto; gap: 6px; align-items: end; }
+.pv-scope, .pv-askbox { min-height: 40px; border-radius: 10px; border: 1px solid #dbe1d1; padding: 6px 10px; font: inherit; color: #111; background: #fff; }
+.pv-askbox { resize: vertical; min-width: 0; }
+@media (max-width: 480px) { .pv-askform { grid-template-columns: 1fr auto; } .pv-scope { grid-column: 1 / -1; } }

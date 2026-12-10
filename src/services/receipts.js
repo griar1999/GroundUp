@@ -151,6 +151,30 @@ export function submittalCheckFrom(read) {
   return { summary: clip(read?.summary, 600), items };
 }
 
+// The reader's answer to a question about plans (askPlans, the plan viewer's Ask).
+const PLANS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['answer', 'sheets', 'assumptions', 'confidence'],
+  properties: {
+    answer: { type: 'string' },
+    sheets: { type: 'array', items: { type: 'string' } },
+    assumptions: { type: 'array', items: { type: 'string' } },
+    confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+  },
+};
+
+/** The answer as shown: plain text of bounded length, at most 12 sheets and 12 assumptions. */
+export function plansAnswerFrom(read) {
+  const clip = (v, n) => String(v ?? '').trim().slice(0, n);
+  return {
+    answer: clip(read?.answer, 4000),
+    sheets: (Array.isArray(read?.sheets) ? read.sheets : []).map((x) => clip(x, 40)).filter(Boolean).slice(0, 12),
+    assumptions: (Array.isArray(read?.assumptions) ? read.assumptions : []).map((x) => clip(x, 300)).filter(Boolean).slice(0, 12),
+    confidence: ['high', 'medium', 'low'].includes(read?.confidence) ? read.confidence : 'low',
+  };
+}
+
 export function quoteFrom(scope, read) {
   const keys = new Set(scope.map((x) => x.key));
   const prices = {};
@@ -261,26 +285,62 @@ export function createReader(env = {}, fetchFn = undefined) {
       prompt: `Submittal: ${specSection ? `${specSection} ` : ''}${title}\n\nRequirements:\n${requirements || '(none given)'}\n\nCheck this package.`,
       shape: submittalCheckFrom,
     }),
+    /**
+     * A question about a job's plans (the plan viewer's Ask, src/app.js POST /api/files/:id/ask). `bytes` is either
+     * the whole plan set (a PDF) or a picture of one sheet, with `extra` pictures (the part the person is zoomed in
+     * on, sharper). `context` is what the viewer knows: the sheet's scale and the measurements saved on it; `history`
+     * the earlier questions and answers of this conversation. Only these go to the reading service.
+     * @returns { answer, sheets, assumptions, confidence } (see plansAnswerFrom)
+     */
+    askPlans: (bytes, mime, { question, context = '', history = [], extra = [] }) => ask(bytes, mime, {
+      what: 'plan',
+      schema: PLANS_SCHEMA,
+      maxBytes: mime === 'application/pdf' ? MAX_SUBMITTAL_READ_BYTES : MAX_RECEIPT_BYTES,
+      timeoutMs: mime === 'application/pdf' ? 180_000 : 90_000,
+      maxTokens: 12000,
+      // Reading drawings and working out quantities takes more thought than reading a receipt.
+      effort: 'medium',
+      extra,
+      system: [
+        'You answer a construction contractor\'s questions about a job\'s approved plans, from the drawings given. Answer from what the drawings show: dimensions, notes, schedules, details, sheet references. Name the sheets (by sheet number, e.g. A2.1) you used.',
+        'If the drawings do not show the answer, say so plainly and say where it would usually be found; never invent a dimension, product or note.',
+        'For quantities (studs, drywall, paint, flooring, outlets and the like) give a first-pass estimate and show the method in a few lines: the lengths or areas used, spacing, waste factor, rounding. List every assumption. Say it is a starting point to check before ordering.',
+        'Use the measurements and scale the contractor gives as true. Use feet and inches and square feet. Keep the answer short and practical; plain words, no markdown headings.',
+        'confidence: high when the drawings state it directly, medium when worked out from them, low when they do not show it clearly.',
+      ].join(' '),
+      prompt: [
+        context && `What the contractor has on this sheet:\n${context}`,
+        history.length && `Earlier in this conversation:\n${history.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n')}`,
+        extra.length && 'The first picture is the whole sheet; the next is the part the contractor is zoomed in on, sharper.',
+        `Question: ${question}`,
+      ].filter(Boolean).join('\n\n'),
+      shape: plansAnswerFrom,
+    }),
   };
 
   // One read: a picture or PDF asked against a JSON schema, under the error wording below. `what` names the
   // paper in messages ("receipt", "quote").
-  async function ask(bytes, mime, { what, schema, system, prompt, shape, maxBytes = MAX_RECEIPT_BYTES, timeoutMs = 60_000, maxTokens = 8000 }) {
+  // extra: more pictures sent after the first, as [{ mime, bytes }] (each under the same size limit).
+  async function ask(bytes, mime, { what, schema, system, prompt, shape, maxBytes = MAX_RECEIPT_BYTES, timeoutMs = 60_000, maxTokens = 8000, extra = [], effort = 'low' }) {
     if (!key) throw new HttpError(409, 'reader_off', `Reading ${what}s is not set up yet.`);
     if (!READABLE.includes(mime)) throw invalid(`Only a picture or a PDF of the ${what} can be read.`);
     if (bytes.length > maxBytes) throw invalid(`The file can be up to ${Math.round(maxBytes / 1024 / 1024)} MB to be read.`);
+    for (const x of extra) if (!READABLE.includes(x.mime) || x.mime === 'application/pdf' || x.bytes.length > MAX_RECEIPT_BYTES) throw invalid('A picture can be up to 5 MB.');
     // A key that is not tied to one workspace must say which workspace to bill: its id (not a secret) is the
     // Worker variable ANTHROPIC_WORKSPACE_ID, sent as the anthropic-workspace-id header.
     const workspace = /^[A-Za-z0-9_-]{6,80}$/.test(String(env.ANTHROPIC_WORKSPACE_ID ?? '').trim()) ? String(env.ANTHROPIC_WORKSPACE_ID).trim() : '';
     const client = new Anthropic({ apiKey: key, ...(fetchFn ? { fetch: fetchFn } : {}), ...(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {}), maxRetries: 1, timeout: timeoutMs });
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const base64 = (b) => { let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(bin); };
     const request = {
       model: 'claude-opus-5-5',
       max_tokens: maxTokens,
-      output_config: { effort: 'low', format: { type: 'json_schema', schema } },
+      output_config: { effort, format: { type: 'json_schema', schema } },
       system,
-      messages: [{ role: 'user', content: [{ type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: btoa(binary) } }, { type: 'text', text: prompt }] }],
+      messages: [{ role: 'user', content: [
+        { type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: base64(bytes) } },
+        ...extra.map((x) => ({ type: 'image', source: { type: 'base64', media_type: x.mime, data: base64(x.bytes) } })),
+        { type: 'text', text: prompt },
+      ] }],
     };
     // What went wrong, in words the person can act on. The service's own message is passed on (cut short): it
     // describes the request, never the key or the picture. Only the kind of failure goes to the log.

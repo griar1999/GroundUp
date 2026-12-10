@@ -1,7 +1,7 @@
 // src/services/plan-sheets.js
 // The plan viewer's saved work: for each page (sheet) of a job's PDF file, its scale and the marks drawn on it.
-// Serves the plan viewer (public/plan-viewer.js) through GET /api/files/:id/sheets and PUT
-// /api/files/:id/sheets/:page (src/app.js). Reads files (0026) and reads/writes plan_sheets (0061).
+// Serves the plan viewer (public/plan-viewer.js) through GET /api/files/:id/sheets, PUT /api/files/:id/sheets/:page
+// and POST /api/files/:id/ask (questions to the reader about the plans; src/app.js). Reads files (0026) and reads/writes plan_sheets (0061).
 //
 // Rules:
 //   * Points are PDF points (1/72 inch of paper) on the page, so marks stay where they were drawn at any zoom and
@@ -62,4 +62,36 @@ export async function saveSheet(tx, ctx, fileId, page, input) {
      RETURNING page, points_per_foot AS "pointsPerFoot", scale_label AS "scaleLabel", marks, updated_at AS "updatedAt"`,
     [ctx.companyId, fileId, page, ppf, label, JSON.stringify(marks), ctx.userId],
   )).rows[0];
+}
+
+/** The whole PDF, for asking the reader about the full plan set (the route checks projects.edit first). */
+export async function pdfBytes(tx, fileId, store) {
+  const f = (await tx.query("SELECT storage_key FROM files WHERE id = $1 AND mime = 'application/pdf' AND project_id IS NOT NULL", [fileId])).rows[0];
+  const bytes = f && await store.get(f.storage_key);
+  if (!bytes) throw new HttpError(404, 'file_not_found');
+  return bytes;
+}
+
+// A picture of a sheet sent by the viewer for a question: JPEG or PNG (told by its first bytes), at most 5 MB.
+const IMAGE_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+export function readPicture(base64) {
+  if (typeof base64 !== 'string' || !base64 || base64.length > 7_000_000 || !IMAGE_BASE64.test(base64)) return null;
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return { mime: 'image/jpeg', bytes };
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return { mime: 'image/png', bytes };
+  return null;
+}
+
+/**
+ * Reads and bounds a question from the viewer: the question itself, what the viewer knows of the sheet (scale and
+ * saved measurements, as text it composed), and up to 6 earlier questions and answers of the conversation.
+ */
+export function readQuestion(input) {
+  const question = typeof input?.question === 'string' ? input.question.trim().slice(0, 1000) : '';
+  if (!question) throw new HttpError(400, 'invalid_question', 'Type your question.');
+  const context = typeof input?.context === 'string' ? input.context.trim().slice(0, 3000) : '';
+  const history = (Array.isArray(input?.history) ? input.history : []).slice(-6)
+    .map((x) => ({ q: String(x?.q ?? '').trim().slice(0, 1000), a: String(x?.a ?? '').trim().slice(0, 2000) }))
+    .filter((x) => x.q && x.a);
+  return { question, context, history, scope: input?.scope === 'set' ? 'set' : 'sheet' };
 }

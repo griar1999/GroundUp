@@ -16,6 +16,10 @@
 //     pinch to zoom; the mouse wheel zooms; Escape cancels the mark being drawn.
 //   * Lengths show in feet and inches to the nearest inch; areas in whole square feet.
 //   * People who run jobs save automatically (a moment after each change); crew can measure, nothing is kept.
+//   * Ask (people who run jobs): a question about the plans to the reader (POST /api/files/:id/ask). About this
+//     sheet, the viewer sends a picture of the whole sheet and a sharper one of the part zoomed in on; about the whole
+//     set, the server sends the PDF itself (slower, costs more, so it asks first). The sheet's scale and saved
+//     measurements go with the question as text. The conversation stays in the viewer only; nothing is stored.
 //
 // Security and the app's rules: no inline styles or generated code (the content security policy forbids both), so
 // sizes are set through element.style.setProperty and pdf.js runs with isEvalSupported off.
@@ -83,6 +87,7 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
   const prev = h('button', { type: 'button', class: 'pv-btn', 'aria-label': 'Previous sheet', onclick: () => go(pageNo - 1) }, '‹');
   const next = h('button', { type: 'button', class: 'pv-btn', 'aria-label': 'Next sheet', onclick: () => go(pageNo + 1) }, '›');
   const scaleBtn = h('button', { type: 'button', class: 'pv-btn pv-scale', onclick: () => scaleMenu() }, 'Scale');
+  const askBtn = canSave && h('button', { type: 'button', class: 'pv-btn pv-ask-btn', 'aria-expanded': 'false', onclick: () => toggleAsk() }, 'Ask');
   const canvas = h('canvas', { class: 'pv-canvas' });
   const svg = s('svg', { class: 'pv-marks', preserveAspectRatio: 'none' });
   const sheet = h('div', { class: 'pv-page' }, canvas, svg);
@@ -99,7 +104,7 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
     h('div', { class: 'pv-top' },
       h('button', { type: 'button', class: 'pv-btn', 'aria-label': 'Close the plan viewer', onclick: () => close() }, '✕'),
       h('div', { class: 'pv-title' }, h('b', {}, fileName), h('span', {}, title, ' · ', status)),
-      prev, next, scaleBtn),
+      prev, next, scaleBtn, askBtn),
     stage, info, bar);
   document.body.append(shell);
   document.body.classList.add('pv-open');
@@ -339,6 +344,81 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
     box.focus();
   }
 
+  // --- Ask ------------------------------------------------------------------------------------------------------------
+  const conversation = []; // [{ q, a, answer }], kept while the viewer is open
+  let askPanel = null;
+  function toggleAsk() {
+    if (askPanel) { askPanel.remove(); askPanel = null; askBtn.setAttribute('aria-expanded', 'false'); return; }
+    askBtn.setAttribute('aria-expanded', 'true');
+    const log = h('div', { class: 'pv-log', 'aria-live': 'polite' });
+    const drawLog = () => log.replaceChildren(...(conversation.length ? conversation.map((x) => h('div', { class: 'pv-qa' },
+      h('p', { class: 'pv-q' }, x.q),
+      h('div', { class: 'pv-a' },
+        h('p', {}, x.answer.answer),
+        x.answer.sheets.length > 0 && h('p', { class: 'pv-hint' }, `Sheets: ${x.answer.sheets.join(', ')}`),
+        x.answer.assumptions.length > 0 && h('ul', { class: 'pv-assume' }, x.answer.assumptions.map((a) => h('li', {}, a))),
+        h('p', { class: 'pv-hint' }, `${{ high: 'Shown on the plans', medium: 'Worked out from the plans', low: 'Not clear on the plans' }[x.answer.confidence]} · AI answer, check it against the plans`)))) : [h('p', { class: 'pv-hint' }, 'Ask about these plans: a dimension, a note, a schedule, or a first count of materials. Zoom in on the area you mean for a sharper look.')]));
+    drawLog();
+    const scope = h('select', { class: 'pv-scope', 'aria-label': 'Ask about' }, h('option', { value: 'sheet' }, 'This sheet'), h('option', { value: 'set' }, 'Whole plan set'));
+    const box = h('textarea', { class: 'pv-askbox', rows: '2', maxlength: '1000', placeholder: 'What is the ceiling height in the break room?', 'aria-label': 'Your question' });
+    const send = h('button', { type: 'submit', class: 'pv-btn primary' }, 'Ask');
+    const form = h('form', { class: 'pv-askform' }, scope, box, send);
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const question = box.value.trim();
+      if (!question) { box.focus(); return; }
+      if (scope.value === 'set' && !confirm('Read the whole plan set to answer? It takes longer (up to 3 minutes) and costs more than asking about this sheet.')) return;
+      send.disabled = true; send.textContent = 'Reading…';
+      try {
+        const body = { question, scope: scope.value, context: sheetContext(), history: conversation.map((x) => ({ q: x.q, a: x.a })) };
+        if (scope.value === 'sheet') Object.assign(body, await sheetPictures());
+        const res = await request('POST', `/api/files/${fileId}/ask`, body);
+        const data = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(data?.message || 'The question could not be answered. Try again.');
+        conversation.push({ q: question, a: data.answer, answer: data });
+        box.value = '';
+        drawLog();
+        log.lastElementChild?.scrollIntoView({ block: 'nearest' });
+      } catch (err) {
+        log.append(h('p', { class: 'pv-err', role: 'alert' }, err.message));
+      } finally { send.disabled = false; send.textContent = 'Ask'; }
+    });
+    askPanel = h('div', { class: 'pv-askpanel', role: 'dialog', 'aria-label': 'Ask about the plans' },
+      h('div', { class: 'pv-askhead' }, h('b', {}, 'Ask about the plans'), h('button', { type: 'button', class: 'pv-btn', 'aria-label': 'Close questions', onclick: () => toggleAsk() }, '✕')),
+      log, form);
+    shell.append(askPanel);
+    box.focus();
+  }
+
+  // What the viewer knows of this sheet, for the reader: where it is, its scale, and the measurements saved on it.
+  function sheetContext() {
+    const sh = here();
+    const lines = [`File ${fileName}, sheet ${pageNo} of ${doc?.numPages ?? 1}.`, sh.pointsPerFoot ? `Scale: ${sh.scaleLabel || 'set'} (measured on this sheet).` : 'No scale set on this sheet.'];
+    for (const m of sh.marks.slice(0, 60)) lines.push(`${{ line: 'Length', run: 'Run', area: 'Area', count: 'Count' }[m.kind]}${m.label ? ` "${m.label}"` : ''}: ${measure(m, sh.pointsPerFoot)}`);
+    return lines.join('\n');
+  }
+
+  // Pictures of this sheet: the whole sheet about 2000 pixels across, and, when zoomed in, the part on screen
+  // about 1600 pixels across. JPEG keeps each well under the 5 MB limit.
+  async function sheetPictures() {
+    const shot = async (x, y, w, hgt, longSide) => {
+      const k = longSide / Math.max(w, hgt);
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(hgt * k));
+      const ctx2 = c.getContext('2d');
+      ctx2.fillStyle = '#fff'; ctx2.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx2, viewport: page.getViewport({ scale: k, offsetX: -x * k, offsetY: -y * k }) }).promise;
+      return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+    };
+    const out = { imageBase64: await shot(0, 0, W, H, 2000) };
+    const r = stage.getBoundingClientRect();
+    const x0 = Math.max(0, -tx / zoom); const y0 = Math.max(0, -ty / zoom);
+    const x1 = Math.min(W, (r.width - tx) / zoom); const y1 = Math.min(H, (r.height - ty) / zoom);
+    if (x1 > x0 && y1 > y0 && (x1 - x0) * (y1 - y0) < W * H * 0.6) out.zoomBase64 = await shot(x0, y0, x1 - x0, y1 - y0, 1600);
+    return out;
+  }
+
   // --- Saving ---------------------------------------------------------------------------------------------------------
   function changed() {
     if (!canSave) { status.textContent = 'Not saved (view only)'; return; }
@@ -401,7 +481,8 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
   stage.addEventListener('pointercancel', end);
   stage.addEventListener('wheel', (e) => { e.preventDefault(); const [x, y] = local(e); zoomAt(Math.exp(-e.deltaY * 0.0015), x, y); }, { passive: false });
   function onKey(e) {
-    if (e.target instanceof HTMLInputElement) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) { if (e.key === 'Escape' && askPanel) toggleAsk(); return; }
+    if (e.key === 'Escape' && askPanel) { toggleAsk(); return; }
     if (e.key === 'Escape') { if (shell.querySelector('.pv-menu')) shell.querySelector('.pv-menu').remove(); else if (drawing || calib) { drawing = null; calib = null; done.hidden = true; drawMarks(); showInfo(); } else close(); }
     else if (e.key === 'PageDown') go(pageNo + 1);
     else if (e.key === 'PageUp') go(pageNo - 1);

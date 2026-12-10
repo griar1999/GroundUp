@@ -3621,6 +3621,39 @@ const CLIP_TYPES = 'application/pdf,image/jpeg,image/png,.xlsx,.xls,.csv,text/cs
 /** Opens a file that needs the company header, so it cannot be a plain link.
     PDFs and pictures open in the browser; anything else (spreadsheets) is
     saved to the device under its own name. */
+// --- Plans ---------------------------------------------------------------------------------------------------------
+// A job's Plans tab: its plan sets, which open in the plan viewer to read, measure and ask about (public/plan-viewer.js).
+// The owner wanted plans as a module of their own (2026-12-10); files elsewhere open as ordinary PDFs. A plan set is a
+// job PDF with the company's Plans label (the starter label made for plans, legacy folder 'plans'; or, if that was
+// renamed or removed, a label named for plans or drawings). Plan sets are kept out of Files (jobFilesCard leaves
+// them out). Adding a plan set here uploads it with that label (POST /api/projects/:id/files?labels=, the same rules
+// as any upload: crew may add to a label open to crew). Everyone who sees the job sees its plans, crew included.
+
+/** The company's label for plan sets, or null when it has none. */
+const plansLabel = (labels) => labels.find((l) => l.legacyFolder === 'plans') ?? labels.find((l) => /plan|drawing/i.test(l.name)) ?? null;
+
+function plansCard(me, job, jobFiles, labels, reload) {
+  const label = plansLabel(labels);
+  const sets = label ? jobFiles.filter((f) => f.mime === 'application/pdf' && f.labelIds?.includes(label.id)) : [];
+  const problem = el('div', {});
+  const fail = (err) => problem.replaceChildren(notice(err.message, 'error'));
+  const add = label && el('input', { type: 'file', accept: 'application/pdf,.pdf', 'aria-label': 'Add a plan set (PDF)', onchange: async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    try { await uploadFile(`/api/projects/${job.id}/files`, null, file, [label.id]); toast(`${file.name} added to Plans`); await reload(); } catch (err) { fail(err); }
+  } });
+  const open = (f) => openPlans(f).catch(fail);
+  const card = (f) => el('div', { class: 'card rfi-row plan-row', role: 'button', tabindex: '0', 'aria-label': `Open the plans ${f.fileName}`, onclick: () => open(f), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(f); } } },
+    el('div', { class: 'bud-row' }, el('span', { class: 'file-icon pdf' }, icon('file')), el('b', { class: 'rfi-name' }, f.fileName)),
+    el('div', { class: 'bud-meta' }, [f.addedOn && `Added ${day(f.addedOn)}`, f.addedBy, `${(f.sizeBytes / 1024 / 1024).toFixed(1)} MB`].filter(Boolean).join(' · ')));
+  return el('section', { class: 'card', 'aria-label': 'Plans' },
+    el('div', { class: 'bud-row' }, el('b', {}, 'Plans'), el('span', { class: 'meta' }, sets.length ? `${sets.length} plan ${sets.length === 1 ? 'set' : 'sets'}` : '')),
+    problem,
+    !label ? el('p', { class: 'meta' }, 'Add a label named Plans in Settings to keep plan sets here.')
+      : sets.length ? el('div', { class: 'rfi-list' }, sets.map(card))
+        : el('p', { class: 'meta' }, 'No plans on this job yet. Add the plan set to read and measure it here, and ask questions about it.'),
+    add && el('label', { class: 'button sm-upload' }, icon('up'), ' Add a plan set (PDF)', add));
+}
+
 /** Opens a job PDF in the plan viewer (public/plan-viewer.js, loaded only now). People who run jobs keep what they measure. */
 async function openPlans(file) {
   const { openPlanViewer } = await import('/plan-viewer.js');
@@ -4675,6 +4708,8 @@ async function jobScreen(me, id, message, only = null) {
       canEdit && textsSentCard(job.id),
     ]],
     ['schedule', 'To Do', [schedule(job, canEdit, reloadSteps, files, crew)]],
+    // Plans (owner, 2026-12-10: a module of its own, apart from Files): the job's plan sets open in the plan viewer.
+    ['plans', 'Plans', [plansCard(me, job, folderFiles, fileLabels, reload)]],
     // RFIs (0059): questions about the plans, for the people who run jobs.
     canEdit && ['rfis', 'RFIs', [rfisCard(me, job, folderFiles)]],
     // Submittals (0060): the subs' packages for their scope, and the decisions.
@@ -6982,7 +7017,11 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   // Signed contracts and change orders are already kept by Documents; they are listed here, not copied.
   const contractsLabel = labels.find((l) => l.legacyFolder === 'contracts');
   const extra = (documents ?? []).filter((d) => d.status === 'signed').map((d) => ({ fileName: d.title, labelIds: contractsLabel ? [contractsLabel.id] : [], access: 'money', sub: 'Signed', href: `#/jobs/${job.id}/docs/${d.id}` }));
-  const all = [...files, ...extra];
+  // Plan sets live on the Plans tab only (owner, 2026-12-10: "keep plan sets out of Files"): a PDF with the Plans
+  // label is left out here. Other files with that label (a photo, say) stay.
+  const planLabel = plansLabel(labels);
+  const isPlanSet = (f) => planLabel && f.mime === 'application/pdf' && f.labelIds?.includes(planLabel.id);
+  const all = [...files.filter((f) => !isPlanSet(f)), ...extra];
   const problem = el('div', {});
   const list = el('ul', { class: 'lines', 'aria-label': 'Files' });
   // Who may relabel: people who run jobs; money files need money rights too (the server checks again).
@@ -7000,10 +7039,7 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     const words = el('div', { class: 'what' }, el('b', { class: 'wrap' }, file.fileName), meta);
     const mark = el('span', { class: `file-icon ${file.mime === 'application/pdf' || file.href ? 'pdf' : file.mime?.startsWith('image/') ? 'img' : ''}`.trim() }, icon('file'));
     if (file.href) return el('li', {}, el('a', { class: 'line', href: file.href }, mark, words));
-    // A job PDF (plans, mostly) opens in the plan viewer, to read and measure; anything else opens as before.
-    const open = () => (file.mime === 'application/pdf'
-      ? openPlans(file).catch((err) => problem.replaceChildren(notice(err.message, 'error')))
-      : openFile(`/api/files/${file.id}/file`, file.fileName).catch((err) => problem.replaceChildren(notice(err.message, 'error'))));
+    const open = () => openFile(`/api/files/${file.id}/file`, file.fileName).catch((err) => problem.replaceChildren(notice(err.message, 'error')));
     return el('li', {}, lineSwipe(mayRemove(file), file.fileName, [el('div', { class: 'file-open', role: 'button', tabindex: '0', 'aria-label': `Open ${file.fileName}`, onclick: (e) => { if (!e.target.closest('.ftag')) open(); }, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) open(); } }, mark, words)], async () => {
       if (!confirm(`Remove "${file.fileName}"?`)) return;
       try { await api('DELETE', `/api/files/${file.id}`); await reload(); } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
@@ -7037,7 +7073,8 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
         if (file.size > FOLDER_FILE_BYTES) throw new Error(`${file.name} is over 25 MB.`);
         await uploadFile(`/api/projects/${job.id}/files`, null, file, [label.id]);
       }
-      toast(`Saved as ${label.name}`);
+      // A PDF saved with the Plans label goes to the Plans tab, so say where it went.
+      toast(planLabel && label.id === planLabel.id && [...picker.files].some((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) ? 'Saved to the Plans tab' : `Saved as ${label.name}`);
       await reload();
     } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
   } });

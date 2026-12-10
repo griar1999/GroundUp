@@ -239,7 +239,7 @@ export async function subEmail(db, companyId, subId) {
 
 // --- The sub's page (no login; found by the link's secret) ------------------------------------------------------------
 
-async function linkByToken(tx, token) {
+export async function linkByToken(tx, token) {
   if (typeof token !== 'string' || !TOKEN.test(token)) throw notFound();
   const row = (await tx.query(
     `SELECT l.id, l.company_id, l.project_id, l.sub_id, p.name AS job_name, c.name AS company_name, s.name AS sub_name,

@@ -157,17 +157,17 @@ export function rfiEngineerEmail({ to, replyTo, companyName, engineerName, label
   };
 }
 
-/** A sub's private link to ask RFIs on a job and read the answers. */
+/** A sub's private link for a job: their RFIs and their submittals. */
 export function rfiLinkEmail({ to, replyTo, companyName, subName, jobName, link, days }) {
   return {
     to,
     replyTo,
     fromName: companyName,
     ...message(
-      `Questions about the plans: ${oneLine(jobName)}`,
-      [`Hello ${oneLine(subName)},`, `Use this link to send ${oneLine(companyName)} your questions (RFIs) about the plans for ${oneLine(jobName)}, and to read the answers.`],
+      `Your page for ${oneLine(jobName)}: RFIs and submittals`,
+      [`Hello ${oneLine(subName)},`, `Use this link to send ${oneLine(companyName)} your questions (RFIs) about the plans for ${oneLine(jobName)}, upload your submittal packages, and see the answers and decisions.`],
       link,
-      'Open your RFI page',
+      'Open your job page',
       `This private link is for you and works for ${days} days. Please do not forward it.`,
     ),
   };
@@ -181,6 +181,39 @@ export function rfiAnsweredEmail({ to, replyTo, companyName, label, subject, job
     fromName: companyName,
     ...message(`Answered: ${oneLine(label)} ${oneLine(subject)}`, [`${oneLine(label)} on ${oneLine(jobName)} has an answer:`, oneLine(answer).slice(0, 1500)], link, link ? 'Open your RFI page' : '', ''),
   };
+}
+
+// --- Submittals (src/services/submittals.js) -------------------------------------------------------------------
+
+/** A submittal package sent to the architect or engineer, with the private link where they review it. */
+export function submittalReviewEmail({ to, replyTo, companyName, reviewerName, label, title, specSection, jobName, rev, link, days }) {
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(
+      `Submittal for review: ${oneLine(label)} ${oneLine(title)} · ${oneLine(jobName)}`,
+      [reviewerName ? `Hello ${oneLine(reviewerName)},` : 'Hello,', `${oneLine(companyName)} asks you to review submittal ${oneLine(label)}${specSection ? ` (${oneLine(specSection)})` : ''} “${oneLine(title)}”, revision ${rev}, on ${oneLine(jobName)}.`, 'Open the link to download the package and give your decision.'],
+      link,
+      'Review the submittal',
+      `This private link is for you and works for ${days} days. Please do not forward it.`,
+    ),
+  };
+}
+
+/** Tells the sub the company's decision on their package. */
+export function submittalDecisionEmail({ to, replyTo, companyName, label, title, jobName, rev, decision, notes }) {
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(`${oneLine(decision)}: ${oneLine(label)} ${oneLine(title)}`, [`Your submittal ${oneLine(label)} “${oneLine(title)}”, revision ${rev}, on ${oneLine(jobName)}: ${oneLine(decision)}.`, notes ? oneLine(notes).slice(0, 1500) : ''].filter(Boolean), '', '', 'Open your job page to see it and upload a new revision if one is needed.'),
+  };
+}
+
+/** Tells the company that a sub uploaded a package, or that the reviewer gave a decision. */
+export function submittalInEmail({ to, what, label, title, jobName, link }) {
+  return { to, ...message(`${oneLine(what)}: ${oneLine(label)} ${oneLine(title)}`, [`${oneLine(what)}: ${oneLine(label)} “${oneLine(title)}” on ${oneLine(jobName)}.`], link, 'Open the submittal', '') };
 }
 
 /** Tells the company that a sub asked an RFI, or that the engineer answered one. */

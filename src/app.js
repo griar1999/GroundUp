@@ -103,6 +103,17 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   // Links in emails point back at the address this request came in on.
   const originOf = (c) => new URL(c.req.url).origin;
 
+  // Every API answer, public ones included (penetration test, 2026-12-10): the browser must not guess another type
+  // than the one sent (nosniff), and an answer is not kept by any cache unless its route chose a caching rule itself
+  // (a company logo does), since most answers hold one company's private data.
+  app.use('/api/*', async (c, next) => {
+    await next();
+    try {
+      c.res.headers.set('X-Content-Type-Options', 'nosniff');
+      if (!c.res.headers.has('Cache-Control')) c.res.headers.set('Cache-Control', 'no-store');
+    } catch { /* a response whose headers cannot change keeps its own */ }
+  });
+
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.code, message: err.message }, err.status);
     // The kind of failure and where (ids and link secrets in the path blanked), never the whole error: a database error's detail can quote the row it rejected
@@ -207,6 +218,8 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     if (Number(c.req.header('content-length') ?? 0) > submittals.MAX_PACKAGE_BYTES) throw new HttpError(400, 'invalid_submittal', 'A package can be up to 25 MB. Split a larger one into parts.');
     return { fileName: c.req.query('name') ?? '', notes: c.req.query('notes') ?? '', bytes: new Uint8Array(await c.req.arrayBuffer()) };
   };
+  // A revision number in an address: plain digits only (0 to 99), so "0x0", " 0" or "1e1" never stand for a revision.
+  const revParam = (c) => { const v = c.req.param('rev'); if (!/^\d{1,2}$/.test(v)) throw new HttpError(404, 'revision_not_found'); return Number(v); };
   const pdfDownload = (c, f) => c.body(f.bytes, 200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${f.fileName.replace(/[^\w. -]/g, '_')}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   app.get('/api/public/submittal/:token', async (c) => noStore(c, await submittals.reviewerView(db, c.req.param('token'))));
   app.get('/api/public/submittal/:token/file', async (c) => pdfDownload(c, await submittals.reviewerFile(db, c.req.param('token'), files)));
@@ -221,7 +234,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     await mailer.send(submittalInEmail({ to: got.creatorEmail, what: `Package in from ${got.subName} (Rev ${got.rev})`, label: got.label, title: got.title, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
     return noStore(c, { ok: true, rev: got.rev });
   });
-  app.get('/api/public/rfi-ask/:token/submittals/:id/files/:rev', async (c) => pdfDownload(c, await submittals.subFile(db, c.req.param('token'), c.req.param('id'), Number(c.req.param('rev')), files)));
+  app.get('/api/public/rfi-ask/:token/submittals/:id/files/:rev', async (c) => pdfDownload(c, await submittals.subFile(db, c.req.param('token'), c.req.param('id'), revParam(c), files)));
 
   // The client's invoice page: the same kind of private link, read-only.
   app.get('/api/public/invoice/:token', async (c) => noStore(c, await invoices.publicView(db, c.req.param('token'))));
@@ -1213,7 +1226,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.get('/api/submittals/:id/revisions/:rev/file', async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
-    return pdfDownload(c, await withTenant(db, ctx, (tx) => submittals.revisionFile(tx, idParam(c, 'submittal_not_found'), Number(c.req.param('rev')), files)));
+    return pdfDownload(c, await withTenant(db, ctx, (tx) => submittals.revisionFile(tx, idParam(c, 'submittal_not_found'), revParam(c), files)));
   });
   // The reader checks the latest package against the requirements, under the daily reading cap (each check costs
   // money on the Anthropic account). The result is saved on the revision and shown beside it.

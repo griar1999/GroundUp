@@ -1,7 +1,8 @@
 // tests/attack.test.mjs
 // The app as an attacker meets it. Instead of testing one route at a time, these tests walk EVERY route the
 // server registers (app.routes), so a route added later is covered without anyone remembering to write a test.
-// One company (Alpha) is filled with marked data; then four kinds of intruder try every route with Alpha's real ids:
+// One company (Alpha) is filled with marked data (jobs, money, receipts, checks, and since 0055-0061 subs, bids, RFIs,
+// submittals with a package, and a plan sheet); then four kinds of intruder try every route with Alpha's real ids:
 //   * nobody signed in                      -> every /api route outside /api/public answers 401
 //   * the owner of another company (Beta)   -> never sees Alpha's marked text or amounts, never changes Alpha's data
 //   * Alpha crew limited to assigned jobs   -> never sees a job they are not on, nor any money
@@ -18,7 +19,9 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const MARK = 'ZZSECRET';
 // Amounts in cents chosen so the digits cannot turn up by accident; also as the dollars a report might print.
 const MONEY = ['7654321', '76543.21', '76,543.21', '1234567', '12345.67', '12,345.67', '2345678', '23456.78', '23,456.78', '3456789', '34567.89', '34,567.89'];
-const MONEY_WORDS = [`${MARK} pay`, `${MARK} cost`, `${MARK} supply`, `${MARK} payee`];
+const MONEY_WORDS = [`${MARK} pay`, `${MARK} cost`, `${MARK} supply`, `${MARK} payee`, `${MARK} sub`, `${MARK} trade`];
+// Office work crew do not see at all (RFIs and submittals need projects.edit, 0059 and 0060).
+const OFFICE_WORDS = [`${MARK} rfi`, `${MARK} submittal`, `${MARK} spec`];
 
 /** Every id that appears anywhere in an answer. */
 const idsIn = (value) => [...new Set(JSON.stringify(value ?? '').match(UUID) ?? [])];
@@ -44,6 +47,19 @@ async function world() {
   keep(await call('alice', 'POST', `/api/projects/${job.id}/tasks`, { title: `${MARK} step`, dueDate: null, dueTime: null }), 'step');
   keep(await call('alice', 'POST', '/api/supplier-receipts', { supplier: `${MARK} supply`, date: '2026-12-01', totalCents: 3456789, taxCents: 0, projectId: job.id, newCost: { paidBy: '' }, lines: [{ description: `${MARK} item`, qty: 1, unitCents: 3456789 }] }), 'receipt');
   keep(await call('alice', 'POST', '/api/checks', { payee: `${MARK} payee`, checkDate: '2026-12-01', amountCents: 2345678, checkNumber: '9001', projectId: job.id }), 'check');
+  // The work added since (0055-0061): a sub and a trade out to bid, an RFI, a submittal with a package, and a plan
+  // sheet with a scale and a mark, each marked, so the sweeps below cover their routes with real ids.
+  const sub = keep(await call('alice', 'POST', '/api/subs', { name: `${MARK} sub`, email: 'zzsecret@example.com', trades: ['Electrical'] }), 'sub');
+  keep(await call('alice', 'POST', `/api/projects/${job.id}/bid-packages`, { trade: `${MARK} trade`, scope: [`${MARK} item`] }), 'bid package');
+  keep(await call('alice', 'POST', `/api/projects/${job.id}/rfis`, { subject: `${MARK} rfi`, question: `${MARK} question`, subId: sub.id }), 'rfi');
+  const [submittal] = keep(await call('alice', 'POST', `/api/projects/${job.id}/submittals`, { title: `${MARK} submittal`, requirements: `${MARK} spec`, subId: sub.id }), 'submittal');
+  const raw = async (path, bytes) => t.app.request(path, { method: 'POST', headers: { 'x-test-user': 'alice', 'content-type': 'application/octet-stream' }, body: bytes });
+  assert.equal((await raw(`/api/submittals/${submittal.id}/revisions?name=package.pdf`, new TextEncoder().encode('%PDF-1.4 ZZSECRET package'))).status, 200);
+  const plansLabel = (await call('alice', 'GET', '/api/file-labels')).body.find((l) => l.legacyFolder === 'plans');
+  const planFile = await (await raw(`/api/projects/${job.id}/files?labels=${plansLabel.id}&name=plans.pdf`, new TextEncoder().encode('%PDF-1.4 plans'))).json();
+  ids.add(planFile.id);
+  keep(await call('alice', 'PUT', `/api/files/${planFile.id}/sheets/1`, { pointsPerFoot: 18, scaleLabel: 'scale', marks: [{ kind: 'line', points: [[0, 0], [10, 10]], label: `${MARK} mark` }] }), 'plan sheet');
+  for (const path of [`/api/projects/${job.id}/rfis`, `/api/projects/${job.id}/submittals`, `/api/projects/${job.id}/bid-packages`]) idsIn((await call('alice', 'GET', path)).body).forEach((id) => ids.add(id));
   // Whatever else Alpha's own screens load is fair game for ids too (members, labels, invoices, documents).
   for (const path of ['/api/members', '/api/settings/statuses', `/api/projects/${job.id}`, `/api/projects/${job.id}/payments`, `/api/projects/${job.id}/costs`, `/api/projects/${job.id}/receipt-items`, '/api/project-money', '/api/checks']) {
     idsIn((await call('alice', 'GET', path)).body).forEach((id) => ids.add(id));
@@ -65,7 +81,8 @@ async function world() {
     }
     return out;
   };
-  const snapshot = async () => JSON.stringify(await Promise.all([`/api/projects/${job.id}`, `/api/projects/${job.id}/payments`, `/api/projects/${job.id}/costs`, `/api/projects/${job.id}/money`, `/api/projects/${job.id}/receipt-items`, '/api/checks', `/api/clients/${client.id}`, '/api/members'].map(async (p) => (await call('alice', 'GET', p)).body)));
+  const snapshot = async () => JSON.stringify(await Promise.all([`/api/projects/${job.id}`, `/api/projects/${job.id}/payments`, `/api/projects/${job.id}/costs`, `/api/projects/${job.id}/money`, `/api/projects/${job.id}/receipt-items`, '/api/checks', `/api/clients/${client.id}`, '/api/members',
+    `/api/projects/${job.id}/rfis`, `/api/projects/${job.id}/submittals`, `/api/projects/${job.id}/bid-packages`, `/api/files/${planFile.id}/sheets`, '/api/subs'].map(async (p) => (await call('alice', 'GET', p)).body)));
   return { ...t, routes, fill, job, client, ids, snapshot };
 }
 
@@ -104,7 +121,7 @@ test('reading every route with another company\'s ids: no marked text, no amount
   };
   await look('bob', [MARK, 'zzsecret@example.com', ...MONEY], 'another company');
   await look('dana', [MARK, 'zzsecret@example.com', ...MONEY], 'crew not on the job');
-  await look('carl', [...MONEY, ...MONEY_WORDS], 'crew must not see money');
+  await look('carl', [...MONEY, ...MONEY_WORDS, ...OFFICE_WORDS], 'crew must not see money, subs, RFIs or submittals');
   assert.deepEqual([...new Set(leaks)], []);
 });
 

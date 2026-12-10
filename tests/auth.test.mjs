@@ -363,8 +363,8 @@ test('without a mobile on the profile, a password with no authenticator app is s
   assert.equal(back.status, 403);
 });
 
-test('the code goes to the mobile number on the Team profile', async () => {
-  const { profileMobile } = await import('../src/auth/routes.js');
+test('the code goes to the mobile number on the Team profile of the oldest membership', async () => {
+  const { signInMobile: profileMobile } = await import('../src/auth/routes.js');
   const db = await freshDb();
   const alice = person('alice');
   const { call } = testApp(db, { alice });
@@ -375,25 +375,52 @@ test('the code goes to the mobile number on the Team profile', async () => {
   assert.equal(await profileMobile(db, alice.subject), '+16195550142');
 });
 
-test('someone invited but not yet joined gets their first sign-in code at the mobile on the invitation', async () => {
+test('a first sign-in code goes only to the invitation the person opened; another company cannot redirect it; a proved number sticks', async () => {
   const db = await freshDb();
-  // An owner invites nofactor@example.com with a mobile number, through the real API.
-  const { call } = testApp(db, { alice: person('alice') });
+  // Alpha invites nofactor@example.com with their real mobile. Then Mallory, owner of another company, invites the
+  // same address with her own number (newer), hoping to receive the code (security review, 2026-12-10).
+  const { call } = testApp(db, { alice: person('alice'), mallory: person('mallory') });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
-  assert.equal((await call('alice', 'POST', '/api/invitations', { email: 'NoFactor@example.com', mobile: '(619) 555-0177', role: 'crew' })).status, 200);
+  await call('mallory', 'POST', '/api/signup', { companyName: 'Mallory Co' });
+  const real = (await call('alice', 'POST', '/api/invitations', { email: 'NoFactor@example.com', mobile: '(619) 555-0177', role: 'crew' })).body;
+  assert.equal((await call('mallory', 'POST', '/api/invitations', { email: 'nofactor@example.com', mobile: '(415) 555-0666', role: 'crew' })).status, 200);
 
   const provider = fakeWorkos(PEOPLE);
   const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
   const sent = [];
   const textCodes = { configured: true, start: async (to) => { sent.push(to); return true; }, check: async () => 'approved' };
-  // No mobileFor given: the real lookup (Team profile, then the invitation) is used.
+  // No mobileFor given: the real choice (signInMobile) is used.
   const auth = createAuth({ db, workos, textCodes });
   const app = createApp({ db, resolveSession: auth.resolveSession, auth });
-  const start = await app.request(`${ORIGIN}/auth/login`);
-  const cookie = start.headers.getSetCookie().map((l) => l.split(';')[0]).join('; ');
-  const state = new URL(start.headers.get('location')).searchParams.get('state');
-  const back = await app.request(`${ORIGIN}/auth/callback?code=code-nofactor&state=${state}`, { headers: { cookie } });
+  const signIn = async (query = '') => {
+    const jar = new Map();
+    const keep = (res) => { for (const line of res.headers.getSetCookie()) { const [pair] = line.split(';'); const i = pair.indexOf('='); jar.set(pair.slice(0, i), pair.slice(i + 1)); } };
+    const cookie = () => [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const start = await app.request(`${ORIGIN}/auth/login${query}`); keep(start);
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    const back = await app.request(`${ORIGIN}/auth/callback?code=code-nofactor&state=${state}`, { headers: { cookie: cookie() } }); keep(back);
+    return { back, cookie };
+  };
+  // Without the invitation link: no number may be chosen by e-mail alone, so no code, no way in.
+  assert.equal((await signIn()).back.status, 403);
+  assert.deepEqual(sent, []);
+  // Mallory's invitation token is not the one opened; a made-up token finds nothing either.
+  assert.equal((await signIn(`?invite=${'0'.repeat(64)}`)).back.status, 403);
+  // From Alpha's invitation link: the code goes to the number on that invitation, never Mallory's.
+  const { back, cookie } = await signIn(`?invite=${real.token}`);
   assert.equal(back.headers.get('location'), '/auth/text');
+  assert.deepEqual(sent, ['+16195550177']);
+  // The code page and a resend keep to the same number.
+  assert.equal((await app.request(`${ORIGIN}/auth/text/resend`, { method: 'POST', headers: { cookie: cookie() } })).status, 200);
+  assert.deepEqual(sent, ['+16195550177', '+16195550177']);
+  // Accepted: that number is now the person's own sign-in number.
+  const done = await app.request(`${ORIGIN}/auth/text`, { method: 'POST', headers: { cookie: cookie(), 'content-type': 'application/x-www-form-urlencoded' }, body: 'code=123456' });
+  assert.equal(done.status, 303);
+  assert.equal((await db.query("SELECT signin_mobile FROM users WHERE auth_subject = 'user_nofactor'")).rows[0].signin_mobile, '+16195550177');
+  // Later, whatever any company puts on a Team profile, codes keep going to the proved number.
+  await db.query("INSERT INTO memberships (company_id, user_id, role, mobile) SELECT c.id, u.id, 'crew', '+14155550666' FROM companies c, users u WHERE c.name = 'Mallory Co' AND u.auth_subject = 'user_nofactor'");
+  sent.length = 0;
+  await signIn();
   assert.deepEqual(sent, ['+16195550177']);
 });
 

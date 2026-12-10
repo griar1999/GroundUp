@@ -4,7 +4,8 @@
 // Reads/writes: memberships, users, invitations, audit_log.
 //
 // An invitation to the company's own people needs a mobile number as well as an e-mail (0057): the link can go
-// by text, the first sign-in code is texted to that number (src/auth/routes.js, invitationMobile below), and the
+// by text, the first sign-in code is texted to that number when the person signs up from that invitation's link
+// (src/auth/routes.js signInMobile), and the
 // number becomes the new member's Team profile mobile when they accept. Outside collaborators may leave it empty.
 //
 // Who may do what: every member can see the member list; only owners change
@@ -118,6 +119,16 @@ export async function updateMember(tx, ctx, membershipId, { role, status, title,
   return rows[0];
 }
 
+// Invitations are e-mails (and texts) sent in Tectura's name to any address and number, so a company gets 30 a day,
+// new and re-sent together: plenty for a real team, too few for anyone to send unwanted mail or run up text charges
+// through us (security review, 2026-12-10: re-sending was not counted). Counted from the audit log, because a resend
+// replaces the invitation row; inviting needs members.manage, which only owners have, as does reading the log.
+const INVITATIONS_PER_DAY = 30;
+async function underDailyLimit(tx) {
+  const sent = (await tx.query("SELECT count(*)::int AS n FROM audit_log WHERE action IN ('invitation.created', 'invitation.resent') AND created_at > now() - interval '24 hours'")).rows[0].n;
+  if (sent >= INVITATIONS_PER_DAY) throw new HttpError(429, 'too_many_invitations', 'That is the most invitations for one day. Send the rest tomorrow.');
+}
+
 /**
  * Creates an invitation and returns the one-time token. The token is shown to
  * the caller once and only its hash is stored.
@@ -132,9 +143,7 @@ export async function createInvitation(tx, ctx, { email, role, jobScope = 'all',
   const cleanMobile = typed ? e164(typed) : '';
   if (cleanMobile === null) throw new HttpError(400, 'invalid_mobile', 'Enter a mobile number with its area code.');
   if (!cleanMobile && role !== 'guest') throw new HttpError(400, 'mobile_required', 'Enter their mobile number.');
-  // Invitations are e-mails sent in Metivo's name to any address, so a company gets 30 a day: plenty for a real
-  // team, too few for anyone who signs up to send unwanted mail through us.
-  if ((await tx.query("SELECT count(*)::int AS n FROM invitations WHERE created_at > now() - interval '24 hours'")).rows[0].n >= 30) throw new HttpError(429, 'too_many_invitations', 'That is the most invitations for one day. Send the rest tomorrow.');
+  await underDailyLimit(tx);
   // An outside collaborator is always invited to a job: without one they
   // would join and see nothing.
   const jobId = role === 'guest' ? projectId : null;
@@ -171,6 +180,7 @@ export async function listInvitations(tx) {
  * 7 days. @returns {{ id, email, role, token }} token: for the e-mail only
  */
 export async function resendInvitation(tx, ctx, invitationId) {
+  await underDailyLimit(tx);
   // The table allows adding and removing invitations but not changing one (0001), so the
   // pending invitation is replaced by a new one with the same role and jobs.
   const old = (await tx.query('DELETE FROM invitations WHERE id = $1 AND accepted_at IS NULL RETURNING email, role, job_scope, project_id, mobile', [invitationId])).rows[0];
@@ -232,22 +242,4 @@ export async function acceptInvitation(db, session, token) {
     await recordAudit(tx, { companyId: inv.company_id, actorUserId: user.id, action: 'invitation.accepted', target: inv.email, detail: { role: inv.role } });
     return { companyId: inv.company_id, role: inv.role };
   });
-}
-
-/**
- * The mobile number on a pending invitation for this e-mail, for the very first sign-in, before the person is a
- * member and has a Team profile number (src/auth/routes.js). Runs with withSystem because they belong to no company
- * yet. Security: the e-mail must be one the sign-in service has confirmed (the caller checks email_verified), the
- * same rule acceptInvitation relies on, so nobody can have a code sent to an invited number by claiming its e-mail.
- * The newest live invitation wins. @returns {Promise<string|null>} +15035550100, or null
- */
-export async function invitationMobile(db, email) {
-  const clean = String(email ?? '').trim().toLowerCase();
-  if (!clean) return null;
-  const row = await withSystem(db, async (tx) => (await tx.query(
-    `SELECT mobile FROM invitations WHERE lower(email) = $1 AND accepted_at IS NULL AND expires_at > now() AND mobile <> ''
-      ORDER BY created_at DESC LIMIT 1`,
-    [clean],
-  )).rows[0]);
-  return row ? e164(row.mobile) : null;
 }

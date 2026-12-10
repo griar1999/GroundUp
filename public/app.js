@@ -302,7 +302,9 @@ function welcomeScreen(hasInvite) {
           // Accounts are made by invitation only (the owner adds people on Team), so there is no "Create account"
           // here. Someone arriving from an invitation sets up their password first; everyone else signs in.
           ...(hasInvite
-            ? [el('a', { class: 'button primary', href: '/auth/signup' }, 'Set up password'), el('a', { class: 'button', href: '/auth/login' }, 'Sign in')]
+            // The invitation link goes along (?invite=), so the first texted sign-in code can go to the number on
+            // that very invitation and on no other (src/auth/routes.js signInMobile).
+            ? [el('a', { class: 'button primary', href: `/auth/signup?invite=${encodeURIComponent(sessionStorage.getItem(INVITE_KEY) ?? '')}` }, 'Set up password'), el('a', { class: 'button', href: `/auth/login?invite=${encodeURIComponent(sessionStorage.getItem(INVITE_KEY) ?? '')}` }, 'Sign in')]
             : [el('a', { class: 'button primary', href: '/auth/login' }, 'Sign in')]),
         ),
         !hasInvite && forgotPassword(),

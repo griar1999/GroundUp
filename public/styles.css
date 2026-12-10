@@ -2091,3 +2091,5 @@ body.pv-open { overflow: hidden; }
   .pv-title { flex: 1 1 calc(100% - 60px); }
   .pv-top > .pv-btn:not(:first-child) { flex: 1 1 auto; }
 }
+/* The whole section heading bar folds and opens the section (jobsTable). */
+.jb-title { cursor: pointer; user-select: none; }

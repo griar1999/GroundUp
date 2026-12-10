@@ -2377,9 +2377,11 @@ function jobsTable(title, list, ctx) {
       ondragleave: (e) => { if (!table.contains(e.relatedTarget)) table.classList.remove('over'); },
       ondrop: async (e) => { table.classList.remove('over'); if (!takes(jobsView.dragging)) return; e.preventDefault(); await takeDrop(jobsView.dragging, null); },
     },
-    // A quick tap on the heading folds the section to the heading alone, and opens it again (remembered on this device).
-    el('h2', { class: 'jb-title' },
-      el('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(!folded), onclick: () => { setFolded(title, !folded); redraw(); } },
+    // A quick tap anywhere on the heading bar folds the section to the heading alone, and opens it again (remembered
+    // on this device); only the column chooser on the right keeps its own action. The arrow button stays the
+    // keyboard's way in.
+    el('h2', { class: 'jb-title', onclick: (e) => { if (e.target.closest('.jb-cols')) return; setFolded(title, !folded); redraw(); } },
+      el('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(!folded) },
         icon(folded ? 'chevRight' : 'chevDown'), el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`)),
       el('span', { class: 'spacer' }), !folded && iconButton('filter', 'Choose columns', { class: 'jb-cols', onclick: () => columnsSheet(redraw) })),
     !folded && el(

@@ -24,7 +24,7 @@
 import { withSystem } from '../db/tenant.js';
 import { HttpError, isUniqueViolation } from '../errors.js';
 import { randomToken, sha256Hex } from '../auth/sessions.js';
-import { recordAudit } from './audit.js';
+import { recordAudit, firstInWhile } from './audit.js';
 
 // A sub's link lasts the length of a job; an engineer's answer link a month.
 export const SUB_LINK_DAYS = 180;
@@ -288,7 +288,7 @@ async function engineerByToken(tx, token, forUpdate = false) {
   const row = (await tx.query(
     `SELECT r.*, p.name AS job_name, c.name AS company_name, (SELECT u.email FROM users u WHERE u.id = r.created_by) AS creator_email
        FROM rfis r JOIN projects p ON p.id = r.project_id JOIN companies c ON c.id = r.company_id
-      WHERE r.engineer_token_hash = $1 AND r.engineer_expires_at > now()${forUpdate ? ' FOR UPDATE OF r' : ''}`,
+      WHERE r.engineer_token_hash = $1 AND r.engineer_expires_at > now() AND p.archived_at IS NULL${forUpdate ? ' FOR UPDATE OF r' : ''}`,
     [await sha256Hex(token)],
   )).rows[0];
   if (!row) throw notFound();
@@ -331,7 +331,10 @@ export async function engineerAnswer(db, token, input) {
     if (!answer) throw invalid('Enter your answer.');
     const by = r.engineer_name || r.engineer_email;
     await tx.query("UPDATE rfis SET answer = $2, answered_by = $3, answered_at = now(), status = 'answered', waiting_on = 'us' WHERE id = $1", [r.id, answer, by]);
-    await recordAudit(tx, { companyId: r.company_id, actorUserId: null, action: 'rfi.engineer_answered', target: `${r.job_name}: ${rfiLabel(r.number)}` });
-    return { companyId: r.company_id, projectId: r.project_id, label: rfiLabel(r.number), subject: r.subject, jobName: r.job_name, creatorEmail: r.creator_email };
+    const target = `${r.job_name}: ${rfiLabel(r.number)}`;
+    // One e-mail per RFI in 15 minutes, however often the engineer changes the answer (audit.firstInWhile).
+    const fresh = await firstInWhile(tx, { companyId: r.company_id, action: 'rfi.engineer_answered', target });
+    await recordAudit(tx, { companyId: r.company_id, actorUserId: null, action: 'rfi.engineer_answered', target });
+    return { companyId: r.company_id, projectId: r.project_id, label: rfiLabel(r.number), subject: r.subject, jobName: r.job_name, creatorEmail: fresh ? r.creator_email : null };
   });
 }

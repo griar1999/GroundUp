@@ -83,7 +83,7 @@ export async function findPendingSession(db, token) {
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null;
   const tokenHash = await sha256Hex(token);
   return withSystem(db, async (tx) => (await tx.query(
-    `SELECT auth_subject AS subject, email, provider_session_id AS "providerSessionId" FROM sessions
+    `SELECT auth_subject AS subject, email, full_name AS name, provider_session_id AS "providerSessionId" FROM sessions
       WHERE token_hash = $1 AND two_factor = false AND revoked_at IS NULL AND expires_at > now()`,
     [tokenHash],
   )).rows[0] ?? null);

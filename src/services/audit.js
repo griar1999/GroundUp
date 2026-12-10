@@ -12,6 +12,17 @@ export async function recordAudit(tx, { companyId, actorUserId, action, target =
   );
 }
 
+/**
+ * Whether this action on this target is the first in the last `minutes` (call it BEFORE recording the action). Used
+ * to send at most one notification e-mail per private link in a while: someone holding a link can submit as often
+ * as they like, and each submit is kept, but they cannot flood the company's inbox or use up its sending mailbox
+ * (security review, 2026-12-10). Runs in the caller's (system) transaction.
+ */
+export async function firstInWhile(tx, { companyId, action, target, minutes = 15 }) {
+  const seen = await tx.query(`SELECT 1 FROM audit_log WHERE company_id = $1 AND action = $2 AND target = $3 AND created_at > now() - make_interval(mins => $4) LIMIT 1`, [companyId, action, target, minutes]);
+  return seen.rows.length === 0;
+}
+
 /** Newest first. Row-level security returns nothing unless the caller is an owner. */
 export async function listAudit(tx, { limit = 100 } = {}) {
   const capped = Math.min(Math.max(Number(limit) || 100, 1), 500);

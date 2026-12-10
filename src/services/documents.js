@@ -36,7 +36,7 @@
 import { withSystem } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
 import { randomToken, sha256Hex } from '../auth/sessions.js';
-import { recordAudit } from './audit.js';
+import { recordAudit, firstInWhile } from './audit.js';
 import { approveEstimate } from './estimates.js';
 
 export const LINK_DAYS = 30;
@@ -258,11 +258,14 @@ export async function publicRequestChanges(db, token, { message }) {
     if (d.kind !== 'proposal') throw notFound();
     if (d.status === 'signed') throw new HttpError(409, 'document_closed', 'This proposal is already approved.');
     await tx.query('UPDATE documents SET change_request = $2, change_requested_at = now() WHERE id = $1', [d.id, words]);
-    await recordAudit(tx, { companyId: d.company_id, actorUserId: null, action: 'document.changes_requested', target: `${d.project_name}: ${d.title}` });
+    const target = `${d.project_name}: ${d.title}`;
+    // One e-mail to the sender per proposal in 15 minutes, however often the client sends (audit.firstInWhile).
+    const fresh = await firstInWhile(tx, { companyId: d.company_id, action: 'document.changes_requested', target });
+    await recordAudit(tx, { companyId: d.company_id, actorUserId: null, action: 'document.changes_requested', target });
     const sender = (await tx.query('SELECT u.email FROM documents x JOIN users u ON u.id = x.created_by WHERE x.id = $1', [d.id])).rows[0];
     return {
       view: publicShape({ ...d, change_request: words }),
-      notify: { to: sender?.email ?? null, companyId: d.company_id, title: d.title, jobName: d.project_name, message: words, projectId: d.project_id, documentId: d.id },
+      notify: { to: fresh ? sender?.email ?? null : null, companyId: d.company_id, title: d.title, jobName: d.project_name, message: words, projectId: d.project_id, documentId: d.id },
     };
   });
 }

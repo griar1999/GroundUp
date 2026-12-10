@@ -25,7 +25,7 @@
 import { withSystem } from '../db/tenant.js';
 import { HttpError, isUniqueViolation } from '../errors.js';
 import { randomToken, sha256Hex } from '../auth/sessions.js';
-import { recordAudit } from './audit.js';
+import { recordAudit, firstInWhile } from './audit.js';
 import { linkByToken } from './rfis.js';
 
 export const REVIEWER_LINK_DAYS = 30;
@@ -157,19 +157,27 @@ export async function deleteSubmittal(tx, ctx, id) {
   return s.revisions.map((r) => r.storageKey);
 }
 
-// Stores the package and records it as the next revision. Runs in the caller's transaction (the company's own, or
-// the system's for a sub); the file is stored first, so a failed save leaves only an unused object behind.
+// Records a package as the next revision and stores it. Runs in the caller's transaction (the company's own, or the
+// system's for a sub). Security review, 2026-12-10: the submittal row is locked first, so uploads arriving together
+// take turns (each gets its own revision number and the sub's daily count sees the others), and the file is stored
+// only after its row is written, so a refused upload leaves no file behind.
+async function lockSubmittal(tx, id) {
+  await tx.query('SELECT 1 FROM submittals WHERE id = $1 FOR UPDATE', [id]);
+}
 async function saveRevision(tx, s, { fileName, bytes, notes, by }, store) {
   const name = checkPackage(fileName, bytes);
-  const rev = s.revisions.length ? s.revisions[0].rev + 1 : 0;
+  await lockSubmittal(tx, s.id);
+  const rev = (await tx.query('SELECT coalesce(max(rev), -1)::int + 1 AS n FROM submittal_revisions WHERE submittal_id = $1', [s.id])).rows[0].n;
   if (rev > 99) throw invalid('This submittal has too many revisions.');
   const key = `submittals/${s.companyId}/${s.id}/${rev}-${randomToken().slice(0, 12)}.pdf`;
-  await store.put(key, bytes, 'application/pdf');
   await tx.query(
     `INSERT INTO submittal_revisions (company_id, submittal_id, rev, file_name, size_bytes, storage_key, notes, submitted_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [s.companyId, s.id, rev, name, bytes.length, key, block(notes, 2000), by],
   );
+  // A failure here undoes the row with the transaction; one after it (a commit that fails) is the only way a file is
+  // left without a row, and such a file is never reachable.
+  await store.put(key, bytes, 'application/pdf');
   // A new package sets aside any review link sent for the old one.
   await tx.query("UPDATE submittals SET status = 'submitted', reviewer_token_hash = NULL, reviewer_expires_at = NULL WHERE id = $1", [s.id]);
   return rev;
@@ -254,8 +262,9 @@ async function reviewerByToken(tx, token, forUpdate = false) {
   if (typeof token !== 'string' || !TOKEN.test(token)) throw notFound();
   const row = (await tx.query(
     `SELECT s.id, s.company_id, (SELECT u.email FROM users u WHERE u.id = s.created_by) AS creator_email, c.name AS company_name
-       FROM submittals s JOIN companies c ON c.id = s.company_id
-      WHERE s.reviewer_token_hash = $1 AND s.reviewer_expires_at > now()${forUpdate ? ' FOR UPDATE OF s' : ''}`,
+       FROM submittals s JOIN companies c ON c.id = s.company_id JOIN projects p ON p.id = s.project_id
+      -- An archived job closes the reviewer's link too (security review, 2026-12-10).
+      WHERE s.reviewer_token_hash = $1 AND s.reviewer_expires_at > now() AND p.archived_at IS NULL${forUpdate ? ' FOR UPDATE OF s' : ''}`,
     [await sha256Hex(token)],
   )).rows[0];
   if (!row) throw notFound();
@@ -293,8 +302,10 @@ export async function reviewerDecide(db, token, input) {
     const r = s.revisions[0];
     await tx.query('UPDATE submittal_revisions SET reviewer_decision = $2, reviewer_notes = $3, reviewer_by = $4, reviewer_at = now() WHERE id = $1', [r.id, input.decision, notes, s.reviewerName || s.reviewerEmail]);
     await tx.query("UPDATE submittals SET status = 'reviewed' WHERE id = $1", [s.id]);
-    await recordAudit(tx, { companyId: s.companyId, actorUserId: null, action: 'submittal.reviewed', target: `${s.jobName}: ${s.label} Rev ${r.rev} ${input.decision}` });
-    return { companyId: s.companyId, projectId: s.projectId, label: s.label, title: s.title, jobName: s.jobName, creatorEmail: s.creatorEmail, decision: DECISION_WORDS[input.decision] };
+    // One e-mail per revision in 15 minutes, however often the reviewer changes the decision (audit.firstInWhile).
+    const fresh = await firstInWhile(tx, { companyId: s.companyId, action: 'submittal.reviewed', target: `${s.jobName}: ${s.label} Rev ${r.rev}` });
+    await recordAudit(tx, { companyId: s.companyId, actorUserId: null, action: 'submittal.reviewed', target: `${s.jobName}: ${s.label} Rev ${r.rev}` });
+    return { companyId: s.companyId, projectId: s.projectId, label: s.label, title: s.title, jobName: s.jobName, creatorEmail: fresh ? s.creatorEmail : null, decision: DECISION_WORDS[input.decision] };
   });
 }
 
@@ -322,6 +333,9 @@ export async function subUpload(db, token, id, file, store) {
     const s = await needSubmittal(tx, id);
     if (s.projectId !== l.project_id || s.subId !== l.sub_id) throw notFound();
     if (['approved', 'approved_as_noted'].includes(s.status)) throw new HttpError(409, 'submittal_approved', 'This submittal is already approved.');
+    // The sub's other submittals on the job are locked too, so parallel uploads to different items take turns at the
+    // daily count instead of all passing it at once.
+    await tx.query('SELECT 1 FROM submittals WHERE project_id = $1 AND sub_id = $2 ORDER BY id FOR UPDATE', [l.project_id, l.sub_id]);
     const today = (await tx.query(
       `SELECT count(*)::int AS n FROM submittal_revisions r JOIN submittals s ON s.id = r.submittal_id
         WHERE s.project_id = $1 AND s.sub_id = $2 AND r.submitted_by = 'sub' AND r.submitted_at > now() - interval '1 day'`,

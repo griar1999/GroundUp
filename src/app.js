@@ -171,7 +171,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const body = await jsonBody(c);
     const { view, notify } = await documents.publicRequestChanges(db, c.req.param('token'), { message: body.message });
     // Tell the sender. Best effort: the request is already saved.
-    await mailer.send(changesEmail({ ...notify, link: `${originOf(c)}/#/jobs/${notify.projectId}` }), notify.companyId);
+    if (notify.to) await mailer.send(changesEmail({ ...notify, link: `${originOf(c)}/#/jobs/${notify.projectId}` }), notify.companyId);
     return noStore(c, view);
   });
 
@@ -185,7 +185,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const body = await jsonBody(c);
     const got = await bids.publicSubmit(db, c.req.param('token'), body);
     // Tell whoever set up the trade's bids. Best effort: the bid is already saved.
-    await mailer.send(bidInEmail({ to: got.creatorEmail, subName: got.subName, trade: got.trade, jobName: got.jobName, total: `$${(got.totalCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
+    if (got.creatorEmail) await mailer.send(bidInEmail({ to: got.creatorEmail, subName: got.subName, trade: got.trade, jobName: got.jobName, total: `$${(got.totalCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
     return noStore(c, { ok: true });
   });
   app.post('/api/public/bid/:token/decline', async (c) => {
@@ -202,7 +202,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   });
   app.post('/api/public/rfi/:token', async (c) => {
     const got = await rfis.engineerAnswer(db, c.req.param('token'), await jsonBody(c));
-    await mailer.send(rfiInEmail({ to: got.creatorEmail, what: 'Engineer answered', label: got.label, subject: got.subject, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
+    if (got.creatorEmail) await mailer.send(rfiInEmail({ to: got.creatorEmail, what: 'Engineer answered', label: got.label, subject: got.subject, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
     return noStore(c, { ok: true });
   });
   app.get('/api/public/rfi-ask/:token', async (c) => noStore(c, await rfis.subView(db, c.req.param('token'))));
@@ -225,7 +225,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.get('/api/public/submittal/:token/file', async (c) => pdfDownload(c, await submittals.reviewerFile(db, c.req.param('token'), files)));
   app.post('/api/public/submittal/:token', async (c) => {
     const got = await submittals.reviewerDecide(db, c.req.param('token'), await jsonBody(c));
-    await mailer.send(submittalInEmail({ to: got.creatorEmail, what: `Reviewed (${got.decision})`, label: got.label, title: got.title, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
+    if (got.creatorEmail) await mailer.send(submittalInEmail({ to: got.creatorEmail, what: `Reviewed (${got.decision})`, label: got.label, title: got.title, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
     return noStore(c, { ok: true });
   });
   app.get('/api/public/rfi-ask/:token/submittals', async (c) => noStore(c, await submittals.subList(db, c.req.param('token'))));
@@ -457,14 +457,17 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   // An invitation goes by e-mail and, when it has a mobile number and a texting service is set up (TWILIO_FROM),
   // by text too. Sign-in codes use Twilio Verify and need no number of our own, but a text with a link does. The
-  // 30-a-day invitation limit (members.createInvitation) also caps these texts. Neither failure stops the other.
+  // 30-a-day invitation limit (members.js underDailyLimit, new and re-sent together) also caps these texts. Neither
+  // failure stops the other.
   const sendInvitation = async (c, ctx, inv) => {
     const link = `${originOf(c)}/invite?token=${inv.token}`;
     const inviter = c.get('session').name ?? '';
     const emailed = await mailer.send(invitationEmail({ to: inv.email, companyName: ctx.companyName, inviterName: inviter, link, days: members.INVITATION_DAYS }), ctx.companyId);
     let texted = false;
+    // Texts go only to US and Canadian numbers (+1): a text to a premium-rate number abroad is the usual way texting
+    // is abused for money ("SMS pumping"); the e-mail still goes to anyone.
     const to = sms.e164(inv.mobile);
-    if (to && texter.configured) {
+    if (to && to.startsWith('+1') && texter.configured) {
       const who = String(inviter).replace(/\s+/g, ' ').trim().slice(0, 60) || String(ctx.companyName).slice(0, 60);
       const body = `${who} invited you to join ${String(ctx.companyName).slice(0, 60)} on Tectura. Sign up with ${inv.email} here: ${link} (works for ${members.INVITATION_DAYS} days)${texter.optOutLine ? ' Reply STOP to opt out.' : ''}`;
       const sent = await texter.send(to, body);
@@ -804,6 +807,9 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   app.post('/api/projects/:id/documents', tenantThen('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
+    // Proposals and subcontracts are made only from the estimate and the award (their routes below), where the
+    // amount comes from the work itself; signing a proposal sets the job's contract (security review, 2026-12-10).
+    if (['proposal', 'subcontract'].includes(body.kind)) throw new HttpError(400, 'invalid_document', 'Choose contract, change order or other.');
     return withWording(tx, await documents.createDocument(tx, ctx, idParam(c, 'project_not_found'), {
       kind: body.kind,
       title: body.title,

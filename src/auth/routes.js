@@ -35,8 +35,6 @@ import { HttpError } from '../errors.js';
 import { createSession, findSession, revokeSession, randomToken, sha256Hex, createPendingSession, findPendingSession, confirmPendingSession } from './sessions.js';
 import { withSystem } from '../db/tenant.js';
 import { e164 } from '../services/sms.js';
-import { invitationMobile } from '../services/members.js';
-import { pendingCompanyInvite } from '../services/company-invites.js';
 import { checkTwoFactor } from './two-factor.js';
 
 const LOGIN_COOKIE = 'gu_login';
@@ -100,15 +98,41 @@ const FAILURE_PAGES = {
 const PENDING_COOKIE = 'gu_pending';
 const pendingCookieName = (url) => (isHttps(url) ? `__Host-${PENDING_COOKIE}` : PENDING_COOKIE);
 
-/** The mobile number on any of the person's active memberships (Team profile), as +15551234567, or null. */
-export async function profileMobile(db, subject) {
-  const rows = await withSystem(db, async (tx) => (await tx.query(
-    `SELECT m.mobile FROM memberships m JOIN users u ON u.id = m.user_id
-      WHERE u.auth_subject = $1 AND m.status = 'active' AND coalesce(m.mobile, '') <> '' ORDER BY m.created_at`,
-    [subject],
-  )).rows);
-  for (const r of rows) { const n = e164(r.mobile); if (n) return n; }
-  return null;
+/**
+ * Where a sign-in code is texted, as +15551234567, or null when there is nowhere safe to send it (security review,
+ * 2026-12-10: the second factor must not be steerable by anyone but the person):
+ *   1. the number the person proved by signing in with a texted code before (users.signin_mobile, 0062);
+ *   2. otherwise, if they belong to a company, the Team profile mobile of their OLDEST active membership only (never
+ *      "the first number found" across companies, which another company could set);
+ *   3. otherwise, not a member anywhere yet: the mobile on the invitation whose link they opened to sign up
+ *      (inviteHash, the sha256 of its token, carried through sign-in in our own cookie), matched on their confirmed
+ *      e-mail; or the platform admin's invitation to start a company (company-invites.js).
+ * An invitation found only by e-mail, from any company, is never used: any owner can invite any address.
+ */
+export async function signInMobile(db, subject, email, inviteHash = '') {
+  return withSystem(db, async (tx) => {
+    const user = (await tx.query('SELECT id, signin_mobile FROM users WHERE auth_subject = $1', [subject])).rows[0];
+    if (user?.signin_mobile) return e164(user.signin_mobile);
+    const oldest = user && (await tx.query("SELECT mobile FROM memberships WHERE user_id = $1 AND status = 'active' ORDER BY created_at LIMIT 1", [user.id])).rows[0];
+    if (oldest) return e164(oldest.mobile);
+    const clean = String(email ?? '').trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(inviteHash)) {
+      const inv = (await tx.query("SELECT mobile FROM invitations WHERE token_hash = $1 AND lower(email) = $2 AND accepted_at IS NULL AND expires_at > now() AND mobile <> ''", [inviteHash, clean])).rows[0];
+      if (inv) return e164(inv.mobile);
+    }
+    // The platform admin's invitation to start a company (company-invites.js pendingCompanyInvite, in this transaction).
+    const start = clean && (await tx.query('SELECT mobile FROM company_invites WHERE lower(email) = $1 AND used_at IS NULL AND expires_at > now() ORDER BY created_at DESC LIMIT 1', [clean])).rows[0];
+    return start ? e164(start.mobile) : null;
+  });
+}
+
+/** Keeps the number a texted code was just accepted on as the person's own sign-in number, if they had none. */
+async function rememberSignInMobile(db, { subject, email, name }, mobile) {
+  await withSystem(db, (tx) => tx.query(
+    `INSERT INTO users (auth_subject, email, full_name, signin_mobile) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (auth_subject) DO UPDATE SET signin_mobile = CASE WHEN users.signin_mobile = '' THEN EXCLUDED.signin_mobile ELSE users.signin_mobile END`,
+    [subject, String(email ?? '').trim().toLowerCase(), String(name ?? '').trim(), mobile],
+  ));
 }
 
 /** The page that asks for the texted code. Only fixed words and the last two digits of the number are shown. */
@@ -123,14 +147,9 @@ function codePage(lastDigits, problem = '') {
     + PAGE_FOOT;
 }
 
-// mobileFor(subject, email): where a sign-in code is texted. The Team profile number first; for someone invited
-// who has not joined yet, the number on their invitation (members.invitationMobile), or on the admin's invitation
-// to start a company (company-invites.js). `email` is always one the sign-in service has confirmed (callback
-// refuses unverified addresses), which both invitation matches rely on.
-const firstMobile = async (db, subject, email) => (await profileMobile(db, subject))
-  ?? (await invitationMobile(db, email))
-  ?? e164((await pendingCompanyInvite(db, email))?.mobile);
-export function createAuth({ db, workos, textCodes = null, mobileFor = (subject, email) => firstMobile(db, subject, email) }) {
+// mobileFor(subject, email, inviteHash): where a sign-in code is texted (signInMobile above). `email` is always one
+// the sign-in service has confirmed (callback refuses unverified addresses), which the invitation matches rely on.
+export function createAuth({ db, workos, textCodes = null, mobileFor = (subject, email, inviteHash) => signInMobile(db, subject, email, inviteHash) }) {
   const fail = (c, reason, status = 403) => {
     const [title, text] = FAILURE_PAGES[reason] ?? FAILURE_PAGES.sign_in_failed;
     c.header('Cache-Control', 'no-store');
@@ -144,7 +163,10 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     // not through WorkOS, so nothing on the way back can switch it on. It only
     // lengthens the session; two-factor is still required to get one.
     const remember = c.req.query('remember') === '1' ? '1' : '0';
-    setCookie(c, loginCookieName(c.req.url), `${state}.${verifier}.${remember}`, cookieOptions(c.req.url, LOGIN_COOKIE_SECONDS));
+    // The invitation link the person came from (?invite=<its token>), kept only as its sha256: it decides where a
+    // brand-new person's first sign-in code may be texted (signInMobile). Anything else in that field is dropped.
+    const invite = /^[0-9a-f]{64}$/.test(c.req.query('invite') ?? '') ? await sha256Hex(c.req.query('invite')) : '';
+    setCookie(c, loginCookieName(c.req.url), `${state}.${verifier}.${remember}.${invite}`, cookieOptions(c.req.url, LOGIN_COOKIE_SECONDS));
     c.header('Cache-Control', 'no-store');
     return c.redirect(
       workos.authorizeUrl({
@@ -158,7 +180,7 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
   };
 
   async function callback(c) {
-    const [expectedState, verifier, remember] = (getCookie(c, loginCookieName(c.req.url)) ?? '').split('.');
+    const [expectedState, verifier, remember, inviteHash = ''] = (getCookie(c, loginCookieName(c.req.url)) ?? '').split('.');
     deleteCookie(c, loginCookieName(c.req.url), { path: '/', secure: isHttps(c.req.url) });
     const code = c.req.query('code');
     if (!code || !verifier || !(await sameSecret(expectedState, c.req.query('state')))) {
@@ -205,7 +227,7 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     // A password sign-in with no authenticator app can still finish with a code texted to the mobile number on the
     // person's Team profile (Twilio Verify, ./text-codes.js). Nothing else is let through this way.
     if (!twoFactor.ok && twoFactor.reason === 'no_second_factor' && textCodes?.configured) {
-      const mobile = await mobileFor(user.id, user.email);
+      const mobile = await mobileFor(user.id, user.email, inviteHash);
       if (mobile) {
         if (!(await textCodes.start(mobile))) return refuse('code_not_sent');
         const pendingToken = await createPendingSession(db, {
@@ -216,7 +238,8 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
           providerSessionId: sid,
           remember: remember === '1',
         });
-        setCookie(c, pendingCookieName(c.req.url), pendingToken, cookieOptions(c.req.url, 10 * 60));
+        // The invitation's hash rides with the waiting sign-in, so the code page and a resend text the same number.
+        setCookie(c, pendingCookieName(c.req.url), `${pendingToken}.${inviteHash}`, cookieOptions(c.req.url, 10 * 60));
         c.header('Cache-Control', 'no-store');
         return c.redirect('/auth/text', 302);
       }
@@ -240,10 +263,10 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
   // back to the start. POSTs refuse other sites, like sign-out does.
   const sameSite = (c) => { const origin = c.req.header('origin'); return !origin || new URL(origin).host === new URL(c.req.url).host; };
   const waiting = async (c) => {
-    const token = getCookie(c, pendingCookieName(c.req.url));
+    const [token, inviteHash = ''] = (getCookie(c, pendingCookieName(c.req.url)) ?? '').split('.');
     const row = await findPendingSession(db, token);
     if (!row) return null;
-    const mobile = await mobileFor(row.subject, row.email);
+    const mobile = await mobileFor(row.subject, row.email, inviteHash);
     return mobile ? { token, row, mobile } : null;
   };
   const endWaiting = async (c, w, reason) => {
@@ -270,6 +293,8 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     if (answer === 'expired') return endWaiting(c, w, 'code_expired');
     if (answer !== 'approved') return codeScreen(c, w, 'That code is not right. Check the text and try again.', 400);
     const session = await confirmPendingSession(db, w.token);
+    // The number has now been proved: it becomes the person's own sign-in number (0062), if they had none.
+    if (session) await rememberSignInMobile(db, w.row, w.mobile);
     if (!session) return c.redirect('/auth/login', 303);
     deleteCookie(c, pendingCookieName(c.req.url), { path: '/', secure: isHttps(c.req.url) });
     setCookie(c, sessionCookieName(c.req.url), session.token, cookieOptions(c.req.url, session.maxAgeSeconds));

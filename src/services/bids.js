@@ -24,7 +24,7 @@
 import { withSystem } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
 import { randomToken, sha256Hex } from '../auth/sessions.js';
-import { recordAudit } from './audit.js';
+import { recordAudit, firstInWhile } from './audit.js';
 import { coRate, DEFAULT_CO_RATE } from './subs.js';
 import { addLine } from './estimates.js';
 
@@ -242,7 +242,9 @@ async function byToken(tx, token, { forUpdate = false } = {}) {
             (SELECT u.email FROM users u WHERE u.id = b.created_by) AS creator_email
        FROM bid_invites i JOIN bid_packages b ON b.id = i.package_id JOIN projects p ON p.id = b.project_id
        JOIN companies c ON c.id = i.company_id JOIN subs s ON s.id = i.sub_id
-      WHERE i.token_hash = $1 AND i.expires_at > now()${forUpdate ? ' FOR UPDATE OF i' : ''}`,
+      WHERE i.token_hash = $1 AND i.expires_at > now()
+        -- An archived sub, or an archived job, closes the link (security review, 2026-12-10).
+        AND NOT s.archived AND p.archived_at IS NULL${forUpdate ? ' FOR UPDATE OF i' : ''}`,
     [await sha256Hex(token)],
   )).rows[0];
   if (!row) throw notFound();
@@ -286,9 +288,12 @@ export async function publicSubmit(db, token, input) {
     const i = await byToken(tx, token, { forUpdate: true });
     if (i.package_status !== 'open') throw new HttpError(409, 'bid_package_awarded', 'This trade has already been awarded. Thank you for bidding.');
     const b = await saveBid(tx, i.id, i.scope, input, 'page');
-    await recordAudit(tx, { companyId: i.company_id, actorUserId: null, action: 'bid.submitted', target: `${i.job_name}: ${i.trade} · ${i.sub_name}` });
+    const target = `${i.job_name}: ${i.trade} · ${i.sub_name}`;
+    // One e-mail per sub's bid in 15 minutes, however often they re-send it (audit.firstInWhile).
+    const fresh = await firstInWhile(tx, { companyId: i.company_id, action: 'bid.submitted', target });
+    await recordAudit(tx, { companyId: i.company_id, actorUserId: null, action: 'bid.submitted', target });
     // creatorEmail: who to tell; kept from the sub's page (the route only e-mails it).
-    return { companyId: i.company_id, projectId: i.project_id, packageId: i.pkg_id, jobName: i.job_name, trade: i.trade, subName: i.sub_name, totalCents: b.total, creatorEmail: i.creator_email };
+    return { companyId: i.company_id, projectId: i.project_id, packageId: i.pkg_id, jobName: i.job_name, trade: i.trade, subName: i.sub_name, totalCents: b.total, creatorEmail: fresh ? i.creator_email : null };
   });
 }
 

@@ -190,13 +190,41 @@ test('security review fixes: guests cannot add costs, crew receipts are limited,
   assert.equal((await call('carl', 'GET', '/api/supplier-receipts/reader')).body.markupPercent, undefined, 'crew are not told the markup');
   assert.equal((await call('alice', 'GET', '/api/supplier-receipts/reader')).body.markupPercent, 10);
 
-  // Two failed reads at $15 each reach the $25 cap; the third is refused before it is sent.
+  // A failed read at $15 still counts: it reaches this company's share of the day (60% of the $25 cap, $15), so the
+  // next is refused before it is sent.
   const scan = () => app.request('/api/supplier-receipts/scan', { method: 'POST', headers: { 'x-test-user': 'alice', 'content-type': 'application/octet-stream' }, body: JPEG });
-  assert.equal((await scan()).status, 500);
   assert.equal((await scan()).status, 500);
   assert.equal((await scan()).status, 429, 'failed reads count toward the cap');
   const used = (await db.query('SELECT reads, cost_micros::float8 AS cost FROM reader_usage')).rows[0];
-  assert.deepEqual([used.reads, used.cost], [2, 30_000_000], 'holds are settled to the real cost');
+  assert.deepEqual([used.reads, used.cost], [1, 15_000_000], 'holds are settled to the real cost');
+});
+
+test('one company cannot use up the whole day of reading, and a big PDF reserves more than a picture', async () => {
+  const db = await freshDb();
+  const costs = [];
+  const reader = {
+    configured: true, dailyCapMicros: 25_000_000,
+    readQuote: async () => ({ prices: {}, exclusions: '', scheduleWeeks: null, totalCents: 0, lumpSum: false, costMicros: 4_000_000 }),
+  };
+  const { readCapped } = await import('../src/services/receipts.js');
+  const { withSystem } = await import('../src/db/tenant.js');
+  const { call } = testApp(db, { alice: person('alice'), bob: person('bob') }, { reader });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  const [a, b] = (await db.query('SELECT id FROM companies ORDER BY created_at')).rows.map((r) => r.id);
+  const sys = (fn) => withSystem(db, fn);
+  const pdf = new Uint8Array(3 * 1_048_576);
+  const read = (companyId) => readCapped(sys, reader, companyId, pdf, 'application/pdf', () => reader.readQuote()).then(() => 'ok', (e) => e.code ?? e.message);
+  // $4 a read: Alpha's share is 60% of $25 = $15, so its fourth read ($12 used, plus the hold) is the last allowed.
+  for (let i = 0; i < 4; i += 1) costs.push(await read(a));
+  costs.push(await read(a));
+  assert.deepEqual(costs, ['ok', 'ok', 'ok', 'ok', 'reader_cap']);
+  // Beta still has its own room.
+  assert.equal(await read(b), 'ok');
+  // While a 3 MB PDF read is running its hold is $0.25 + 3 x $0.15 = $0.70, not the $0.25 of a picture.
+  let seen = null;
+  await readCapped(sys, reader, b, pdf, 'application/pdf', async () => { seen = (await db.query('SELECT cost_micros::float8 AS c FROM reader_usage WHERE company_id = $1', [b])).rows[0].c; return { costMicros: 0 }; });
+  assert.equal(seen, 4_000_000 + 700_000);
 });
 
 test('someone limited to assigned jobs never holds money rights, even if granted', async () => {

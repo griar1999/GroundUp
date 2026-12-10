@@ -191,6 +191,10 @@ export function quoteFrom(scope, read) {
 }
 
 const HOLD_MICROS = 250_000;
+// A PDF read (a whole plan set, a submittal package, a quote) can cost dollars, not cents, so its hold grows with the
+// file: $0.25 plus $0.15 a megabyte (a 20 MB plan set holds $3.25). Settled to the real cost after the read (security
+// review, 2026-12-10: a flat $0.25 hold let many big reads at once run far past the cap).
+const holdFor = (bytes, mime) => (mime === 'application/pdf' ? HOLD_MICROS + Math.ceil((bytes?.length ?? 0) / 1_048_576) * 150_000 : HOLD_MICROS);
 
 /** The Pacific calendar day, which is the day the cap counts by. */
 const pacificDay = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
@@ -204,20 +208,24 @@ const pacificDay = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { time
 export async function readCapped(sys, reader, companyId, bytes, mime, run = () => reader.read(bytes, mime)) {
   const day = pacificDay();
   const cap = reader.dailyCapMicros ?? 25_000_000;
+  // Each company's share of the day (security review, 2026-12-10: one company could use up every company's
+  // reading): READER_COMPANY_DAILY_CAP_USD, or 60% of the overall cap.
+  const companyCap = reader.companyCapMicros ?? Math.round(cap * 0.6);
+  const hold = holdFor(bytes, mime);
   // A hold is written BEFORE the read and settled after it, in place of "check, read, then record": requests
   // arriving together each see the others' holds, so they cannot all slip under the cap at once.
   const total = (await sys(async (tx) => {
     await tx.query(
       `INSERT INTO reader_usage (company_id, day, reads, cost_micros) VALUES ($1, $2, 0, $3)
        ON CONFLICT (company_id, day) DO UPDATE SET cost_micros = reader_usage.cost_micros + EXCLUDED.cost_micros`,
-      [companyId, day, HOLD_MICROS],
+      [companyId, day, hold],
     );
-    return tx.query('SELECT COALESCE(sum(cost_micros), 0)::float8 AS n FROM reader_usage WHERE day = $1', [day]);
-  })).rows[0].n;
-  const settle = (cost, reads) => sys((tx) => tx.query('UPDATE reader_usage SET reads = reads + $3, cost_micros = cost_micros - $4 + $5 WHERE company_id = $1 AND day = $2', [companyId, day, reads, HOLD_MICROS, cost]));
-  if (total - HOLD_MICROS >= cap) {
+    return tx.query('SELECT COALESCE(sum(cost_micros), 0)::float8 AS n, COALESCE(sum(cost_micros) FILTER (WHERE company_id = $2), 0)::float8 AS mine FROM reader_usage WHERE day = $1', [day, companyId]);
+  })).rows[0];
+  const settle = (cost, reads) => sys((tx) => tx.query('UPDATE reader_usage SET reads = reads + $3, cost_micros = cost_micros - $4 + $5 WHERE company_id = $1 AND day = $2', [companyId, day, reads, hold, cost]));
+  if (total.n - hold >= cap || total.mine - hold >= companyCap) {
     await settle(0, 0);
-    throw new HttpError(429, 'reader_cap', 'Today’s limit for reading receipts is reached. Type this one in, or try again tomorrow.');
+    throw new HttpError(429, 'reader_cap', 'Today’s limit for AI reading is reached. Type this one in, or try again tomorrow.');
   }
   try {
     const { costMicros: cost = 0, ...draft } = await run();
@@ -251,6 +259,8 @@ export function createReader(env = {}, fetchFn = undefined) {
     configured: Boolean(key),
     // The most reading may cost in one Pacific day, in millionths of a dollar: $25 unless the Worker variable READER_DAILY_CAP_USD says otherwise.
     dailyCapMicros: Math.round((Number(env.READER_DAILY_CAP_USD) > 0 ? Number(env.READER_DAILY_CAP_USD) : 25) * 1_000_000),
+    // One company's most in a day (readCapped): READER_COMPANY_DAILY_CAP_USD, else 60% of the overall cap.
+    companyCapMicros: Number(env.READER_COMPANY_DAILY_CAP_USD) > 0 ? Math.round(Number(env.READER_COMPANY_DAILY_CAP_USD) * 1_000_000) : undefined,
     /** @returns the draft receipt read from one picture (see draftFrom) */
     read: (bytes, mime) => ask(bytes, mime, {
       what: 'receipt',

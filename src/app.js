@@ -66,6 +66,7 @@ import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail, submittalReviewEmail, submittalDecisionEmail, submittalInEmail } from './services/email.js';
 import * as submittals from './services/submittals.js';
 import * as planSheets from './services/plan-sheets.js';
+import { outboundToday, OUTBOUND_PER_DAY } from './services/audit.js';
 import * as rfis from './services/rfis.js';
 import { listAudit } from './services/audit.js';
 import { memoryStorage } from './services/storage.js';
@@ -455,6 +456,17 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     return c.json({ ...saved, ...(sent && typeof sent === 'object' ? sent : { emailed: sent }) });
   };
 
+  // The daily limit on e-mails to people outside the company (audit.js outboundToday): checked before a route that
+  // sends one does its work, as the system, outside the request's own transaction. `howMany` is the number of
+  // e-mails the request would send (a bid invitation names several subs).
+  const outboundCapped = (howMany, handler) => async (c) => {
+    const ctx = await tenantContext(c);
+    const n = typeof howMany === 'function' ? await howMany(c) : howMany;
+    const sent = await withSystem(db, (sys) => outboundToday(sys, ctx.companyId));
+    if (sent + n > OUTBOUND_PER_DAY) throw new HttpError(429, 'too_many_emails', `That is the most e-mails to people outside the company for one day (${OUTBOUND_PER_DAY}). Send the rest tomorrow.`);
+    return handler(c);
+  };
+
   // An invitation goes by e-mail and, when it has a mobile number and a texting service is set up (TWILIO_FROM),
   // by text too. Sign-in codes use Twilio Verify and need no number of our own, but a text with a link does. The
   // 30-a-day invitation limit (members.js underDailyLimit, new and re-sent together) also caps these texts. Neither
@@ -805,7 +817,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     }), ctx.companyId)
     : false);
 
-  app.post('/api/projects/:id/documents', tenantThen('financials.edit', async (c, tx, ctx) => {
+  app.post('/api/projects/:id/documents', outboundCapped(1, tenantThen('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
     // Proposals and subcontracts are made only from the estimate and the award (their routes below), where the
     // amount comes from the work itself; signing a proposal sets the job's contract (security review, 2026-12-10).
@@ -821,7 +833,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       fileBase64: body.fileBase64,
       coverLineIds: body.coverLineIds,
     }));
-  }, emailSigningLink));
+  }, emailSigningLink)));
 
   app.get('/api/documents/:id', tenant('financials.view', (c, tx) => documents.getDocument(tx, idParam(c, 'document_not_found'))));
 
@@ -914,7 +926,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   });
 
   // A new link is emailed again when the document has a client email.
-  app.post('/api/documents/:id/link', tenantThen('financials.edit', async (c, tx, ctx) => withWording(tx, await documents.renewLink(tx, ctx, idParam(c, 'document_not_found'))), emailSigningLink));
+  app.post('/api/documents/:id/link', outboundCapped(1, tenantThen('financials.edit', async (c, tx, ctx) => withWording(tx, await documents.renewLink(tx, ctx, idParam(c, 'document_not_found'))), emailSigningLink)));
 
   app.post('/api/documents/:id/void', tenant('financials.edit', (c, tx, ctx) => documents.voidDocument(tx, ctx, idParam(c, 'document_not_found'))));
 
@@ -1121,7 +1133,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   }));
 
   // A proposal made from the estimate, sent on a signing link like a contract; approving it makes the budget.
-  app.post('/api/projects/:id/estimate/proposal', tenantThen('financials.edit', async (c, tx, ctx) => {
+  app.post('/api/projects/:id/estimate/proposal', outboundCapped(1, tenantThen('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);
     const projectId = idParam(c, 'project_not_found');
     const wording = await estimates.proposalWording(tx, projectId);
@@ -1129,7 +1141,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       kind: 'proposal', title: wording.title, body: wording.body, amountCents: wording.totalCents,
       recipientName: body.recipientName, recipientEmail: body.recipientEmail,
     }));
-  }, emailSigningLink));
+  }, emailSigningLink)));
   app.get('/api/projects/:id/estimate/proposal/preview', tenant('financials.view', (c, tx) => estimates.proposalWording(tx, idParam(c, 'project_not_found'))));
 
   // --- Budget vs actual (src/services/budget.js) --------------------------------
@@ -1149,7 +1161,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.get('/api/bid-packages/:id/level', tenant('financials.view', (c, tx) => bids.level(tx, idParam(c, 'bid_package_not_found'))));
   app.post('/api/bid-packages/:id/award', tenant('financials.edit', async (c, tx, ctx) => bids.award(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c))));
   // Invites: the links are e-mailed once saved; each sub without an e-mail gets its link back to copy.
-  app.post('/api/bid-packages/:id/invites', tenantThen('financials.edit', async (c, tx, ctx) => bids.invite(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c)), async (c, ctx, saved) => {
+  app.post('/api/bid-packages/:id/invites', outboundCapped(async (c) => { const b = await c.req.json().catch(() => ({})); return Array.isArray(b?.subIds) ? Math.min(b.subIds.length, 30) : 1; }, tenantThen('financials.edit', async (c, tx, ctx) => bids.invite(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c)), async (c, ctx, saved) => {
     let sent = 0;
     for (const i of saved.invites) {
       const ok = await mailer.send(bidInviteEmail({
@@ -1161,7 +1173,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       if (ok) sent += 1;
     }
     return sent;
-  }));
+  })));
   app.put('/api/bid-invites/:id', tenant('financials.edit', async (c, tx, ctx) => bids.typeBid(tx, ctx, idParam(c, 'bid_not_found'), await jsonBody(c))));
   // Reads a sub's PDF quote into a draft bid the office checks and saves (PUT above, source 'pdf'). The PDF is the
   // one sent with the request, or else the one the sub attached on their page. Under the same daily spending cap
@@ -1199,18 +1211,18 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     return to ? mailer.send(rfiAnsweredEmail({ to, replyTo: c.get('session').email, companyName: ctx.companyName, label: r.label, subject: r.subject, jobName: r.jobName, answer: r.answer, link: '' }), ctx.companyId) : false;
   }));
   // Sends the RFI to the engineer. The link comes back too, so it can be shared by hand when the e-mail fails.
-  app.post('/api/rfis/:id/send', tenantThen('projects.edit', async (c, tx, ctx) => {
+  app.post('/api/rfis/:id/send', outboundCapped(1, tenantThen('projects.edit', async (c, tx, ctx) => {
     const { rfi, token } = await rfis.sendToEngineer(tx, ctx, idParam(c, 'rfi_not_found'), await jsonBody(c));
     return { ...rfi, link: `${originOf(c)}/rfi#${token}` };
   }, (c, ctx, r) => mailer.send(rfiEngineerEmail({
     to: r.engineerEmail, replyTo: c.get('session').email, companyName: ctx.companyName, engineerName: r.engineerName, label: r.label, subject: r.subject,
     jobName: r.jobName, sheet: r.sheet, question: r.question, due: r.dueOn ? new Date(`${r.dueOn}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', dateStyle: 'medium' }) : '',
     link: r.link, days: rfis.ENGINEER_LINK_DAYS,
-  }), ctx.companyId)));
-  app.post('/api/projects/:id/rfi-links', tenantThen('financials.edit', async (c, tx, ctx) => {
+  }), ctx.companyId))));
+  app.post('/api/projects/:id/rfi-links', outboundCapped(1, tenantThen('financials.edit', async (c, tx, ctx) => {
     const made = await rfis.makeLink(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c));
     return { subName: made.subName, email: made.email, jobName: made.jobName, link: `${originOf(c)}/rfi-ask#${made.token}` };
-  }, (c, ctx, made) => (made.email ? mailer.send(rfiLinkEmail({ to: made.email, replyTo: c.get('session').email, companyName: ctx.companyName, subName: made.subName, jobName: made.jobName, link: made.link, days: rfis.SUB_LINK_DAYS }), ctx.companyId) : false)));
+  }, (c, ctx, made) => (made.email ? mailer.send(rfiLinkEmail({ to: made.email, replyTo: c.get('session').email, companyName: ctx.companyName, subName: made.subName, jobName: made.jobName, link: made.link, days: rfis.SUB_LINK_DAYS }), ctx.companyId) : false))));
 
   // Submittals on a job (src/services/submittals.js): projects.edit, like RFIs. The subs' job links are shared with
   // RFIs (rfi_links), listed here too for people with money rights.
@@ -1250,13 +1262,13 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const r = s.revisions[0];
     return to ? mailer.send(submittalDecisionEmail({ to, replyTo: c.get('session').email, companyName: ctx.companyName, label: s.label, title: s.title, jobName: s.jobName, rev: r.rev, decision: submittals.DECISION_WORDS[r.decision], notes: r.decisionNotes }), ctx.companyId) : false;
   }));
-  app.post('/api/submittals/:id/send', tenantThen('projects.edit', async (c, tx, ctx) => {
+  app.post('/api/submittals/:id/send', outboundCapped(1, tenantThen('projects.edit', async (c, tx, ctx) => {
     const { submittal, token } = await submittals.sendToReviewer(tx, ctx, idParam(c, 'submittal_not_found'), await jsonBody(c));
     return { ...submittal, link: `${originOf(c)}/submittal#${token}` };
   }, (c, ctx, s) => mailer.send(submittalReviewEmail({
     to: s.reviewerEmail, replyTo: c.get('session').email, companyName: ctx.companyName, reviewerName: s.reviewerName, label: s.label, title: s.title,
     specSection: s.specSection, jobName: s.jobName, rev: s.revisions[0].rev, link: s.link, days: submittals.REVIEWER_LINK_DAYS,
-  }), ctx.companyId)));
+  }), ctx.companyId))));
 
   // The plan viewer's scale and marks per sheet of a job PDF (src/services/plan-sheets.js). Anyone who may see the
   // file may read them (crew too); saving needs projects.edit.
@@ -1292,14 +1304,14 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.get('/api/subcontracts/:id/changes', tenant('financials.view', (c, tx) => bids.listChanges(tx, idParam(c, 'subcontract_not_found'))));
   app.post('/api/subcontracts/:id/changes', tenant('financials.edit', async (c, tx, ctx) => bids.addChange(tx, ctx, idParam(c, 'subcontract_not_found'), await jsonBody(c))));
   // The subcontract sent to the sub to sign online, on the same signing link as contracts (src/services/documents.js).
-  app.post('/api/subcontracts/:id/send', tenantThen('financials.edit', async (c, tx, ctx) => {
+  app.post('/api/subcontracts/:id/send', outboundCapped(1, tenantThen('financials.edit', async (c, tx, ctx) => {
     const id = idParam(c, 'subcontract_not_found');
     const w = await bids.subcontractWording(tx, id);
     const body = await jsonBody(c);
     const doc = await documents.createDocument(tx, ctx, w.projectId, { kind: 'subcontract', title: w.title, body: w.body, recipientName: w.recipientName, recipientEmail: body.recipientEmail ?? w.recipientEmail });
     await bids.setDocument(tx, id, doc.id);
     return withWording(tx, doc);
-  }, emailSigningLink));
+  }, emailSigningLink)));
 
   // --- Price book and markup rules (src/services/price-book.js) ------------------
   // Money: financials.view to read, financials.edit to change (also enforced by row-level security).
@@ -1459,17 +1471,17 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   // Sends the invoice for one payment line, raising it first if it has none
   // (change orders and lines not tied to a step are invoiced this way).
-  app.post('/api/payments/:id/invoice', async (c) => {
+  app.post('/api/payments/:id/invoice', outboundCapped(1, async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     // Row-level security decides whether this person can reach the line at all.
     const paymentId = await withTenant(db, ctx, (tx) => invoices.paymentInReach(tx, idParam(c, 'payment_not_found')));
     const invoice = await withSystem(db, (sys) => invoices.raiseForPayment(sys, ctx, paymentId));
     return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id, await chosenRecipients(c)));
-  });
+  }));
 
   // Sends the invoice for the whole job (contract and change orders together), raising it first if the job has none.
-  app.post('/api/projects/:id/invoice', async (c) => {
+  app.post('/api/projects/:id/invoice', outboundCapped(1, async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     if (!ctx.modules.includes('invoicing')) throw new HttpError(403, 'module_off', 'Invoicing is not switched on.');
@@ -1477,7 +1489,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const projectId = await withTenant(db, ctx, (tx) => invoices.projectInReach(tx, idParam(c, 'project_not_found')));
     const invoice = await withSystem(db, (sys) => invoices.raiseForJob(sys, ctx, projectId));
     return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id, await chosenRecipients(c)));
-  });
+  }));
 
   // --- Templates (Settings > Templates; part of the documents module) -----------
   // Read by people who set up the company or who send documents; changed only

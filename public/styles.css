@@ -2083,3 +2083,11 @@ body.pv-open { overflow: hidden; }
 .pv-scope, .pv-askbox { min-height: 40px; border-radius: 10px; border: 1px solid #dbe1d1; padding: 6px 10px; font: inherit; color: #111; background: #fff; }
 .pv-askbox { resize: vertical; min-width: 0; }
 @media (max-width: 480px) { .pv-askform { grid-template-columns: 1fr auto; } .pv-scope { grid-column: 1 / -1; } }
+.plan-row .bud-row { align-items: center; }
+/* Plan viewer on phones: the top bar takes two rows (close and the file name; then sheets, scale and Ask), so no
+   button is pushed out of sight. */
+@media (max-width: 560px) {
+  .pv-top { flex-wrap: wrap; row-gap: 6px; }
+  .pv-title { flex: 1 1 calc(100% - 60px); }
+  .pv-top > .pv-btn:not(:first-child) { flex: 1 1 auto; }
+}

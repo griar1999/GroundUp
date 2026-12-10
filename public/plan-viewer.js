@@ -1,6 +1,6 @@
 // public/plan-viewer.js
-// The plan viewer: a job's PDF opened full screen to read and measure, on a tablet, phone or computer. Opened from a
-// job's Files tab (public/app.js, jobFilesCard) and loaded only then, with the PDF library (public/vendor/pdf.min.mjs,
+// The plan viewer: a job's plan set opened full screen to read and measure, on a tablet, phone or computer. Opened from
+// a job's Plans tab (public/app.js, plansCard) and loaded only then, with the PDF library (public/vendor/pdf.min.mjs,
 // Mozilla's pdf.js, also used by public/statement-pdf.js). Reads the file from GET /api/files/:id/file and the saved
 // scale and marks of each sheet from GET /api/files/:id/sheets; saves them with PUT /api/files/:id/sheets/:page
 // (src/services/plan-sheets.js, table plan_sheets 0061).

@@ -2093,3 +2093,33 @@ body.pv-open { overflow: hidden; }
 }
 /* The whole section heading bar folds and opens the section (jobsTable). */
 .jb-title { cursor: pointer; user-select: none; }
+/* Money > Job costs (jobCostsScreen): one compact card per job, Staff style. */
+.jk-bar-row { display: flex; align-items: center; gap: 8px; }
+.jk-bar-row .mo-chips { flex: 1 1 auto; min-width: 0; margin: 0; padding: 2px 0; }
+.jk-tiles .db-tile.warn b { color: var(--action-ink); }
+.jk-list { display: grid; gap: 10px; }
+@media (min-width: 900px) { .jk-list { grid-template-columns: 1fr 1fr; } .jk-tiles { grid-template-columns: repeat(5, 1fr); } }
+.jk-card { display: grid; gap: 10px; padding: 14px 16px; background: #fff; border: 1px solid var(--border); border-radius: 12px; color: inherit; text-decoration: none; min-width: 0; }
+a.jk-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.jk-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.jk-name { font-size: 16px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; color: inherit; }
+.jk-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 6px 10px; }
+.jk-fig { min-width: 0; }
+.jk-fig small { display: block; color: var(--muted); font-size: 12.5px; }
+.jk-fig b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.jk-fig.good b { color: #12805c; }
+.jk-fig.bad b { color: #b42318; }
+.jk-fig.warn b { color: var(--action-ink); }
+.jk-parts { color: var(--muted); font-size: 14px; line-height: 1.35; }
+.jk-bar { display: flex; height: 10px; border-radius: 999px; background: #e4e9db; overflow: hidden; }
+.jk-bar i { display: block; height: 100%; flex: none; }
+.jk-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
+.jk-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.jk-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.jk-labor { background: #2f6f4f; }
+.jk-amex { background: #2c6bb3; }
+.jk-checks { background: #f2b530; }
+.jk-bills { background: #f47722; }
+.jk-typed { background: #8a6bbf; }
+.jk-note { margin: 4px 2px 12px; }
+.jk-bar-row .mo-chips { flex-wrap: nowrap; }

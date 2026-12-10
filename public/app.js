@@ -719,11 +719,11 @@ function moreSections() {
 }
 
 /**
- * The Money section's tabs, under the header of each of its screens: Needs you (moneyScreen), Money out,
+ * The Money section's tabs, under the header of each of its screens: Needs you (moneyScreen), Job costs, Money out,
  * Items, Checks (when the module is on) and Reconcile. Links, so each keeps its own address and Back works.
  */
 function moneyTabs(active) {
-  const tabs = [['money', 'Needs you'], ['money-out', 'Money out'], ['items', 'Items'], has('checks') && ['checks', 'Checks'], ['reconcile', 'Reconcile']].filter(Boolean);
+  const tabs = [['money', 'Needs you'], ['job-costs', 'Job costs'], ['money-out', 'Money out'], ['items', 'Items'], has('checks') && ['checks', 'Checks'], ['reconcile', 'Reconcile']].filter(Boolean);
   return el('nav', { class: 'mtabs', 'aria-label': 'Money' }, tabs.map(([key, label]) => el('a', { href: `#/${key}`, 'aria-current': key === active ? 'page' : null }, label)));
 }
 
@@ -994,6 +994,7 @@ async function route() {
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'money') return await moneyScreen(me);
     if (section === 'money-out') return await moneyOutScreen(me, id, action);
+    if (section === 'job-costs') return await jobCostsScreen(me, id);
     if (section === 'items') return await itemsScreen(me);
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'reconcile' && id) return await statementScreen(me, id);
@@ -6553,6 +6554,132 @@ async function moneyOutScreen(me, split, key) {
       el('section', { class: 'card mo-list', 'aria-label': 'Spending' },
         el('div', { class: 'td-head' }, el('b', {}, `By ${OUT_SPLITS.find(([k]) => k === outView.by)[1].toLowerCase()}`), filterIcon('Group by', OUT_SPLITS, outView.by, (k) => { outView.by = k; redraw(); })),
         groups.length > 0 ? groups.map(line) : el('p', { class: 'empty' }, 'Nothing spent in this period')),
+    ),
+  );
+}
+
+// --- Job costs: what each job brought in and what it cost ---------------------------
+// Money > Job costs. One card per job: billed, collected, still owed, and the
+// money out split by where it was paid from (labor ledger, AMEX, checks,
+// QuickBooks bills and other, costs typed on the job), then profit and margin.
+// The server does the sums (GET /api/reports/job-costs, src/services/job-costs.js),
+// using Money out's count-once rules, so an AMEX charge that QuickBooks also
+// holds is counted once. Spending with no job is Overhead, on its own line.
+//   #/job-costs            all jobs, with totals
+//   #/job-costs/<id>       one job: by source, by category, who was paid, every payment
+//   #/job-costs/overhead   spending with no job
+// Only people with financials.view get here (the menu and the server both check).
+// Amounts are cents; the screen shows whole dollars.
+const costView = { show: 'open', sort: 'cost' };
+// The money-out sources, in the order of the bar, with the colour class of each.
+const COST_PARTS = [['labor', 'Labor'], ['amex', 'AMEX'], ['checks', 'Checks'], ['bills', 'Bills & other'], ['typed', 'Typed on job']];
+const COST_SORTS = [['cost', 'Biggest cost'], ['profit', 'Lowest profit'], ['owed', 'Most owed'], ['name', 'Name']];
+
+async function jobCostsScreen(me, which) {
+  const data = await api('GET', '/api/reports/job-costs');
+  const whole = (cents) => `${cents < 0 ? '-' : ''}$${Math.abs(Math.round(cents / 100)).toLocaleString()}`;
+  const pct = (n) => `${Math.round(n * 100)}%`;
+  const redraw = () => jobCostsScreen(me, which);
+  // A bar split by source; each part's width is its share of `of` (the billed amount, or the cost when nothing was billed).
+  const bar = (costs, of) => el('span', { class: 'jk-bar', 'aria-hidden': 'true' }, COST_PARTS.map(([k]) => {
+    const i = el('i', { class: `jk-${k}` });
+    i.style.setProperty('width', `${of > 0 ? Math.max(0, Math.min(100, (costs[k] / of) * 100)) : 0}%`);
+    return i;
+  }));
+  const legend = (costs) => el('div', { class: 'jk-legend' }, COST_PARTS.filter(([k]) => costs[k]).map(([k, words]) => el('span', {}, el('i', { class: `jk-${k}`, 'aria-hidden': 'true' }), `${words} ${whole(costs[k])}`)));
+  const status = (j) => j.billedCents <= 0
+    ? el('span', { class: 'db-tag' }, 'Not billed')
+    : el('span', { class: j.profitCents >= 0 ? 'db-tag ok' : 'db-tag late' }, j.profitCents >= 0 ? `${pct(j.margin)} margin` : `Loss ${whole(-j.profitCents)}`);
+  const fig = (words, cents, cls = '') => el('div', { class: `jk-fig${cls ? ` ${cls}` : ''}` }, el('small', {}, words), el('b', {}, whole(cents)));
+  const through = data.amexThrough && el('p', { class: 'meta jk-note' }, `AMEX charges through ${day(data.amexThrough)}. Each dollar is counted once, even when QuickBooks holds it too.`);
+
+  // --- One job, or the overhead ----------------------------------------------------
+  if (which) {
+    const overhead = which === 'overhead';
+    const job = overhead ? null : data.jobs.find((j) => j.id === which);
+    if (!overhead && !job) return show(header('Job costs', me, { href: '#/job-costs', label: 'Job costs' }), nav('money'), el('main', { class: 'main' }, el('p', { class: 'empty' }, 'No money on this job yet.')));
+    const costs = overhead ? data.overhead.costs : job.costs;
+    const cats = overhead ? data.overhead.categories : job.categories;
+    const out = await api('GET', '/api/reports/money-out');
+    const ids = new Set(data.jobs.map((j) => j.id));
+    const mine = out.rows.filter((r) => (overhead ? !r.projectId || !ids.has(r.projectId) : r.projectId === which)).sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+    const lines = (list, label) => el('section', { class: 'card mo-list', 'aria-label': label }, list.map((g) => {
+      const b = el('span', { class: 'jc-bar', 'aria-hidden': 'true' }, el('i', {}));
+      b.firstChild.style.setProperty('width', `${costs.total > 0 ? Math.max(0, Math.min(100, (g.cents / costs.total) * 100)) : 0}%`);
+      return el('div', { class: 'mo-line' }, el('span', { class: 'mo-top' }, el('b', {}, g.name), el('b', {}, whole(g.cents))), b);
+    }));
+    const box = el('section', { class: 'card mo-list', 'aria-label': 'Payments' });
+    let shown = 0;
+    const more = el('button', { type: 'button', class: 'mo-more', onclick: () => page() }, 'Show more');
+    const page = () => {
+      more.remove();
+      mine.slice(shown, shown + 100).forEach((r) => box.append(el('div', { class: 'mo-row' },
+        el('span', { class: 'mo-words' }, el('b', {}, r.title || r.who || 'Payment'), el('small', {}, [day(r.date), r.category, r.detail].filter(Boolean).join(' · '))),
+        el('span', { class: 'mo-side' }, el('b', {}, whole(r.amountCents))))));
+      shown += 100;
+      if (shown < mine.length) box.append(more);
+    };
+    page();
+    const heading = (words, count) => el('h2', { class: 'jc-sec' }, el('span', {}, words), el('span', {}, String(count)));
+    return show(
+      header(overhead ? 'Overhead' : job.name, me, { href: '#/job-costs', label: 'Job costs' }),
+      nav('money'),
+      el('main', { class: 'main' },
+        !overhead && el('section', { class: 'card jk-card', 'aria-label': job.name },
+          el('div', { class: 'jk-top' }, el('a', { class: 'jk-name', href: `#/jobs/${job.id}` }, job.name), status(job)),
+          el('div', { class: 'jk-figs' }, fig('Billed', job.billedCents), fig('Collected', job.collectedCents), fig('Still owed', job.owedCents, job.owedCents > 0 ? 'warn' : ''), fig('Total cost', costs.total), fig('Profit', job.profitCents, job.profitCents < 0 ? 'bad' : 'good')),
+          el('p', { class: 'meta' }, [job.contractCents && `Contract ${whole(job.contractCents)}`, job.billedFrom === 'books' ? 'Billed from QuickBooks invoices' : 'Billed from payment lines in Tectura'].filter(Boolean).join(' · '))),
+        overhead && el('section', { class: 'card jk-card', 'aria-label': 'Overhead' }, el('div', { class: 'jk-figs' }, fig('Spent with no job', costs.total)), el('p', { class: 'meta' }, 'Rent, subscriptions, fuel and other spending not tied to a job.')),
+        heading('Where it went', COST_PARTS.filter(([k]) => costs[k]).length),
+        el('section', { class: 'card jk-card', 'aria-label': 'Where it went' }, bar(costs, costs.total), legend(costs)),
+        cats.length > 0 && [heading('By category', cats.length), lines(cats, 'By category')],
+        !overhead && job.vendors.length > 0 && [heading('Who was paid', job.vendors.length), lines(job.vendors, 'Who was paid')],
+        heading('Payments', mine.length),
+        mine.length ? box : el('section', { class: 'card' }, el('p', { class: 'empty' }, 'No payments')),
+        through,
+      ),
+    );
+  }
+
+  // --- All jobs ----------------------------------------------------------------------
+  const kinds = [['open', 'Open jobs', (j) => !j.archived], ['done', 'Finished', (j) => j.archived], ['all', 'All', () => true]];
+  const keep = (kinds.find(([k]) => k === costView.show) ?? kinds[0])[2];
+  const list = data.jobs.filter(keep);
+  const order = {
+    cost: (a, b) => b.costs.total - a.costs.total,
+    profit: (a, b) => a.profitCents - b.profitCents,
+    owed: (a, b) => b.owedCents - a.owedCents,
+    name: (a, b) => a.name.localeCompare(b.name),
+  };
+  list.sort(order[costView.sort] ?? order.cost);
+  const t = list.reduce((s, j) => {
+    s.billed += j.billedCents; s.collected += j.collectedCents; s.owed += j.owedCents; s.profit += j.profitCents;
+    for (const [k] of COST_PARTS) s.costs[k] += j.costs[k];
+    s.costs.total += j.costs.total;
+    return s;
+  }, { billed: 0, collected: 0, owed: 0, profit: 0, costs: { labor: 0, amex: 0, checks: 0, bills: 0, typed: 0, total: 0 } });
+  const card = (j) => el('a', { class: 'card jk-card', href: `#/job-costs/${j.id}`, 'aria-label': `${j.name}: cost ${whole(j.costs.total)}, profit ${whole(j.profitCents)}` },
+    el('div', { class: 'jk-top' }, el('b', { class: 'jk-name' }, j.name), status(j)),
+    bar(j.costs, Math.max(j.billedCents, j.costs.total)),
+    el('div', { class: 'jk-figs' }, fig('Billed', j.billedCents), fig('Collected', j.collectedCents), fig('Owed', j.owedCents, j.owedCents > 0 ? 'warn' : ''), fig('Cost', j.costs.total), fig('Profit', j.profitCents, j.profitCents < 0 ? 'bad' : 'good')),
+    el('small', { class: 'jk-parts' }, COST_PARTS.filter(([k]) => j.costs[k]).map(([k, words]) => `${words} ${whole(j.costs[k])}`).join(' · ')));
+  show(
+    header('Job costs', me),
+    nav('money'),
+    moneyTabs('job-costs'),
+    el('main', { class: 'main' },
+      el('div', { class: 'jk-bar-row' },
+        el('div', { class: 'mo-chips', role: 'group', 'aria-label': 'Show' }, kinds.map(([k, words, f]) => el('button', { type: 'button', class: 'mo-chip', 'aria-pressed': String(costView.show === k), onclick: () => { costView.show = k; redraw(); } }, `${words} ${data.jobs.filter(f).length}`))),
+        filterIcon('Sort by', COST_SORTS, costView.sort, (k) => { costView.sort = k; redraw(); })),
+      el('div', { class: 'db-tiles jk-tiles' },
+        el('div', { class: 'db-tile' }, el('small', {}, 'Billed'), el('b', {}, whole(t.billed)), el('span', { class: 'db-words' }, `Collected ${whole(t.collected)}`)),
+        el('div', { class: t.owed > 0 ? 'db-tile warn' : 'db-tile' }, el('small', {}, 'Still owed'), el('b', {}, whole(t.owed))),
+        el('div', { class: 'db-tile' }, el('small', {}, 'Job costs'), el('b', {}, whole(t.costs.total)), el('span', { class: 'db-words' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`)),
+        el('div', { class: t.profit >= 0 ? 'db-tile ok' : 'db-tile bad' }, el('small', {}, 'Profit'), el('b', {}, whole(t.profit)), el('span', { class: 'db-words' }, t.billed > 0 ? `${pct(t.profit / t.billed)} of billed` : '')),
+        el('a', { class: 'db-tile', href: '#/job-costs/overhead' }, el('small', {}, 'Overhead'), el('b', {}, whole(data.overhead.costs.total)), el('span', { class: 'db-words' }, 'No job ›'))),
+      t.costs.total > 0 && el('section', { class: 'card jk-card', 'aria-label': 'Where the job money went' }, el('b', {}, 'Where the job money went'), bar(t.costs, t.costs.total), legend(t.costs)),
+      list.length ? el('div', { class: 'jk-list' }, list.map(card)) : el('section', { class: 'card' }, el('p', { class: 'empty' }, 'No jobs with money yet')),
+      through,
     ),
   );
 }

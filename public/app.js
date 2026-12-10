@@ -158,7 +158,8 @@ async function api(method, path, body) {
 }
 
 function show(...nodes) {
-  root.replaceChildren(...nodes);
+  // Parts a screen leaves out (null or false, e.g. the bid banner on a won job) are skipped, as el() does.
+  root.replaceChildren(...nodes.filter((n) => n != null && n !== false));
   window.scrollTo(0, 0);
 }
 
@@ -4668,6 +4669,8 @@ async function jobScreen(me, id, message, only = null) {
       canEdit && textsSentCard(job.id),
     ]],
     ['schedule', 'To Do', [schedule(job, canEdit, reloadSteps, files, crew)]],
+    // RFIs (0059): questions about the plans, for the people who run jobs.
+    canEdit && ['rfis', 'RFIs', [rfisCard(me, job, folderFiles)]],
     (money || documents) && ['money', 'Money', [
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, { documents: documents ?? [], spentCents }) : []),
@@ -5747,6 +5750,244 @@ async function bidScreen() {
   page(head, v.bid && el('section', { class: 'card' }, el('span', { class: 'banner ok' }, `Bid sent ${moment(v.bid.submittedAt)} · ${dollars(v.bid.totalCents)}`)), el('section', { class: 'card' }, f, decline));
 }
 
+
+// --- RFIs (0059) -----------------------------------------------------------------------------------------------------
+// A job's RFIs tab (people who run jobs, projects.edit): numbered questions about the plans, who asked, the sheet,
+// who it waits on, and the answer. Reads and writes /api/projects/:id/rfis, /api/rfis/* (src/services/rfis.js).
+// The company answers an RFI itself (which closes it) or sends it to the engineer, whose answer comes back to be
+// accepted. With money rights the tab also makes a sub's private RFI link and, for an answer with a cost impact,
+// adds a change order to the sub's subcontract (/api/subcontracts/:id/changes, src/services/bids.js).
+// The sub's page (/rfi-ask#token) and the engineer's page (/rfi#token) are further down.
+
+/** The RFI's state as a chip: overdue wins over open, the engineer's answer waits to be accepted. */
+function rfiChip(r) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+  if (r.status === 'closed') return el('span', { class: 'chip rule' }, 'Closed');
+  if (r.status === 'answered') return el('span', { class: 'chip alw' }, 'Answer to review');
+  if (r.dueOn && r.dueOn < today) return el('span', { class: 'chip excl' }, 'Overdue');
+  if (r.waitingOn === 'engineer') return el('span', { class: 'chip sheet' }, 'With engineer');
+  return el('span', { class: 'chip' }, 'Open');
+}
+
+function rfisCard(me, job, jobFiles) {
+  const card = el('section', { class: 'card', 'aria-label': 'RFIs', 'aria-busy': 'true' }, el('p', { class: 'meta' }, 'Loading RFIs…'));
+  const money = me.current.permissions.includes('financials.edit');
+  const open = new Set();
+  const load = async () => {
+    let data;
+    try { data = await api('GET', `/api/projects/${job.id}/rfis`); } catch (err) { card.replaceChildren(el('p', { class: 'meta' }, err.message)); return; }
+    card.removeAttribute('aria-busy');
+    draw(data);
+  };
+  const draw = ({ rfis, links }) => {
+    const waiting = rfis.filter((r) => r.status !== 'closed').length;
+    const head = el('div', { class: 'bud-row' }, el('b', {}, 'RFIs'), el('span', { class: 'meta' }, rfis.length ? `${waiting} open of ${rfis.length}` : ''));
+    const add = el('div', { class: 'quick-add' },
+      el('button', { type: 'button', class: 'qa-words', onclick: () => rfiSheet(job, jobFiles, money, load) }, 'New RFI'),
+      iconButton('plus', 'New RFI', { onclick: () => rfiSheet(job, jobFiles, money, load) }));
+    card.replaceChildren(head,
+      rfis.length ? el('div', { class: 'rfi-list' }, rfis.map((r) => rfiRow(r, job, jobFiles, open, load))) : el('p', { class: 'meta' }, 'No RFIs on this job yet.'),
+      add,
+      links && rfiLinks(job, links, load));
+  };
+  load();
+  return card;
+}
+
+/** One RFI: a focusable card that opens in place to show the question, the answer and what can be done next. */
+function rfiRow(r, job, jobFiles, open, reload) {
+  const isOpen = open.has(r.id);
+  const toggle = () => { if (open.has(r.id)) open.delete(r.id); else open.add(r.id); reload(); };
+  const top = el('div', { class: 'card rfi-row', tabindex: '0', role: 'button', 'aria-expanded': String(isOpen), 'aria-label': `${r.label} ${r.subject}`,
+    onclick: toggle, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } },
+  el('div', { class: 'bud-row' }, el('b', { class: 'rfi-name' }, `${r.label} · ${r.subject}`), rfiChip(r)),
+  el('div', { class: 'bud-meta' }, [r.fromName && `From ${r.fromName}`, r.sheet, r.dueOn && `Due ${day(r.dueOn)}`, r.waitingOn === 'engineer' && r.status === 'open' && r.engineerName && `Sent to ${r.engineerName}`].filter(Boolean).join(' · ') || ' '));
+  if (!isOpen) return top;
+  const files = jobFiles.filter((f) => r.fileIds.includes(f.id));
+  const stop = (e) => e.stopPropagation();
+  const detail = el('div', { class: 'rfi-detail', onclick: stop, onkeydown: stop },
+    el('p', { class: 'notes' }, r.question),
+    files.length > 0 && el('div', { class: 'chips' }, files.map((f) => el('span', { class: 'chip sheet' }, f.fileName))),
+    r.answer && el('div', { class: 'rfi-answer' }, el('small', { class: 'jc-lab' }, r.status === 'answered' ? `Answer from ${r.answeredBy}, to review` : `Answer · ${r.answeredBy}`), el('p', { class: 'notes' }, r.answer)),
+    (r.costImpact || r.scheduleImpact) && el('div', { class: 'chips' }, r.costImpact && el('span', { class: 'chip excl' }, 'Cost impact'), r.scheduleImpact && el('span', { class: 'chip alw' }, 'Schedule impact')),
+    r.status !== 'closed' ? rfiAnswerForm(r, reload) : el('div', { class: 'row' },
+      r.costImpact && r.subcontractId && el('button', { type: 'button', onclick: () => rfiChange(r, reload) }, 'Add change order'),
+      el('button', { type: 'button', onclick: async () => { try { await api('PATCH', `/api/rfis/${r.id}`, { status: 'open' }); toast(`${r.label} reopened`); reload(); } catch (err) { toast(err.message); } } }, 'Reopen')),
+    r.status !== 'closed' && rfiEngineerForm(r, reload),
+    el('div', { class: 'row' },
+      el('button', { type: 'button', class: 'link', onclick: () => rfiSheet(job, jobFiles, false, reload, r) }, 'Edit'),
+      el('button', { type: 'button', class: 'link danger', onclick: async () => {
+        if (!confirm(`Delete ${r.label}? This cannot be undone.`)) return;
+        try { await api('DELETE', `/api/rfis/${r.id}`); open.delete(r.id); toast(`${r.label} deleted`); reload(); } catch (err) { toast(err.message); }
+      } }, 'Delete')));
+  return el('div', { class: 'rfi-open' }, top, detail);
+}
+
+/** Answer (or accept the engineer's answer, perhaps edited) and close, with its cost and schedule impact. */
+function rfiAnswerForm(r, reload) {
+  const f = el('form', { class: 'form' },
+    el('label', {}, r.status === 'answered' ? 'Answer (edit if needed)' : 'Your answer', el('textarea', { name: 'answer', rows: 3, maxlength: 4000, required: true }, r.answer ?? '')),
+    el('div', { class: 'row' },
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'cost', checked: r.costImpact }), 'Cost impact'),
+      el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'schedule', checked: r.scheduleImpact }), 'Schedule impact')),
+    el('button', { type: 'submit', class: 'primary' }, r.status === 'answered' ? 'Accept and close' : 'Answer and close'));
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitting(f, async () => {
+      const done = await api('POST', `/api/rfis/${r.id}/answer`, { answer: f.answer.value, costImpact: f.cost.checked, scheduleImpact: f.schedule.checked });
+      toast(done.emailed ? `${r.label} answered · ${r.fromName} told by e-mail` : `${r.label} answered`);
+      reload();
+    });
+  });
+  return f;
+}
+
+/** Send to the engineer or architect: their name and e-mail; the link is shown when the e-mail could not go. */
+function rfiEngineerForm(r, reload) {
+  const out = el('div', {});
+  const f = el('form', { class: 'form inline rfi-send' },
+    el('label', {}, 'Engineer', el('input', { name: 'name', maxlength: 120, autocomplete: 'off', value: r.engineerName ?? '' })),
+    el('label', {}, 'Engineer e-mail', el('input', { name: 'email', type: 'email', required: true, autocomplete: 'off', inputmode: 'email', value: r.engineerEmail ?? '' })),
+    el('button', { type: 'submit' }, r.engineerSentAt ? 'Send again' : 'Send to engineer'));
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitting(f, async () => {
+      const sent = await api('POST', `/api/rfis/${r.id}/send`, { name: f.name.value, email: f.email.value });
+      if (sent.emailed) { toast(`${r.label} sent to ${sent.engineerEmail}`); reload(); return; }
+      out.replaceChildren(notice(`The e-mail could not be sent. Send this link to ${sent.engineerEmail}; it works for 30 days.`), el('input', { class: 'link-box', readonly: true, value: sent.link, 'aria-label': 'Engineer link', onfocus: (ev) => ev.target.select() }));
+    });
+  });
+  return el('div', {}, f, out);
+}
+
+/** A change order on the asking sub's subcontract, named after the RFI. */
+async function rfiChange(r, reload) {
+  const typed = prompt(`Change order amount for ${r.label} (for example 1500, or -250 for a credit)`);
+  if (typed === null) return;
+  const cents = parseDollars(typed);
+  if (cents === undefined || cents === null) return toast('Enter the amount as a number, for example 1500.');
+  try {
+    await api('POST', `/api/subcontracts/${r.subcontractId}/changes`, { title: `${r.label} ${r.subject}`.slice(0, 200), amountCents: cents });
+    toast(`Change order of ${dollars(cents)} added to ${r.fromName}'s subcontract`);
+    reload();
+  } catch (err) { toast(err.message); }
+}
+
+/** New RFI, or edit one (r): subject, question, sheet, who asked, due date, the job's files to send with it. */
+async function rfiSheet(job, jobFiles, money, done, r = null) {
+  const subs = money && !r ? await api('GET', '/api/subs').catch(() => []) : [];
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': r ? `Edit ${r.label}` : 'New RFI' });
+  const chosen = new Set(r?.fileIds ?? []);
+  const from = subs.length
+    ? el('label', {}, 'From', el('select', { name: 'subId' }, el('option', { value: '' }, 'Us (no sub)'), subs.filter((s) => !s.archived).map((s) => el('option', { value: s.id }, s.name))))
+    : !r && el('label', {}, 'From', el('input', { name: 'fromName', maxlength: 120, autocomplete: 'off', placeholder: 'Who is asking' }));
+  const f = el('form', { class: 'form' },
+    el('b', {}, r ? r.label : 'New RFI'),
+    el('label', {}, 'Subject', el('input', { name: 'subject', required: true, maxlength: 160, value: r?.subject ?? '', autocomplete: 'off' })),
+    el('label', {}, 'Question', el('textarea', { name: 'question', rows: 4, required: true, maxlength: 4000 }, r?.question ?? '')),
+    el('div', { class: 'est-grid2' },
+      el('label', {}, 'Sheet or detail', el('input', { name: 'sheet', maxlength: 80, value: r?.sheet ?? '', autocomplete: 'off', placeholder: 'A3.1, detail 4' })),
+      el('label', {}, 'Answer needed by', el('input', { name: 'dueOn', type: 'date', value: r?.dueOn ?? '' }))),
+    from,
+    jobFiles.length > 0 && el('fieldset', { class: 'bid-files' }, el('legend', {}, 'Files to send with it'),
+      jobFiles.map((file) => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: chosen.has(file.id), onchange: (e) => (e.target.checked ? chosen.add(file.id) : chosen.delete(file.id)) }), el('span', {}, file.fileName)))),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => {
+      const body = { subject: f.subject.value, question: f.question.value, sheet: f.sheet.value, dueOn: f.dueOn.value || null, fileIds: [...chosen] };
+      if (r) await api('PATCH', `/api/rfis/${r.id}`, body);
+      else {
+        const made = await api('POST', `/api/projects/${job.id}/rfis`, { ...body, subId: f.subId?.value || null, fromName: f.fromName?.value ?? '' });
+        toast(`${made.label} added`);
+      }
+      sheet.close(); await done();
+    });
+  });
+  sheet.append(f);
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+  f.subject.focus();
+}
+
+/** Subs' private RFI links for this job (money rights): who has one, and send one to another sub. */
+function rfiLinks(job, links, reload) {
+  const out = el('div', {});
+  const pick = el('select', { name: 'subId' }, el('option', { value: '' }, 'Choose a sub'));
+  api('GET', '/api/subs').then((subs) => pick.append(...subs.filter((s) => !s.archived).map((s) => el('option', { value: s.id }, s.name)))).catch(() => {});
+  const f = el('form', { class: 'form inline' }, el('label', {}, 'Send a sub their RFI link', pick), el('button', { type: 'submit' }, 'Send link'));
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!pick.value) return toast('Choose a sub.');
+    submitting(f, async () => {
+      const made = await api('POST', `/api/projects/${job.id}/rfi-links`, { subId: pick.value });
+      if (made.emailed) { toast(`RFI link sent to ${made.subName}`); reload(); return; }
+      out.replaceChildren(notice(made.email ? `The e-mail could not be sent. Send this link to ${made.subName}.` : `${made.subName} has no e-mail on file. Send them this link.`),
+        el('input', { class: 'link-box', readonly: true, value: made.link, 'aria-label': `RFI link for ${made.subName}`, onfocus: (ev) => ev.target.select() }));
+    });
+  });
+  return el('div', { class: 'rfi-links' },
+    el('small', { class: 'jc-lab' }, 'Subs who can ask on their own link'),
+    el('div', { class: 'chips' }, links.length ? links.map((l) => el('span', { class: 'chip' }, l.subName)) : el('span', { class: 'meta' }, 'None yet')),
+    f, out);
+}
+
+/** The engineer's page (/rfi#token): the question and its files; they type their answer. No login. */
+async function rfiAnswerScreen() {
+  const token = location.hash.slice(1);
+  const at = `/api/public/rfi/${encodeURIComponent(token)}`;
+  const page = (...nodes) => show(el('header', { class: 'header' }, brand()), el('main', { class: 'main narrow' }, ...nodes));
+  let v;
+  try { v = await api('GET', at); } catch {
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have expired or been replaced. Ask the company that sent it for a new link.')));
+  }
+  document.title = `${v.label} · ${v.jobName}`;
+  const head = el('section', { class: 'card' },
+    el('span', { class: 'meta' }, `${v.companyName} · Request for information`),
+    el('h2', {}, `${v.label} · ${v.subject}`),
+    el('div', { class: 'bud-meta' }, [v.jobName, v.sheet, v.dueOn && `Answer needed by ${day(v.dueOn)}`].filter(Boolean).join(' · ')),
+    el('p', { class: 'notes' }, v.question),
+    v.files.length > 0 && el('div', { class: 'chips' }, v.files.map((file) => el('a', { class: 'chip sheet', href: `${at}/files/${file.id}`, download: file.fileName }, icon('down'), ` ${file.fileName}`))));
+  if (v.closed) return page(head, el('section', { class: 'card' }, el('p', {}, 'This RFI has been settled. Thank you.')));
+  const f = el('form', { class: 'form' },
+    el('label', {}, 'Your answer', el('textarea', { name: 'answer', rows: 6, maxlength: 4000, required: true }, v.answer)),
+    el('button', { type: 'submit', class: 'primary' }, v.answer ? 'Update answer' : 'Send answer'));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => { await api('POST', at, { answer: f.answer.value }); await rfiAnswerScreen(); toast('Answer sent. Thank you.'); });
+  });
+  page(head, v.answer && el('section', { class: 'card' }, el('span', { class: 'banner ok' }, 'Your answer has been sent. You can change it until the company settles the RFI.')), el('section', { class: 'card' }, f));
+}
+
+/** The sub's RFI page (/rfi-ask#token): ask a question about the plans, and read the answers to theirs. No login. */
+async function rfiAskScreen() {
+  const token = location.hash.slice(1);
+  const at = `/api/public/rfi-ask/${encodeURIComponent(token)}`;
+  const page = (...nodes) => show(el('header', { class: 'header' }, brand()), el('main', { class: 'main narrow' }, ...nodes));
+  let v;
+  try { v = await api('GET', at); } catch {
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have expired or been replaced. Ask the company that sent it for a new link.')));
+  }
+  document.title = `RFIs · ${v.jobName}`;
+  const f = el('form', { class: 'form' },
+    el('b', {}, 'Ask a question'),
+    el('label', {}, 'Subject', el('input', { name: 'subject', required: true, maxlength: 160, autocomplete: 'off' })),
+    el('label', {}, 'Question', el('textarea', { name: 'question', rows: 4, required: true, maxlength: 4000 })),
+    el('label', {}, 'Sheet or detail', el('input', { name: 'sheet', maxlength: 80, autocomplete: 'off', placeholder: 'A3.1, detail 4' })),
+    el('button', { type: 'submit', class: 'primary' }, 'Send RFI'));
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    submitting(f, async () => { const sent = await api('POST', at, { subject: f.subject.value, question: f.question.value, sheet: f.sheet.value }); await rfiAskScreen(); toast(`${sent.label} sent`); });
+  });
+  const item = (r) => el('section', { class: 'card', 'aria-label': r.label },
+    el('div', { class: 'bud-row' }, el('b', {}, `${r.label} · ${r.subject}`), el('span', { class: `chip ${r.status === 'answered' ? 'rule' : ''}` }, r.status === 'answered' ? 'Answered' : 'Waiting')),
+    r.sheet && el('div', { class: 'bud-meta' }, r.sheet),
+    el('p', { class: 'notes' }, r.question),
+    r.answer && el('div', { class: 'rfi-answer' }, el('small', { class: 'jc-lab' }, 'Answer'), el('p', { class: 'notes' }, r.answer)));
+  page(el('section', { class: 'card' }, el('span', { class: 'meta' }, `${v.companyName} · ${v.subName}`), el('h2', {}, `RFIs · ${v.jobName}`)),
+    el('section', { class: 'card' }, f), ...v.rfis.map(item));
+}
 
 // --- Bids (0056) ----------------------------------------------------------------------
 // A bid is a job not won yet (projects.stage 'bid'); it is kept off Jobs, Board, Calendar and the Dashboard. The Bids
@@ -10216,6 +10457,8 @@ async function start() {
   // A client opening a signing link has no account: skip sign-in entirely.
   if (location.pathname === '/sign') return signScreen();
   if (location.pathname === '/bid') return bidScreen();
+  if (location.pathname === '/rfi') return rfiAnswerScreen();
+  if (location.pathname === '/rfi-ask') return rfiAskScreen();
   if (location.pathname === '/invoice') return invoiceScreen();
   captureInvite();
   let me;

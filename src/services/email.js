@@ -139,6 +139,55 @@ export function bidInviteEmail({ to, replyTo, companyName, subName, trade, jobNa
   };
 }
 
+// --- RFIs (src/services/rfis.js) ---------------------------------------------------------------------------------
+
+/** An RFI sent to the engineer or architect, with the private link where they read it and type their answer. */
+export function rfiEngineerEmail({ to, replyTo, companyName, engineerName, label, subject, jobName, sheet, question, due, link, days }) {
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(
+      `${oneLine(label)}: ${oneLine(subject)} · ${oneLine(jobName)}`,
+      [engineerName ? `Hello ${oneLine(engineerName)},` : 'Hello,', `${oneLine(companyName)} needs an answer to ${oneLine(label)} on ${oneLine(jobName)}${sheet ? ` (${oneLine(sheet)})` : ''}${due ? `, by ${oneLine(due)}` : ''}:`, oneLine(question).slice(0, 1500)],
+      link,
+      'Read it and answer',
+      `This private link is for you and works for ${days} days. Please do not forward it.`,
+    ),
+  };
+}
+
+/** A sub's private link to ask RFIs on a job and read the answers. */
+export function rfiLinkEmail({ to, replyTo, companyName, subName, jobName, link, days }) {
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(
+      `Questions about the plans: ${oneLine(jobName)}`,
+      [`Hello ${oneLine(subName)},`, `Use this link to send ${oneLine(companyName)} your questions (RFIs) about the plans for ${oneLine(jobName)}, and to read the answers.`],
+      link,
+      'Open your RFI page',
+      `This private link is for you and works for ${days} days. Please do not forward it.`,
+    ),
+  };
+}
+
+/** Tells the sub who asked that their RFI has an answer. */
+export function rfiAnsweredEmail({ to, replyTo, companyName, label, subject, jobName, answer, link }) {
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(`Answered: ${oneLine(label)} ${oneLine(subject)}`, [`${oneLine(label)} on ${oneLine(jobName)} has an answer:`, oneLine(answer).slice(0, 1500)], link, link ? 'Open your RFI page' : '', ''),
+  };
+}
+
+/** Tells the company that a sub asked an RFI, or that the engineer answered one. */
+export function rfiInEmail({ to, what, label, subject, jobName, link }) {
+  return { to, ...message(`${oneLine(what)}: ${oneLine(label)} ${oneLine(subject)}`, [`${oneLine(what)}: ${oneLine(label)} “${oneLine(subject)}” on ${oneLine(jobName)}.`], link, 'Open the RFI', '') };
+}
+
 /** Tells the person who set up a trade's bids that a sub sent a bid. */
 export function bidInEmail({ to, subName, trade, jobName, total, link }) {
   return { to, ...message(`Bid in: ${oneLine(subName)} · ${oneLine(trade)}`, [`${oneLine(subName)} sent a bid of ${oneLine(total)} for ${oneLine(trade)} on ${oneLine(jobName)}.`], link, 'Compare the bids', '') };

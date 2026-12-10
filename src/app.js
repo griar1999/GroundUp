@@ -63,7 +63,8 @@ import * as reports from './services/reports.js';
 import * as ledger from './services/ledger.js';
 import * as receipts from './services/receipts.js';
 import { moduleForPath } from './modules.js';
-import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail } from './services/email.js';
+import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail } from './services/email.js';
+import * as rfis from './services/rfis.js';
 import { listAudit } from './services/audit.js';
 import { memoryStorage } from './services/storage.js';
 
@@ -177,6 +178,25 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.post('/api/public/bid/:token/decline', async (c) => {
     await bids.publicDecline(db, c.req.param('token'));
     return noStore(c, { ok: true });
+  });
+
+  // RFIs (src/services/rfis.js): the engineer's answer page (one RFI per link) and the sub's RFI page (one job and
+  // sub per link). Each tells the person who set it up when something comes in; best effort, the work is saved.
+  app.get('/api/public/rfi/:token', async (c) => noStore(c, await rfis.engineerView(db, c.req.param('token'))));
+  app.get('/api/public/rfi/:token/files/:fileId', async (c) => {
+    const f = await rfis.engineerFile(db, c.req.param('token'), c.req.param('fileId'), files);
+    return c.body(f.bytes, 200, { 'Content-Type': f.mime, 'Content-Disposition': `attachment; filename="${f.fileName.replace(/[^\w. -]/g, '_')}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  });
+  app.post('/api/public/rfi/:token', async (c) => {
+    const got = await rfis.engineerAnswer(db, c.req.param('token'), await jsonBody(c));
+    await mailer.send(rfiInEmail({ to: got.creatorEmail, what: 'Engineer answered', label: got.label, subject: got.subject, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
+    return noStore(c, { ok: true });
+  });
+  app.get('/api/public/rfi-ask/:token', async (c) => noStore(c, await rfis.subView(db, c.req.param('token'))));
+  app.post('/api/public/rfi-ask/:token', async (c) => {
+    const got = await rfis.subAsk(db, c.req.param('token'), await jsonBody(c));
+    await mailer.send(rfiInEmail({ to: got.creatorEmail, what: `New RFI from ${got.subName}`, label: got.label, subject: got.subject, jobName: got.jobName, link: `${originOf(c)}/#/jobs/${got.projectId}` }), got.companyId);
+    return noStore(c, { ok: true, label: got.label });
   });
 
   // The client's invoice page: the same kind of private link, read-only.
@@ -1120,6 +1140,35 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     if (!ctx.permissions.includes('financials.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     return pdf(c, await withTenant(db, ctx, (tx) => bids.quoteFile(tx, idParam(c, 'bid_not_found'))));
   });
+  // RFIs on a job (src/services/rfis.js): projects.edit. The subs' links name subs, so they are listed for, and made
+  // by, people with money rights only (row-level security also enforces it).
+  app.get('/api/projects/:id/rfis', tenant('projects.edit', async (c, tx, ctx) => {
+    const projectId = idParam(c, 'project_not_found');
+    return { rfis: await rfis.listRfis(tx, projectId), links: ctx.permissions.includes('financials.view') ? await rfis.listLinks(tx, projectId) : null };
+  }));
+  app.post('/api/projects/:id/rfis', tenant('projects.edit', async (c, tx, ctx) => rfis.createRfi(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.patch('/api/rfis/:id', tenant('projects.edit', async (c, tx, ctx) => rfis.updateRfi(tx, ctx, idParam(c, 'rfi_not_found'), await jsonBody(c))));
+  app.delete('/api/rfis/:id', tenant('projects.edit', (c, tx, ctx) => rfis.deleteRfi(tx, ctx, idParam(c, 'rfi_not_found'))));
+  // Answering settles the RFI; the sub who asked is told by e-mail (their address read as the system, since a PM
+  // without money rights may answer).
+  app.post('/api/rfis/:id/answer', tenantThen('projects.edit', async (c, tx, ctx) => rfis.answerRfi(tx, ctx, idParam(c, 'rfi_not_found'), await jsonBody(c), c.get('session').name || c.get('session').email), async (c, ctx, r) => {
+    const to = await rfis.subEmail(db, ctx.companyId, r.subId);
+    return to ? mailer.send(rfiAnsweredEmail({ to, replyTo: c.get('session').email, companyName: ctx.companyName, label: r.label, subject: r.subject, jobName: r.jobName, answer: r.answer, link: '' }), ctx.companyId) : false;
+  }));
+  // Sends the RFI to the engineer. The link comes back too, so it can be shared by hand when the e-mail fails.
+  app.post('/api/rfis/:id/send', tenantThen('projects.edit', async (c, tx, ctx) => {
+    const { rfi, token } = await rfis.sendToEngineer(tx, ctx, idParam(c, 'rfi_not_found'), await jsonBody(c));
+    return { ...rfi, link: `${originOf(c)}/rfi#${token}` };
+  }, (c, ctx, r) => mailer.send(rfiEngineerEmail({
+    to: r.engineerEmail, replyTo: c.get('session').email, companyName: ctx.companyName, engineerName: r.engineerName, label: r.label, subject: r.subject,
+    jobName: r.jobName, sheet: r.sheet, question: r.question, due: r.dueOn ? new Date(`${r.dueOn}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', dateStyle: 'medium' }) : '',
+    link: r.link, days: rfis.ENGINEER_LINK_DAYS,
+  }), ctx.companyId)));
+  app.post('/api/projects/:id/rfi-links', tenantThen('financials.edit', async (c, tx, ctx) => {
+    const made = await rfis.makeLink(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c));
+    return { subName: made.subName, email: made.email, jobName: made.jobName, link: `${originOf(c)}/rfi-ask#${made.token}` };
+  }, (c, ctx, made) => (made.email ? mailer.send(rfiLinkEmail({ to: made.email, replyTo: c.get('session').email, companyName: ctx.companyName, subName: made.subName, jobName: made.jobName, link: made.link, days: rfis.SUB_LINK_DAYS }), ctx.companyId) : false)));
+
   app.get('/api/subcontracts/:id/wording', tenant('financials.view', (c, tx) => bids.subcontractWording(tx, idParam(c, 'subcontract_not_found'))));
   app.get('/api/subcontracts/:id/changes', tenant('financials.view', (c, tx) => bids.listChanges(tx, idParam(c, 'subcontract_not_found'))));
   app.post('/api/subcontracts/:id/changes', tenant('financials.edit', async (c, tx, ctx) => bids.addChange(tx, ctx, idParam(c, 'subcontract_not_found'), await jsonBody(c))));

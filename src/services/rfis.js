@@ -245,7 +245,9 @@ export async function linkByToken(tx, token) {
     `SELECT l.id, l.company_id, l.project_id, l.sub_id, p.name AS job_name, c.name AS company_name, s.name AS sub_name,
             (SELECT u.email FROM users u WHERE u.id = l.created_by) AS creator_email
        FROM rfi_links l JOIN projects p ON p.id = l.project_id JOIN companies c ON c.id = l.company_id JOIN subs s ON s.id = l.sub_id
-      WHERE l.token_hash = $1 AND l.expires_at > now()`,
+      WHERE l.token_hash = $1 AND l.expires_at > now()
+        -- An archived sub, or an archived job, closes the link (penetration test, 2026-12-10).
+        AND NOT s.archived AND p.archived_at IS NULL`,
     [await sha256Hex(token)],
   )).rows[0];
   if (!row) throw notFound();

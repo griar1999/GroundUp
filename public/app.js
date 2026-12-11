@@ -4274,7 +4274,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     },
   });
   // The figures are in the strip below; the contract opens from its own figure there.
-  const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll]);
+  // The plus beside the paper plane records money from the client (owner, 2026-12-11): paymentSheet.
+  const addPayment = canEdit && contract !== null && iconButton('plus', 'Record a payment', { onclick: () => paymentSheet(job, payments, baseCents, reload) });
+  const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment]);
   // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };
   // Where the job stands, in one strip (the research: owners want this answer first). Change-order lines raise the
@@ -4339,10 +4341,6 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
         el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Milestone Payments'),
       canEdit && shares.length === 0 && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
         el('a', { class: 'link', href: '#/settings/milestones' }, 'Setup Milestone Payments'),
-      // Money from the client in one tap: the form opens on the oldest open line, and an amount larger
-      // than that line spills over to the next ones (recordReceipt in src/services/project-money.js).
-      canEdit && owed > 0 && !receiving.has(job.id) &&
-        el('button', { type: 'button', class: 'primary pay-rec', onclick: async () => { receiving.set(job.id, null); await reload(); showReceive(); } }, icon('plus'), ' Record payment'),
     ),
     problem,
     // The payment form opens here, right under Record payment (or a billed line's circle, see onTap above), so it is
@@ -4350,9 +4348,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
     // Payment lines split the contract; change orders have lines of their own. Lines that add up to more
     // than the contract usually mean a check was typed as a line (it belongs in Record payment).
-    shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use Record payment.`, 'error'),
+    shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use the + beside the paper plane.`, 'error'),
     shares.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, shares.map(row)),
-    adder('New payment', 'Add a payment', false),
     (changes.length > 0 || canEdit) && el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
       // Receipt items not yet billed: pick them, set the markup, and they become a change order with each item on its own line.
       canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) })),
@@ -4360,6 +4357,80 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     adder('New change order', 'Add a change order', true),
   );
   return [amountCard, linesCard].filter(Boolean);
+}
+
+/**
+ * Record a payment (the + beside the paper plane on a job's Amount card; owner, 2026-12-11). One window: how it was
+ * paid (check, ACH, credit card), what it pays (the contract and the change orders, each with what is still due,
+ * both ticked), the total of what is ticked as the amount, and the check number or ACH confirmation. Saving lays
+ * the amount over the ticked lines in order, one receipt per line (POST /api/projects/:id/receipts with paymentId),
+ * which marks each line billed and paid. A job whose contract has no payment line yet gets one first
+ * ("Contract", POST /api/projects/:id/payments) so the money has a line to land on.
+ */
+function paymentSheet(job, payments, baseCents, reload) {
+  const due = (p) => Math.max(0, p.amountCents - p.paidCents);
+  const shares = payments.filter((p) => !p.isChangeOrder);
+  const changes = payments.filter((p) => p.isChangeOrder && due(p) > 0);
+  const missing = Math.max(0, (baseCents ?? 0) - shares.reduce((sum, p) => sum + p.amountCents, 0));
+  const contractDue = shares.reduce((sum, p) => sum + due(p), 0) + missing;
+  const changeDue = changes.reduce((sum, p) => sum + due(p), 0);
+  const money = (cents) => (cents / 100).toFixed(2);
+  const pick = (name, words, cents) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', name, checked: cents > 0, disabled: cents <= 0, onchange: () => sum() }), el('span', {}, el('b', {}, words), el('small', {}, cents > 0 ? `${dollars(cents)} due` : 'Nothing due')));
+  const method = el('select', { name: 'method', onchange: () => { refLabel.firstChild.textContent = REF_WORDS[method.value]; } }, [['check', 'Check'], ['ach', 'ACH'], ['card', 'Credit card']].map(([v, w]) => el('option', { value: v }, w)));
+  const REF_WORDS = { check: 'Check #', ach: 'ACH confirmation #', card: 'Card confirmation #' };
+  const total = el('b', { class: 'pay-total' });
+  const amount = el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', required: true });
+  const ref = el('input', { name: 'reference', maxlength: 40, autocomplete: 'off' });
+  const refLabel = el('label', {}, 'Check #', ref);
+  const problem = el('div', {});
+  const form = el('form', { class: 'form' });
+  const sum = () => {
+    const cents = (form.contract?.checked ? contractDue : 0) + (form.changes?.checked ? changeDue : 0);
+    total.textContent = dollars(cents);
+    amount.value = cents > 0 ? money(cents) : '';
+  };
+  form.append(
+    el('b', {}, 'Record a payment'),
+    el('label', {}, 'Paid by', method),
+    el('div', { class: 'who-list' }, pick('contract', 'Contract', contractDue), pick('changes', `Change orders${changes.length ? ` (${changes.length})` : ''}`, changeDue)),
+    el('div', { class: 'row pay-sum' }, el('span', {}, 'Total'), total),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Amount ($)', amount), el('label', {}, 'Date', el('input', { name: 'receivedOn', type: 'date', required: true, value: today() }))),
+    refLabel,
+    problem,
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')),
+  );
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitting(form, async () => {
+      let left = needDollars(amount.value, 'the amount');
+      const ticked = (form.contract.checked ? contractDue : 0) + (form.changes.checked ? changeDue : 0);
+      if (!form.contract.checked && !form.changes.checked) throw new Error('Tick what this payment is for.');
+      if (left > ticked) throw new Error(`That is more than is due on what is ticked (${dollars(ticked)}).`);
+      // The lines the money lands on, contract first, then change orders, oldest first.
+      const lines = [];
+      if (form.contract.checked) {
+        lines.push(...shares.filter((p) => due(p) > 0));
+        if (missing > 0) lines.push(await api('POST', `/api/projects/${job.id}/payments`, { title: 'Contract', amountCents: missing }));
+      }
+      if (form.changes.checked) lines.push(...changes);
+      for (const line of lines) {
+        if (left <= 0) break;
+        const part = Math.min(left, due(line));
+        if (part <= 0) continue;
+        await api('POST', `/api/projects/${job.id}/receipts`, { amountCents: part, receivedOn: form.receivedOn.value, method: method.value, reference: ref.value, paymentId: line.id });
+        left -= part;
+      }
+      sheet.close();
+      toast('Payment recorded');
+      await reload();
+    });
+  });
+  const sheet = el('dialog', { class: 'who-sheet pay-sheet', 'aria-label': 'Record a payment' }, form);
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sum();
+  sheet.showModal();
+  amount.focus();
 }
 
 /** Brings the opened Record payment form into view with the keyboard in its amount box. */

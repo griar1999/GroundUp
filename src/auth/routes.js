@@ -122,6 +122,14 @@ export async function signInMobile(db, subject, email, inviteHash = '') {
       const inv = (await tx.query("SELECT mobile FROM invitations WHERE token_hash = $1 AND lower(email) = $2 AND accepted_at IS NULL AND expires_at > now() AND mobile <> ''", [inviteHash, clean])).rows[0];
       if (inv) return e164(inv.mobile);
     }
+    // Without the link (owner, 2026-12-11: a first try that stopped at the text, then "Sign in" from anywhere, left
+    // the person with no way in): the confirmed e-mail's pending invitation, but only when there is exactly one
+    // number on offer. Two companies inviting the same address with different numbers is the case the security
+    // review guarded against (another company must not decide where the code goes), so then the link is still needed.
+    if (clean) {
+      const pending = (await tx.query("SELECT DISTINCT mobile FROM invitations WHERE lower(email) = $1 AND accepted_at IS NULL AND expires_at > now() AND mobile <> ''", [clean])).rows;
+      if (pending.length === 1) return e164(pending[0].mobile);
+    }
     // The platform admin's invitation to start a company (company-invites.js pendingCompanyInvite, in this transaction).
     const start = clean && (await tx.query('SELECT mobile FROM company_invites WHERE lower(email) = $1 AND used_at IS NULL AND expires_at > now() ORDER BY created_at DESC LIMIT 1', [clean])).rows[0];
     return start ? e164(start.mobile) : null;

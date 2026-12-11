@@ -401,7 +401,7 @@ test('a first sign-in code goes only to the invitation the person opened; anothe
     const back = await app.request(`${ORIGIN}/auth/callback?code=code-nofactor&state=${state}`, { headers: { cookie: cookie() } }); keep(back);
     return { back, cookie };
   };
-  // Without the invitation link: no number may be chosen by e-mail alone, so no code, no way in.
+  // Without the invitation link and with two companies offering different numbers: the e-mail alone cannot choose, so no code.
   assert.equal((await signIn()).back.status, 403);
   assert.deepEqual(sent, []);
   // Mallory's invitation token is not the one opened; a made-up token finds nothing either.
@@ -439,4 +439,17 @@ test('someone invited to start a company gets their first sign-in code at the mo
   const back = await app.request(`${ORIGIN}/auth/callback?code=code-nofactor&state=${state}`, { headers: { cookie } });
   assert.equal(back.headers.get('location'), '/auth/text');
   assert.deepEqual(sent, ['+16195550188']);
+});
+
+test('a first sign-in without the invitation link texts the only pending invitation for that e-mail', async () => {
+  const { signInMobile } = await import('../src/auth/routes.js');
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice'), mallory: person('mallory') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('mallory', 'POST', '/api/signup', { companyName: 'Mallory Co' });
+  assert.equal(await signInMobile(db, 'user_new', 'crew@example.com'), null, 'not invited: no number');
+  await call('alice', 'POST', '/api/invitations', { email: 'Crew@example.com', mobile: '(619) 555-0177', role: 'crew' });
+  assert.equal(await signInMobile(db, 'user_new', 'crew@example.com'), '+16195550177', 'one invitation: its number, link or not');
+  await call('mallory', 'POST', '/api/invitations', { email: 'crew@example.com', mobile: '(415) 555-0666', role: 'crew' });
+  assert.equal(await signInMobile(db, 'user_new', 'crew@example.com'), null, 'two numbers on offer: the link must choose');
 });

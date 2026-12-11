@@ -8134,7 +8134,8 @@ const addDays = (d, n) => { const [y, m, dd] = d.split('-').map(Number); const t
 const OVER_LABEL = /^(complete|completed|done|closed|cancel+ed|lost)$/i;
 
 // What the Reports screen is filtered to, kept while moving between reports.
-const reportsView = { period: 'month', status: '' };
+// period: a PERIODS key, 'm:YYYY-MM' for one chosen month, or 'custom' with from/to (YYYY-MM-DD) for a date range.
+const reportsView = { period: 'month', status: '', from: '', to: '' };
 const PERIODS = { month: 'This month', lastMonth: 'Last month', quarter: 'This quarter', year: 'This year', lastYear: 'Last year', all: 'All time' };
 
 /** The first and last day of a period, or nulls for "all time". Days are the reader's own calendar days. */
@@ -8148,7 +8149,28 @@ function periodRange(key) {
   if (key === 'quarter') return [iso(y, m - (m % 3), 1), iso(y, m - (m % 3) + 3, 0)];
   if (key === 'year') return [iso(y, 0, 1), iso(y, 11, 31)];
   if (key === 'lastYear') return [iso(y - 1, 0, 1), iso(y - 1, 11, 31)];
+  // One chosen month (owner, 2026-12-11), and a custom range (either end may be left open).
+  const one = /^m:(\d{4})-(\d{2})$/.exec(key ?? '');
+  if (one) return [iso(Number(one[1]), Number(one[2]) - 1, 1), iso(Number(one[1]), Number(one[2]), 0)];
+  if (key === 'custom') return [reportsView.from || '0000-01-01', reportsView.to || '9999-12-31'];
   return [null, null];
+}
+
+/** The period choices: the fixed ones, then each of the last 24 months, then a custom range. */
+function periodOptions() {
+  const now = new Date();
+  const months = Array.from({ length: 24 }, (_, i) => { const t = new Date(now.getFullYear(), now.getMonth() - i, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`; });
+  return [...Object.entries(PERIODS), ...months.map((k) => [`m:${k}`, monthName(k)]), ['custom', 'Custom dates…']];
+}
+
+/** How the chosen period reads on its chip. */
+function periodWords() {
+  if (reportsView.period === 'custom') {
+    const f = reportsView.from && day(reportsView.from);
+    const t = reportsView.to && day(reportsView.to);
+    return f && t ? `${f} – ${t}` : f ? `From ${f}` : t ? `Until ${t}` : 'Custom dates';
+  }
+  return periodOptions().find(([v]) => v === reportsView.period)?.[1] ?? 'This month';
 }
 
 /** Loads the rows both screens work from. Money is null for people who may not see it. */
@@ -8296,9 +8318,22 @@ function reportFilters(labels, redraw) {
   return el(
     'div',
     { class: 'rp-filters' },
-    pick('Period', reportsView.period, Object.entries(PERIODS), (v) => { reportsView.period = v; }),
+    periodPick(redraw),
     pick('Status', reportsView.status, [['', 'All statuses'], ...byLabel(ofKind(labels, 'group')).map((g) => [g.id, g.label])], (v) => { reportsView.status = v; }),
+    // A custom range shows its two dates right here, each opening its own date picker.
+    reportsView.period === 'custom' && el('label', { class: 'pill rp-date' }, 'From', el('input', { type: 'date', value: reportsView.from, 'aria-label': 'From', onchange: (e) => { reportsView.from = e.target.value; redraw(); } })),
+    reportsView.period === 'custom' && el('label', { class: 'pill rp-date' }, 'To', el('input', { type: 'date', value: reportsView.to, 'aria-label': 'To', onchange: (e) => { reportsView.to = e.target.value; redraw(); } })),
   );
+}
+
+/** The period chip: one list with the usual periods, each of the last 24 months, and Custom dates. */
+function periodPick(redraw) {
+  const select = el('select', { 'aria-label': 'Period', onchange: () => {
+    reportsView.period = select.value;
+    if (select.value === 'custom' && !reportsView.from && !reportsView.to) { const [f, t] = periodRange('month'); reportsView.from = f; reportsView.to = t; }
+    redraw();
+  } }, periodOptions().map(([v, words]) => el('option', { value: v, selected: v === reportsView.period }, words)));
+  return el('span', { class: 'pill pick-over' }, el('span', {}, periodWords()), select);
 }
 
 /** Saves a report as a .csv file, which Excel and Google Sheets open. Made in the browser; nothing is stored. */

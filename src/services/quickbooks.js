@@ -108,6 +108,13 @@ export async function syncCompany({ db, connectors }, companyId, actorUserId = n
       }
     }
 
+    // The company's own spending categories (owner, 2026-12-11: "pull the categories from QuickBooks"): its active
+    // expense accounts, by their full name ("Labor:Framing/Drywall"), offered when a statement line is explained.
+    const accounts = await all(app, tokens, 'Account', ' where Active = true');
+    const categories = [...new Set(accounts
+      .filter((a) => ['Expense', 'Cost of Goods Sold', 'Other Expense'].includes(a.AccountType))
+      .map((a) => clip(a.FullyQualifiedName ?? a.Name ?? '', 200)).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+
     const costs = [];
     // Every payment out and deposit in the books, linked job or not: Reconcile matches statement lines to these.
     const payments = [];
@@ -166,7 +173,7 @@ export async function syncCompany({ db, connectors }, companyId, actorUserId = n
       }
       // New payments in the books may settle statement lines that were waiting.
       await autoMatch(tx, companyId);
-      await tx.query('UPDATE connections SET synced_at = now(), sync_error = NULL WHERE id = $1', [row.id]);
+      await tx.query("UPDATE connections SET synced_at = now(), sync_error = NULL, settings = coalesce(settings, '{}'::jsonb) || jsonb_build_object('categories', $2::jsonb) WHERE id = $1", [row.id, JSON.stringify(categories)]);
       await recordAudit(tx, { companyId, actorUserId, action: 'quickbooks.synced', target: `${invoices.length} invoices, ${costs.length} cost lines` });
     });
     return { invoices: invoices.length, costs: costs.length, linked: jobOf.size };

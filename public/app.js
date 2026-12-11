@@ -10045,7 +10045,8 @@ async function statementScreen(me, id) {
   const settled = (l) => l.checkId || l.qbPaymentId || l.projectId || l.category || l.note;
   const shown = { all: s.lines, open: s.lines.filter((l) => !settled(l)), matched: s.lines.filter((l) => l.checkId || l.qbPaymentId) };
   const may = canEdit && !s.closed;
-  const categories = [...new Set(s.lines.flatMap((l) => [l.category, l.qbCategory]).filter(Boolean))].sort();
+  // The company's QuickBooks categories and earlier answers come with the statement (GET /api/reconcile/statements/:id).
+  const categories = [...new Set([...(s.categories ?? []), ...s.lines.flatMap((l) => [l.category, l.qbCategory])].filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
   const lineCard = (l) => {
     const job = l.projectName || l.qbProjectName;

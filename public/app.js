@@ -1097,10 +1097,27 @@ function canRefresh() {
   return !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
 }
 
+// The app's own files as this page loaded them, by their ETags. Refresh compares them with what the server holds now:
+// after a publish they differ, and the page reloads so the new version shows (the installed app has no browser reload
+// button, and redrawing alone only reloads the data). Asset responses revalidate (max-age=0), so a reload is enough.
+const APP_FILES = ['/app.js', '/styles.css'];
+const fileTags = () => Promise.all(APP_FILES.map((f) => fetch(f, { method: 'HEAD', cache: 'no-store' }).then((r) => r.headers.get('etag') ?? '', () => ''))).then((tags) => tags.join('|'));
+const loadedTags = fileTags();
+async function newVersion() {
+  const [then, now] = await Promise.all([loadedTags, fileTags()]);
+  return Boolean(then && now && then !== now && !now.split('|').includes(''));
+}
+
+// Coming back to the window after a publish: the new version loads by itself, unless something is being typed.
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && canRefresh() && await newVersion()) location.reload();
+});
+
 async function pullRefresh() {
   refreshing = true;
   puller.classList.add('spin');
   try {
+    if (await newVersion()) { location.reload(); return; }
     await redraw();
   } finally {
     refreshing = false;
@@ -3439,13 +3456,38 @@ function cardHead(title, key, canEdit, extras = [], addLabel = null) {
     set.has(key) ? set.delete(key) : set.add(key);
     redraw();
   };
-  // Title and chips wrap on the left; the icons stay in the top corner.
-  return el(
+  // Title and chips wrap on the left; the icons stay in the top corner. The arrow (or a tap on the bar) folds the card.
+  return foldable(title, el(
     'div',
     { class: 'head' },
     el('div', { class: 'row' }, el('h2', {}, title), extras),
     canEdit && addLabel && iconButton('plus', addLabel, { 'aria-pressed': String(adding.has(key)), onclick: toggle(adding) }),
-  );
+  ));
+}
+
+/**
+ * Makes a card's heading (or a section heading inside a card) fold what is under it (owner, 2026-12-11: long Costs,
+ * Change orders and Payments lists). A tap anywhere on the heading that is not one of its own buttons folds or opens
+ * it; the arrow is the keyboard's way in. The choice is remembered on this device by heading name (the same store as
+ * the Jobs screen's sections), so Costs stays folded on every job until opened. CSS hides the rest of the card, or of
+ * the .fold-sec around a section heading, while the heading has .folded; nothing is drawn again.
+ */
+function foldable(name, head) {
+  const key = `card:${name}`;
+  const arrow = el('button', { type: 'button', class: 'fold-arrow' });
+  const set = (folded) => {
+    head.classList.toggle('folded', folded);
+    arrow.setAttribute('aria-expanded', String(!folded));
+    arrow.setAttribute('aria-label', `${folded ? 'Open' : 'Fold'} ${name}`);
+    arrow.replaceChildren(icon(folded ? 'chevRight' : 'chevDown'));
+  };
+  const flip = () => { const folded = !head.classList.contains('folded'); setFolded(key, folded); set(folded); };
+  arrow.addEventListener('click', (e) => { e.stopPropagation(); flip(); });
+  head.addEventListener('click', (e) => { if (e.target.closest('button, a, input, select, textarea, label, .pick-over, form')) return; flip(); });
+  head.classList.add('fold-head');
+  head.prepend(arrow);
+  set(isFolded(key));
+  return head;
 }
 
 /**
@@ -4328,20 +4370,22 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       await reload();
     },
   });
+  const changeTotal = changes.reduce((sum, p) => sum + p.amountCents, 0);
   const linesCard = contract !== null && el(
     'section',
     { class: 'card', 'aria-label': 'Payments' },
-    el(
+    el('div', { class: 'fold-sec' }, foldable('Payments', el(
       'div',
       { class: 'pay-head' },
       el('small', { class: 'jc-lab' }, 'Payments'),
+      shares.length > 0 && el('span', { class: 'pay-sumup' }, `${shares.length} · ${dollars(shareTotal)}`),
       // With milestones set up, one tap splits the contract by them. Without,
       // the same spot leads to where they are set up (Settings).
       canEdit && shares.length === 0 && milestones.length > 0 &&
         el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Milestone Payments'),
       canEdit && shares.length === 0 && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
         el('a', { class: 'link', href: '#/settings/milestones' }, 'Setup Milestone Payments'),
-    ),
+    )),
     problem,
     // The payment form opens here, right under Record payment (or a billed line's circle, see onTap above), so it is
     // in view the moment it is asked for, not below a long list of change orders.
@@ -4349,12 +4393,14 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     // Payment lines split the contract; change orders have lines of their own. Lines that add up to more
     // than the contract usually mean a check was typed as a line (it belongs in Record payment).
     shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use the + beside the paper plane.`, 'error'),
-    shares.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, shares.map(row)),
-    (changes.length > 0 || canEdit) && el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
-      // Receipt items not yet billed: pick them, set the markup, and they become a change order with each item on its own line.
-      canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) })),
-    changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row)),
-    adder('New change order', 'Add a change order', true),
+    shares.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, shares.map(row))),
+    (changes.length > 0 || canEdit) && el('div', { class: 'fold-sec' },
+      foldable('Change orders', el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
+        changes.length > 0 && el('span', { class: 'pay-sumup' }, `${changes.length} · ${dollars(changeTotal)}`),
+        // Receipt items not yet billed: pick them, set the markup, and they become a change order with each item on its own line.
+        canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) }))),
+      changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row)),
+      adder('New change order', 'Add a change order', true)),
   );
   return [amountCard, linesCard].filter(Boolean);
 }
@@ -4383,6 +4429,15 @@ function paymentSheet(job, payments, baseCents, reload) {
   const ref = el('input', { name: 'reference', maxlength: 40, autocomplete: 'off' });
   const refLabel = el('label', {}, 'Check #', ref);
   const problem = el('div', {});
+  // Who gets an e-mailed confirmation (the job's own people, as for an invoice): the client and the client PM are
+  // ticked at first; untick everyone to send none.
+  const receiptTo = el('div', { class: 'who-list' }, el('small', { class: 'meta' }, 'Loading…'));
+  api('GET', `/api/projects/${job.id}/recipients`).then((people) => {
+    const first = people.findIndex((r) => r.what !== 'Client PM');
+    receiptTo.replaceChildren(...(people.length ? people.map((r, i) => el('label', { class: 'who-row' },
+      el('input', { type: 'checkbox', name: 'receiptTo', value: r.email, checked: i === first || r.what === 'Client PM' }),
+      el('span', {}, el('b', {}, r.name), el('small', {}, `${r.what} · ${r.email}`)))) : [el('small', { class: 'meta' }, 'No e-mail address on this job or its client.')]));
+  }, () => receiptTo.replaceChildren());
   const form = el('form', { class: 'form' });
   const sum = () => {
     const cents = (form.contract?.checked ? contractDue : 0) + (form.changes?.checked ? changeDue : 0);
@@ -4396,6 +4451,8 @@ function paymentSheet(job, payments, baseCents, reload) {
     el('div', { class: 'row pay-sum' }, el('span', {}, 'Total'), total),
     el('div', { class: 'grid-2' }, el('label', {}, 'Amount ($)', amount), el('label', {}, 'Date', el('input', { name: 'receivedOn', type: 'date', required: true, value: today() }))),
     refLabel,
+    el('b', { class: 'pay-to' }, 'Send a confirmation to'),
+    receiptTo,
     problem,
     el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')),
   );
@@ -4420,8 +4477,17 @@ function paymentSheet(job, payments, baseCents, reload) {
         await api('POST', `/api/projects/${job.id}/receipts`, { amountCents: part, receivedOn: form.receivedOn.value, method: method.value, reference: ref.value, paymentId: line.id });
         left -= part;
       }
+      // The confirmation e-mail: the payment is already saved, so a failure here is said, not thrown.
+      const to = [...form.querySelectorAll('input[name="receiptTo"]:checked')].map((b) => b.value);
+      let words = 'Payment recorded';
+      if (to.length) {
+        try {
+          const out = await api('POST', `/api/projects/${job.id}/payment-receipt`, { to, amountCents: needDollars(amount.value, 'the amount'), receivedOn: form.receivedOn.value, method: method.value, reference: ref.value });
+          words = out.emailed ? `Payment recorded · confirmation sent to ${out.emailed}` : 'Payment recorded · confirmation not e-mailed (e-mail is not set up)';
+        } catch (err) { words = `Payment recorded · confirmation not sent: ${err.message}`; }
+      }
       sheet.close();
-      toast('Payment recorded');
+      toast(words);
       await reload();
     });
   });
@@ -7578,8 +7644,8 @@ function documentsCard(job, documents, canEdit, templates, money, payments = [])
   if (canEdit && adding.has(key)) api('GET', `/api/projects/${job.id}/recipients`).then((list) => people.replaceChildren(...list.map((r) => el('option', { value: r.email }, `${r.name} · ${r.what}`)))).catch(() => {});
   const card = el(
     'section',
-    { class: 'card', 'aria-label': 'Documents' },
-    cardHead('Documents', key, canEdit, [hiddenChip()], 'Send a document for signature'),
+    { class: 'card', 'aria-label': 'Docs with Signature' },
+    cardHead('Docs with Signature', key, canEdit, [hiddenChip()], 'Send a document for signature'),
     documents.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Documents' }, documents.map(row)),
     canEdit && adding.has(key) &&
       addForm(

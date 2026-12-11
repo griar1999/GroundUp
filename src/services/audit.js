@@ -28,7 +28,7 @@ export async function firstInWhile(tx, { companyId, action, target, minutes = 15
 // than a real company sends, and stops anyone using Tectura to mail strangers in bulk. Invitations to join a company
 // have their own limit (members.js). Counted from the audit log, as the system: whoever sends may not read the log.
 export const OUTBOUND_PER_DAY = 200;
-const OUTBOUND_ACTIONS = ['bid.invited', 'rfi.sent', 'rfi.link', 'submittal.sent', 'document.sent', 'document.link_renewed', 'invoice.sent'];
+const OUTBOUND_ACTIONS = ['bid.invited', 'rfi.sent', 'rfi.link', 'submittal.sent', 'document.sent', 'document.link_renewed', 'invoice.sent', 'payment.receipt_sent'];
 
 /** How many outside e-mails the company has sent in the last 24 hours (a bid invitation to 12 subs counts 12). */
 export async function outboundToday(sys, companyId) {

@@ -230,3 +230,20 @@ test('a payment line added after the whole job was invoiced starts billed; a cha
   const co = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Extra outlet', amountCents: 25000, changeOrder: true })).body;
   assert.equal(co.billedOn, null, 'a later change order was not on that invoice');
 });
+
+test('a payment confirmation goes to the people picked, only from the job\'s own list, with the balance left', async () => {
+  const { call, job, sent } = await setup({ mode: 'approval' });
+  const people = (await call('alice', 'GET', `/api/projects/${job.id}/recipients`)).body;
+  assert.ok(people.length >= 1);
+  sent.length = 0;
+  const bad = await call('alice', 'POST', `/api/projects/${job.id}/payment-receipt`, { to: ['stranger@elsewhere.example'], amountCents: 100000, receivedOn: '2026-12-11', method: 'check', reference: '1030' });
+  assert.equal(bad.status, 400);
+  assert.equal(sent.length, 0, 'nothing to a stranger');
+  assert.equal((await call('carl', 'POST', `/api/projects/${job.id}/payment-receipt`, { to: [people[0].email], amountCents: 100000, receivedOn: '2026-12-11', method: 'check' })).status, 403, 'crew cannot');
+  const ok = await call('alice', 'POST', `/api/projects/${job.id}/payment-receipt`, { to: [people[0].email], amountCents: 100000, receivedOn: '2026-12-11', method: 'check', reference: '1030' });
+  assert.equal(ok.status, 200);
+  assert.deepEqual([ok.body.emailed, sent.length, sent[0].to[0]], [1, 1, people[0].email]);
+  assert.match(sent[0].subject, /Payment received for .*: \$1,000\.00/);
+  assert.match(sent[0].text, /received your payment of \$1,000\.00 .* on Dec 11, 2026 \(Check #1030\)/);
+  assert.match(sent[0].text, /Remaining balance on this job: \$|paid in full/);
+});

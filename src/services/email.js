@@ -256,6 +256,32 @@ export function invoiceEmail({ to, replyTo, companyName, number, jobName, client
 }
 
 /**
+ * The client's confirmation that a payment was received (sent from Record a payment on a job's Money tab, to the
+ * people the office picks). No link: it is a receipt, not a bill. `balance` is what is still due on the job after
+ * this payment, or empty when it is paid in full.
+ */
+export function paymentReceiptEmail({ to, replyTo, companyName, jobName, clientName, amount, day, how, balance }) {
+  const hello = oneLine(clientName) ? `Hello ${oneLine(clientName)},` : 'Hello,';
+  return {
+    to,
+    replyTo,
+    fromName: companyName,
+    ...message(
+      `Payment received for ${oneLine(jobName)}: ${amount}`,
+      [
+        hello,
+        `${oneLine(companyName)} received your payment of ${amount} for ${oneLine(jobName)} on ${day}${how ? ` (${oneLine(how)})` : ''}.`,
+        balance ? `Remaining balance on this job: ${balance}.` : 'This job is now paid in full.',
+        'Thank you.',
+      ],
+      null,
+      '',
+      '',
+    ),
+  };
+}
+
+/**
  * The heads-up before a milestone's step, to the owner and the client. It
  * carries no link on purpose: it is a reminder, not a bill.
  * values: Step, Job name, Date, Payment, Amount (see runReminders).

@@ -210,17 +210,35 @@ export async function revokeInvitation(tx, ctx, invitationId) {
  * unknown, expired, used and mismatched tokens so the response does not reveal
  * which invitations exist.
  */
-export async function acceptInvitation(db, session, token) {
+/**
+ * The live invitations for the signed-in person's own e-mail, for the "Almost there" screen (owner, 2026-12-11:
+ * someone who signed in without opening the invitation link was left with no way to join). The e-mail is one the
+ * sign-in service has confirmed (src/auth/routes.js refuses unverified addresses), which is what the invitation
+ * link proves too, so listing and accepting by it gives no one anything the link would not.
+ */
+export async function invitationsForMe(db, session) {
+  const email = String(session?.email ?? '').trim().toLowerCase();
+  if (!email) return [];
+  return withSystem(db, async (tx) => (await tx.query(
+    `SELECT i.id, c.name AS "companyName", i.role FROM invitations i JOIN companies c ON c.id = i.company_id
+      WHERE i.email = $1 AND i.accepted_at IS NULL AND i.expires_at > now() ORDER BY i.created_at DESC`,
+    [email],
+  )).rows);
+}
+
+/** Accepts an invitation by its link's token, or (from the "Almost there" screen) by its id for the person's own e-mail. */
+export async function acceptInvitation(db, session, token, invitationId = null) {
   const invalid = new HttpError(400, 'invitation_invalid', 'This invitation is not valid for your account or has expired.');
-  if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) throw invalid;
-  const tokenHash = await sha256Hex(token);
+  const byId = typeof invitationId === 'string' && /^[0-9a-f-]{36}$/i.test(invitationId);
+  if (!byId && (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token))) throw invalid;
+  const tokenHash = byId ? null : await sha256Hex(token);
 
   return withSystem(db, async (tx) => {
     const inv = (
       await tx.query(
         `SELECT id, company_id, email, role, job_scope, project_id, mobile FROM invitations
-          WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now() FOR UPDATE`,
-        [tokenHash],
+          WHERE ${byId ? 'id = $1' : 'token_hash = $1'} AND accepted_at IS NULL AND expires_at > now() FOR UPDATE`,
+        [byId ? invitationId : tokenHash],
       )
     ).rows[0];
     if (!inv || inv.email !== session.email.trim().toLowerCase()) throw invalid;

@@ -355,8 +355,10 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
 
   app.post('/api/invitations/accept', async (c) => {
     const body = await jsonBody(c);
-    return c.json(await members.acceptInvitation(db, c.get('session'), body.token));
+    return c.json(await members.acceptInvitation(db, c.get('session'), body.token, body.invitationId ?? null));
   });
+  // The signed-in person's own pending invitations (by their confirmed e-mail), for the "Almost there" screen.
+  app.get('/api/invitations/mine', async (c) => c.json(await members.invitationsForMe(db, c.get('session'))));
 
   // Who am I, which companies am I in, and what may I do in the current one.
   // Works for a signed-in person with no company so the screens can route them

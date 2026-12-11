@@ -137,6 +137,24 @@ export async function signInMobile(db, subject, email, inviteHash = '') {
 }
 
 /**
+ * Points an existing Tectura person at a new sign-in account with the same confirmed e-mail, when the new account
+ * is not linked to anyone yet and exactly one person has that e-mail. Their companies, sign-in phone and everything
+ * else stay as they were, so the second step (their confirmed phone) still applies. Otherwise nothing changes.
+ */
+export async function relinkByEmail(db, subject, email) {
+  const clean = String(email ?? '').trim().toLowerCase();
+  if (!clean || !subject) return false;
+  return withSystem(db, async (tx) => {
+    if ((await tx.query('SELECT 1 FROM users WHERE auth_subject = $1', [subject])).rows.length) return false;
+    const same = (await tx.query('SELECT id FROM users WHERE lower(email) = $1', [clean])).rows;
+    if (same.length !== 1) return false;
+    await tx.query('UPDATE users SET auth_subject = $2 WHERE id = $1', [same[0].id, subject]);
+    console.log('Sign-in account relinked by confirmed e-mail');
+    return true;
+  });
+}
+
+/**
  * Whether this sign-in must have a second step before anyone is let in: yes for someone who has confirmed a sign-in
  * phone (from then on it is always used), and for owners and office people, or anyone invited as one or invited to
  * start a company. Crew, project managers and outside collaborators who have not confirmed a phone yet: no (they
@@ -253,6 +271,9 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     // Invitations are matched on email (src/services/members.js), so an
     // unconfirmed address must never count as proof of who someone is.
     if (user.email_verified !== true) return refuse('email_not_verified');
+    // A new sign-in account for someone Tectura already knows (moving from the WorkOS staging environment to
+    // production gives everyone a new WorkOS user id): the person is matched by their confirmed e-mail.
+    await relinkByEmail(db, user.id, user.email);
 
     let factors = [];
     if (signIn.authenticationMethod !== 'Passkey') {

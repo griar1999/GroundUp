@@ -15,6 +15,13 @@
 //     Count (taps counted, e.g. outlets). One finger drags the sheet in any tool; a tap places a point. Two fingers
 //     pinch to zoom; the mouse wheel zooms; Escape cancels the mark being drawn.
 //   * Lengths show in feet and inches to the nearest inch; areas in whole square feet.
+//   * Auto scale: a sheet with no saved scale is searched for its printed scale ("SCALE: 1/4" = 1'-0"") in the PDF's
+//     text; the most common one is used and named "read from sheet". Other scales on the sheet are offered first in
+//     the Scale menu. A scanned set has no text, so nothing is read and the person sets the scale as before.
+//   * Marks menu: undo the last mark, delete every mark of one kind (lines, runs, areas, counts) or clear the sheet.
+//   * Save copy (owner, 2026-12-10: "keep the original and save the snippet copy separately"): the part of the sheet
+//     on screen, with its marks, is saved as a new picture in the job's files (Other). The plan PDF is never changed;
+//     marks live beside it in plan_sheets.
 //   * People who run jobs save automatically (a moment after each change); crew can measure, nothing is kept.
 //   * Ask (people who run jobs): a question about the plans to the reader (POST /api/files/:id/ask). About this
 //     sheet, the viewer sends a picture of the whole sheet and a sharper one of the part zoomed in on; about the whole
@@ -76,7 +83,27 @@ export function measure(mark, ppf) {
   return feetInches(pathLength(mark.points) / ppf);
 }
 
-export async function openPlanViewer({ fileId, fileName, canSave }) {
+/**
+ * Drawing scales printed on a sheet, from its text: [{ label, pointsPerFoot, count }], most common first.
+ * Reads architectural scales (1/4" = 1'-0", 1 1/2" = 1'-0") and engineering ones (1" = 20').
+ */
+export function scalesInText(text) {
+  const t = String(text ?? '').replace(/[″”“]/g, '"').replace(/[′’‘]/g, "'").replace(/\s+/g, ' ');
+  const found = new Map();
+  const re = /(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?)\s*"\s*=\s*(\d+(?:\.\d+)?)\s*'(?:\s*-?\s*(\d+(?:\.\d+)?)\s*")?/g;
+  for (const m of t.matchAll(re)) {
+    const inches = m[1].split(' ').reduce((n, part) => { const [a, b] = part.split('/'); return n + (b ? Number(a) / Number(b) : Number(a)); }, 0);
+    const feet = Number(m[2]) + (m[3] ? Number(m[3]) / 12 : 0);
+    if (!(inches > 0) || !(feet > 0) || inches > 6) continue;
+    const label = m[3] !== undefined ? `${m[1]}" = ${m[2]}'-${m[3]}"` : `${m[1]}" = ${m[2]}'`;
+    const at = found.get(label) ?? { label, pointsPerFoot: (inches / feet) * 72, count: 0 };
+    at.count += 1;
+    found.set(label, at);
+  }
+  return [...found.values()].sort((a, b) => b.count - a.count);
+}
+
+export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = null }) {
   const headers = {};
   const companyId = localStorage.getItem('gu_company');
   if (companyId) headers['x-company-id'] = companyId;
@@ -99,6 +126,8 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
     h('button', { type: 'button', class: 'pv-tool', 'aria-label': 'Zoom out', onclick: () => zoomBy(1 / 1.4) }, '−'),
     h('button', { type: 'button', class: 'pv-tool', 'aria-label': 'Zoom in', onclick: () => zoomBy(1.4) }, '+'),
     h('button', { type: 'button', class: 'pv-tool', onclick: () => fit() }, 'Fit'),
+    h('button', { type: 'button', class: 'pv-tool', 'aria-haspopup': 'dialog', onclick: () => marksMenu() }, 'Marks'),
+    saveCopy && h('button', { type: 'button', class: 'pv-tool', onclick: () => copyOut() }, 'Save copy'),
     done);
   const shell = h('div', { class: 'pv', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Plan viewer: ${fileName}` },
     h('div', { class: 'pv-top' },
@@ -127,6 +156,7 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
   let selected = -1;
   let calib = null; // the two points of a known length
   const sheets = new Map(); // page -> { pointsPerFoot, scaleLabel, marks }
+  const printed = new Map(); // page -> scales read from the sheet's text (scalesInText)
   const here = () => { if (!sheets.has(pageNo)) sheets.set(pageNo, { pointsPerFoot: null, scaleLabel: '', marks: [] }); return sheets.get(pageNo); };
 
   function close() {
@@ -193,7 +223,26 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
     prev.disabled = n <= 1;
     next.disabled = n >= doc.numPages;
     fit();
+    await readScale(n);
     showInfo();
+  }
+
+  // The printed scale, read once per sheet from the PDF's text; used only when the sheet has no scale yet.
+  async function readScale(n) {
+    if (!printed.has(n)) {
+      try {
+        const content = await page.getTextContent();
+        printed.set(n, scalesInText(content.items.map((i) => i.str).join(' ')));
+      } catch { printed.set(n, []); }
+    }
+    const sh = here();
+    const best = printed.get(n)[0];
+    if (!sh.pointsPerFoot && best && n === pageNo) {
+      sh.pointsPerFoot = best.pointsPerFoot;
+      sh.scaleLabel = `${best.label} (read from sheet)`;
+      drawMarks();
+      changed();
+    }
   }
 
   // --- Marks ----------------------------------------------------------------------------------------------------------
@@ -321,6 +370,9 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
       h('b', {}, 'Scale of this sheet'),
       h('button', { type: 'button', class: 'pv-opt primary', onclick: () => { menu.remove(); setTool('pan'); calib = []; showInfo(h('span', {}, 'Tap both ends of a dimension you know.')); } }, 'Measure a known length'),
       h('p', { class: 'pv-hint' }, 'A drawing scale is exact only if the set is printed full size. For a half-size set, measure a known length.'),
+      (printed.get(pageNo) ?? []).length > 0 && h('b', {}, 'Printed on this sheet'),
+      (printed.get(pageNo) ?? []).length > 0 && h('div', { class: 'pv-opts' }, printed.get(pageNo).map((f) => h('button', { type: 'button', class: 'pv-opt', 'aria-pressed': String(sh.scaleLabel.startsWith(f.label)), onclick: () => pick(`${f.label} (read from sheet)`, f.pointsPerFoot) }, f.label))),
+      h('b', {}, 'Other scales'),
       h('div', { class: 'pv-opts' }, ARCH.map(opt)),
       h('div', { class: 'pv-opts' }, ENG.map(opt)),
       h('button', { type: 'button', class: 'pv-opt', onclick: () => menu.remove() }, 'Cancel'));
@@ -342,6 +394,78 @@ export async function openPlanViewer({ fileId, fileName, canSave }) {
     box.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
     info.replaceChildren(h('span', {}, 'Real length:'), box, h('button', { type: 'button', class: 'pv-btn primary', onclick: ok }, 'Set scale'), h('button', { type: 'button', class: 'pv-btn', onclick: () => { calib = null; drawMarks(); showInfo(); } }, 'Cancel'));
     box.focus();
+  }
+
+  // --- Marks menu: undo, delete by kind, clear ------------------------------------------------------------------------
+  function marksMenu() {
+    if (drawing) finish();
+    const sh = here();
+    const kinds = [['line', 'lines'], ['run', 'runs'], ['area', 'areas'], ['count', 'counts']];
+    const remove = (keep, words) => {
+      const n = sh.marks.filter((m) => !keep(m)).length;
+      if (n > 1 && !confirm(`Delete ${words} on this sheet (${n})?`)) return;
+      sh.marks = sh.marks.filter(keep);
+      selected = -1; menu.remove(); drawMarks(); changed(); showInfo();
+    };
+    const menu = h('div', { class: 'pv-menu', role: 'dialog', 'aria-label': 'Marks' },
+      h('b', {}, `Marks on this sheet (${sh.marks.length})`),
+      h('button', { type: 'button', class: 'pv-opt', disabled: sh.marks.length === 0, onclick: () => { sh.marks.pop(); selected = -1; menu.remove(); drawMarks(); changed(); showInfo(); } }, 'Undo the last mark'),
+      h('div', { class: 'pv-opts' }, kinds.map(([kind, words]) => {
+        const n = sh.marks.filter((m) => m.kind === kind).length;
+        return h('button', { type: 'button', class: 'pv-opt', disabled: n === 0, onclick: () => remove((m) => m.kind !== kind, `all ${words}`) }, `Delete ${words} (${n})`);
+      })),
+      h('button', { type: 'button', class: 'pv-opt danger', disabled: sh.marks.length === 0, onclick: () => remove(() => false, 'every mark') }, 'Clear all marks'),
+      h('button', { type: 'button', class: 'pv-opt', onclick: () => menu.remove() }, 'Close'));
+    shell.append(menu);
+    menu.querySelector('button:not([disabled])')?.focus();
+  }
+
+  // --- Save copy: the part on screen, with its marks, as a new picture in the job's files ------------------------------
+  async function copyOut() {
+    if (drawing) finish();
+    const r = stage.getBoundingClientRect();
+    const x0 = Math.max(0, -tx / zoom); const y0 = Math.max(0, -ty / zoom);
+    const x1 = Math.min(W, (r.width - tx) / zoom); const y1 = Math.min(H, (r.height - ty) / zoom);
+    if (!(x1 > x0 && y1 > y0)) return;
+    const w = x1 - x0; const hgt = y1 - y0;
+    const k = Math.min(3000 / Math.max(w, hgt), 6);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(hgt * k));
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    status.textContent = 'Saving copy…';
+    try {
+      await page.render({ canvasContext: g, viewport: page.getViewport({ scale: k, offsetX: -x0 * k, offsetY: -y0 * k }) }).promise;
+      // The marks, drawn the way the screen shows them, in the copy's pixels.
+      const sh = here();
+      g.save(); g.scale(k, k); g.translate(-x0, -y0);
+      const px = 1 / k;
+      for (const m of sh.marks) {
+        const color = { line: '#d92d20', run: '#d92d20', area: '#d92d20', count: '#1d6fd8' }[m.kind];
+        g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 3 * px;
+        if (m.kind !== 'count' && m.points.length >= 2) {
+          g.beginPath(); m.points.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+          if (m.kind === 'area' && m.points.length >= 3) { g.closePath(); g.globalAlpha = 0.15; g.fill(); g.globalAlpha = 1; }
+          g.stroke();
+        }
+        for (const p of m.points) { g.beginPath(); g.arc(p[0], p[1], (m.kind === 'count' ? 7 : 4) * px * 1.5, 0, Math.PI * 2); g.fill(); }
+        const words = measure(m, sh.pointsPerFoot);
+        if (words && m.points.length >= (m.kind === 'area' ? 3 : m.kind === 'count' ? 1 : 2)) {
+          const at = m.kind === 'line' || m.kind === 'run' ? middle(m.points) : centre(m.points);
+          g.font = `bold ${18 * px}px sans-serif`; g.textAlign = 'center';
+          g.lineWidth = 4 * px; g.strokeStyle = '#fff'; g.strokeText(`${m.label ? `${m.label}: ` : ''}${words}`, at[0], at[1] - 10 * px);
+          g.fillText(`${m.label ? `${m.label}: ` : ''}${words}`, at[0], at[1] - 10 * px);
+        }
+      }
+      g.restore();
+      const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.9));
+      const base = fileName.replace(/\.pdf$/i, '');
+      const name = `${base} - sheet ${pageNo} markup ${new Date().toISOString().slice(0, 10)}.jpg`;
+      await saveCopy(blob, name);
+      status.textContent = 'Copy saved to Files';
+    } catch (err) {
+      status.textContent = `Copy not saved: ${err.message || 'try again'}`;
+    }
   }
 
   // --- Ask ------------------------------------------------------------------------------------------------------------

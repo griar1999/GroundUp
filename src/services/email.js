@@ -73,7 +73,7 @@ function message(subject, paragraphs, link, linkWords, footer) {
   const html = [
     '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#0A1230;max-width:520px">',
     ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
-    !link ? '' : `<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#F97316;color:#0A1230;font-weight:600;text-decoration:none;padding:12px 18px;border-radius:8px">${escapeHtml(linkWords)}</a></p>`,
+    !link ? '' : `<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#f47722;color:#ffffff;font-weight:700;text-decoration:none;padding:12px 18px;border-radius:8px">${escapeHtml(linkWords)}</a></p>`,
     footer ? `<p style="color:#5A6368;font-size:14px">${escapeHtml(footer)}</p>` : '',
     '</div>',
   ].join('');

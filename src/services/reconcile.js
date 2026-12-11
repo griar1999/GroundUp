@@ -204,8 +204,51 @@ export async function addStatement(tx, ctx, input) {
     await tx.query('INSERT INTO recon_lines (company_id, statement_id, position, txn_date, description, amount_cents, check_number) VALUES ($1, $2, $3, $4, $5, $6, $7)', [ctx.companyId, id, i, r.date, r.description, r.amountCents, r.checkNumber]);
   }
   const matched = await autoMatch(tx, ctx.companyId);
+  await labelLikeBefore(tx, ctx.companyId);
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'reconcile.statement_added', target: `${input.month}: ${clean.length} lines` });
   return { id, lines: clean.length, matched };
+}
+
+// Payments to a credit card are moving money to the card, not spending: what was bought is counted from the card's
+// own ledger (src/services/ledger.js), so the bank line is only explained, never counted again.
+const CARD_PAYMENT = /\b(AMEX\s*E?PAYMENT|AMERICAN EXPRESS|CAPITAL ONE|CHASE CREDIT|CITI ?CARD|DISCOVER (E-?)?PAYMENT|BARCLAYCARD|WELLS FARGO CARD)\b/i;
+/** A line's payee words with numbers dropped: "ACH PMT AMEX EPAYMENT CCD" -> "achpmtamex". */
+export const payeeKey = (description) => String(description ?? '').toLowerCase().replace(/[0-9#*]+/g, ' ').split(/\s+/).filter(Boolean).slice(0, 3).join('');
+
+/**
+ * Explains statement lines the books do not have, the way the company explained the same payee before (owner,
+ * 2026-12-11: "the AMEX payment", "the AgWest loan payment for Brimhall"): a line with no match and no answer takes
+ * the category and note of the latest explained line with the same payee words and the same direction of money.
+ * Card payments to well-known issuers are "Card payment" even the first time. Checks are left alone (each is its
+ * own payee), and nothing a person has answered or matched is touched.
+ */
+export async function labelLikeBefore(tx, companyId) {
+  const open = (await tx.query(
+    `SELECT l.id, l.description, l.amount_cents::float8 AS amount FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id
+      WHERE l.company_id = $1 AND s.closed_at IS NULL AND l.check_number = '' AND l.check_id IS NULL AND l.qb_payment_id IS NULL
+        AND l.project_id IS NULL AND l.category = '' AND l.note = '' AND l.matched_by IS DISTINCT FROM 'person'`,
+    [companyId],
+  )).rows;
+  if (open.length === 0) return 0;
+  const known = (await tx.query(
+    `SELECT l.description, l.amount_cents::float8 AS amount, l.category, l.note FROM recon_lines l
+      WHERE l.company_id = $1 AND l.category <> '' AND l.check_number = '' ORDER BY l.txn_date DESC`,
+    [companyId],
+  )).rows;
+  const answer = new Map();
+  for (const k of known) {
+    const key = `${payeeKey(k.description)}|${Math.sign(k.amount)}`;
+    if (!answer.has(key)) answer.set(key, { category: k.category, note: k.note });
+  }
+  let labelled = 0;
+  for (const line of open) {
+    const found = answer.get(`${payeeKey(line.description)}|${Math.sign(line.amount)}`)
+      ?? (line.amount < 0 && CARD_PAYMENT.test(line.description) ? { category: 'Card payment', note: '' } : null);
+    if (!found) continue;
+    await tx.query("UPDATE recon_lines SET category = $2, note = $3 WHERE id = $1 AND category = '' AND note = ''", [line.id, found.category, found.note]);
+    labelled += 1;
+  }
+  return labelled;
 }
 
 /**

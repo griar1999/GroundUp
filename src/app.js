@@ -152,6 +152,14 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.get('/api/public/sign/:token', async (c) => noStore(c, await documents.publicView(db, c.req.param('token'))));
 
   app.get('/api/public/sign/:token/file', async (c) => pdf(c, await documents.publicFile(db, c.req.param('token'))));
+  // The logo of the company that sent the document, on the signing page; the secret link is the key, as for the
+  // document itself. Only a PNG or JPEG is ever stored (src/services/companies.js), and it is served as exactly that.
+  app.get('/api/public/sign/:token/logo', async (c) => {
+    const companyId = await documents.companyOfToken(db, c.req.param('token'));
+    const logo = companyId && await readLogo((sql, args) => db.transaction((sys) => sys.query(sql, args)), files, companyId);
+    if (!logo) throw new HttpError(404, 'logo_not_found');
+    return new Response(logo.bytes, { headers: { 'content-type': logo.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+  });
 
   app.post('/api/public/sign/:token', async (c) => {
     const body = await jsonBody(c);
@@ -632,6 +640,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     walkthroughDate: body.walkthroughDate,
     awardedOn: body.awardedOn,
     notes: body.notes,
+    hiddenTabs: body.hiddenTabs,
     archived: body.archived,
   });
 

@@ -606,6 +606,27 @@ function columnsSheet(redrawBoard) {
   sheet.showModal();
 }
 
+/**
+ * The sheet that chooses which tabs a job shows (0063): a tick per tab, saved on the job for everyone
+ * (PATCH /api/projects/:id { hiddenTabs }). Job is not listed: it always shows.
+ */
+function jobTabsSheet(job, tabs, reload) {
+  const hidden = new Set(job.hiddenTabs ?? []);
+  const boxes = tabs.map(([key, words]) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', value: key, checked: !hidden.has(key), onchange: (e) => { if (e.target.checked) hidden.delete(key); else hidden.add(key); } }), el('span', {}, el('b', {}, words))));
+  const form = el('form', { class: 'form', onsubmit: (e) => {
+    e.preventDefault();
+    submitting(form, async () => {
+      await api('PATCH', `/api/projects/${job.id}`, { hiddenTabs: [...hidden] });
+      sheet.close();
+      await reload();
+    });
+  } }, el('b', {}, 'Tabs on this job'), el('span', { class: 'meta' }, 'Untick what this job does not need. Job always shows.'), boxes, el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Tabs on this job' }, form);
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
 /** Which tab of a job or client page is showing, by 'job:<id>' / 'client:<id>'. */
 const pageTab = {};
 
@@ -3646,7 +3667,7 @@ function plansCard(me, job, jobFiles, labels, reload) {
     const file = e.target.files[0]; if (!file) return;
     try { await uploadFile(`/api/projects/${job.id}/files`, null, file, [label.id]); toast(`${file.name} added to Plans`); await reload(); } catch (err) { fail(err); }
   } });
-  const open = (f) => openPlans(f).catch(fail);
+  const open = (f) => openPlans(f, job, labels ?? []).catch(fail);
   const card = (f) => el('div', { class: 'card rfi-row plan-row', role: 'button', tabindex: '0', 'aria-label': `Open the plans ${f.fileName}`, onclick: () => open(f), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(f); } } },
     el('div', { class: 'bud-row' }, el('span', { class: 'file-icon pdf' }, icon('file')), el('b', { class: 'rfi-name' }, f.fileName)),
     el('div', { class: 'bud-meta' }, [f.addedOn && `Added ${day(f.addedOn)}`, f.addedBy, `${(f.sizeBytes / 1024 / 1024).toFixed(1)} MB`].filter(Boolean).join(' · ')));
@@ -3660,9 +3681,13 @@ function plansCard(me, job, jobFiles, labels, reload) {
 }
 
 /** Opens a job PDF in the plan viewer (public/plan-viewer.js, loaded only now). People who run jobs keep what they measure. */
-async function openPlans(file) {
+async function openPlans(file, job = null, labels = []) {
   const { openPlanViewer } = await import('/plan-viewer.js');
-  await openPlanViewer({ fileId: file.id, fileName: file.fileName, canSave: Boolean(session?.current?.permissions.includes('projects.edit')) });
+  const canSave = Boolean(session?.current?.permissions.includes('projects.edit'));
+  // Save copy: a picture of the marked-up part of a sheet goes into the job's files under Other; the plan PDF is untouched.
+  const other = labels.find((l) => l.legacyFolder === 'other');
+  const saveCopy = canSave && job && other ? (blob, name) => uploadFile(`/api/projects/${job.id}/files`, null, new File([blob], name, { type: 'image/jpeg' }), [other.id]) : null;
+  await openPlanViewer({ fileId: file.id, fileName: file.fileName, canSave, saveCopy });
 }
 
 async function openFile(path, fileName) {
@@ -4289,6 +4314,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   // Change orders add to the contract and are not payments of it, so the two are listed
   // under their own headings, each with its own box for adding (POST /api/projects/:id/payments).
   const shares = payments.filter((p) => !p.isChangeOrder);
+  const shareTotal = shares.reduce((sum, p) => sum + p.amountCents, 0);
   const changes = payments.filter((p) => p.isChangeOrder);
   const adder = (label, placeholder, changeOrder) => canEdit && contract !== null && quickAdd({
     label,
@@ -4313,8 +4339,15 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
         el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Milestone Payments'),
       canEdit && shares.length === 0 && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
         el('a', { class: 'link', href: '#/settings/milestones' }, 'Setup Milestone Payments'),
+      // Money from the client in one tap: the form opens on the oldest open line, and an amount larger
+      // than that line spills over to the next ones (recordReceipt in src/services/project-money.js).
+      canEdit && owed > 0 && !receiving.has(job.id) &&
+        el('button', { type: 'button', class: 'primary pay-rec', onclick: () => { receiving.set(job.id, null); reload(); } }, icon('plus'), ' Record payment'),
     ),
     problem,
+    // Payment lines split the contract; change orders have lines of their own. Lines that add up to more
+    // than the contract usually mean a check was typed as a line (it belongs in Record payment).
+    shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use Record payment.`, 'error'),
     shares.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, shares.map(row)),
     adder('New payment', 'Add a payment', false),
     (changes.length > 0 || canEdit) && el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
@@ -4322,7 +4355,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) })),
     changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row)),
     adder('New change order', 'Add a change order', true),
-    // The payment form opens from a billed line's circle (see onTap above).
+    // The payment form opens from Record payment, or from a billed line's circle (see onTap above).
     canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
   );
   return [amountCard, linesCard].filter(Boolean);
@@ -4700,7 +4733,7 @@ async function jobScreen(me, id, message, only = null) {
   if (!pageTab[tabKey] && worksSteps) pageTab[tabKey] = 'schedule';
   // A bid opens on its Bid tab.
   if (!pageTab[tabKey] && job.stage !== 'job' && (estimate || bidPackages)) pageTab[tabKey] = 'bid';
-  const { row: tabRow, panels } = tabbed(tabKey, [
+  const jobTabs = [
     ['job', 'Job', [
       ...jobSummary(job, statuses, canEdit, reload, {
         // The board's own totals (received and waiting, QuickBooks included), so this line always agrees with the job's card.
@@ -4733,7 +4766,12 @@ async function jobScreen(me, id, message, only = null) {
     ['files', 'Files', [jobFilesCard(me, job, folderFiles, documents, fileLabels, reload)]],
     // E-mail whose subject names this job, from the person's own Gmail; a new message starts with the job's name.
     canEdit && ['mail', 'E-mail', [mailCard(`/api/projects/${id}/mail`, `${job.name} - `)]],
-  ].filter(Boolean));
+  ].filter(Boolean);
+  // Tabs this job leaves out (0063), for everyone who opens it; Job always shows. People who may edit the job
+  // choose them with the icon at the end of the tab row (jobTabsSheet).
+  const hidden = new Set(job.hiddenTabs ?? []);
+  const { row: tabRow, panels } = tabbed(tabKey, jobTabs.filter(([k]) => k === 'job' || !hidden.has(k)));
+  if (canEdit) tabRow.append(iconButton('filter', 'Choose tabs', { class: 'tab-pick', onclick: () => jobTabsSheet(job, jobTabs.filter(([k]) => k !== 'job'), reload) }));
 
   show(
     header(job.name, me, job.stage === 'job' ? { href: '#/jobs', label: 'All jobs' } : { href: '#/bids', label: 'Bids' }, job.stage === 'job' ? labelById(statuses, job.phaseId)?.label ?? '' : job.stage === 'lost' ? 'Lost bid' : 'Bid'),
@@ -7818,15 +7856,10 @@ async function signScreen() {
     return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have expired, been replaced or been cancelled. Ask the company that sent it for a new link.')));
   }
   document.title = `${doc.title} · ${doc.companyName}`;
-  const details = [
-    el('span', { class: 'meta' }, `${doc.companyName} · ${doc.jobName}`),
-    el('div', { class: 'row' }, el('h2', {}, doc.title), el('span', { class: 'chip' }, KIND_WORDS[doc.kind])),
-    doc.amountCents !== null && el('p', { class: 'amount' }, doc.kind === 'proposal' ? `Total ${dollars(doc.amountCents)}` : changeWords(doc.amountCents)),
-    doc.body && el('p', { class: 'notes' }, doc.body),
-    doc.hasFile && el('a', { class: 'button', href: `/api/public/sign/${encodeURIComponent(token)}/file`, target: '_blank', rel: 'noopener' }, icon('file'), ' Read the document (PDF)'),
-  ];
+  const details = docSheet(doc, token);
   if (doc.status === 'signed') {
-    return page(el('section', { class: 'card' }, details, el('span', { class: 'banner ok' }, `Signed by ${doc.signedName} · ${moment(doc.signedAt)}`), el('p', { class: 'meta' }, 'Thank you. You can close this page.')));
+    details.append(el('div', { class: 'sheet-signed' }, el('small', {}, 'Signed'), el('b', {}, doc.signedName), el('span', {}, moment(doc.signedAt))));
+    return page(details, el('section', { class: 'card sheet-under' }, el('span', { class: 'banner ok' }, `Signed by ${doc.signedName} · ${moment(doc.signedAt)}`), el('p', { class: 'meta' }, 'Thank you. You can close this page.')));
   }
 
   const pad = signaturePad();
@@ -7862,7 +7895,42 @@ async function signScreen() {
   doc.changeRequest ? el('span', { class: 'banner' }, `Changes asked: ${doc.changeRequest}`) : null,
   el('label', {}, 'What would you like changed?', el('textarea', { name: 'message', required: true, maxlength: 2000, rows: 3 })),
   el('button', { type: 'submit' }, 'Ask for changes'));
-  page(el('section', { class: 'card' }, details), el('section', { class: 'card' }, form), changes && el('section', { class: 'card' }, changes));
+  page(details, el('section', { class: 'card sheet-under', 'aria-label': doc.kind === 'proposal' ? 'Approve' : 'Sign' }, form), changes && el('section', { class: 'card sheet-under' }, changes));
+}
+
+/**
+ * The document on the signing page, laid out as a letter-size page (8.5 x 11 in) on a desktop and
+ * as a full-width page that reflows on a phone or tablet (styles: .sheet in public/styles.css).
+ * The body is the company's own text. Lines starting with "- " become rows of a table, and a line
+ * that ends in an amount ("- HD Material: $530.00") puts the amount in its own right-hand column so
+ * a long list of items reads like a printed change order. Everything is set as text, never as HTML.
+ */
+function docSheet(doc, token) {
+  const AMOUNT = /^(.*?)\s+(-?\(?\$[\d,]+(?:\.\d{2})?\)?)$/;
+  const blocks = [];
+  let rows = null;
+  for (const raw of String(doc.body ?? '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith('- ') || line.startsWith('• ')) {
+      if (!rows) { rows = el('tbody', {}); blocks.push(el('table', { class: 'sheet-items' }, rows)); }
+      const item = line.slice(2);
+      const m = AMOUNT.exec(item);
+      rows.append(el('tr', {}, el('td', {}, m ? m[1].replace(/[\s:,\u2013-]+$/, '') : item), el('td', { class: 'amt' }, m ? m[2] : '')));
+      continue;
+    }
+    rows = null;
+    if (!line) continue;
+    // "1. Proposed Changes:" or a line in capitals reads as a heading.
+    blocks.push(/^\d+\.\s/.test(line) || (line === line.toUpperCase() && /[A-Z]/.test(line) && line.length < 60) ? el('h3', { class: 'sheet-h' }, line) : el('p', {}, line));
+  }
+  return el('article', { class: 'sheet', 'aria-label': doc.title },
+    el('div', { class: 'sheet-top' },
+      el('span', { class: 'sheet-from' }, doc.logoVersion > 0 && el('img', { class: 'sheet-logo', alt: '', src: `/api/public/sign/${encodeURIComponent(token)}/logo?v=${doc.logoVersion}` }), el('b', { class: 'sheet-co' }, doc.companyName)),
+      el('span', { class: 'chip' }, KIND_WORDS[doc.kind])),
+    el('div', { class: 'sheet-head' }, el('h2', {}, doc.title), el('span', { class: 'meta' }, doc.jobName)),
+    doc.amountCents !== null && el('p', { class: 'sheet-amount' }, doc.kind === 'proposal' ? `Total ${dollars(doc.amountCents)}` : changeWords(doc.amountCents)),
+    el('div', { class: 'sheet-body' }, blocks),
+    doc.hasFile && el('a', { class: 'button', href: `/api/public/sign/${encodeURIComponent(token)}/file`, target: '_blank', rel: 'noopener' }, icon('file'), ' Read the document (PDF)'));
 }
 
 // --- Dashboard and Reports ----------------------------------------------------

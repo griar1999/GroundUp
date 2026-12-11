@@ -210,7 +210,7 @@ async function whyNot(tx, id) {
 async function byToken(tx, token, { forUpdate = false } = {}) {
   if (typeof token !== 'string' || !TOKEN.test(token)) throw notFound();
   const { rows } = await tx.query(
-    `SELECT d.*, c.name AS company_name, p.name AS project_name
+    `SELECT d.*, c.name AS company_name, p.name AS project_name, CASE WHEN c.logo_mime IS NULL THEN 0 ELSE c.logo_version END AS logo_version
        FROM documents d JOIN companies c ON c.id = d.company_id JOIN projects p ON p.id = d.project_id
       WHERE d.token_hash = $1 AND d.status <> 'void' AND d.expires_at > now()${forUpdate ? ' FOR UPDATE OF d' : ''}`,
     [await sha256Hex(token)],
@@ -235,7 +235,18 @@ function publicShape(d) {
     signedAt: d.signed_at,
     signedName: d.signed_name,
     changeRequest: d.change_request ?? null,
+    // 0 = no logo; otherwise the page asks for it with the same secret link (/api/public/sign/:token/logo).
+    logoVersion: Number(d.logo_version ?? 0),
   };
+}
+
+/** The company a live signing link belongs to, or null: the only way the client's browser is told whose logo to show. */
+export async function companyOfToken(db, token) {
+  try {
+    return await withSystem(db, async (tx) => (await byToken(tx, token)).company_id);
+  } catch {
+    return null;
+  }
 }
 
 /** What the signing page shows; the first opening is recorded, so the company sees "Viewed". */

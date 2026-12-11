@@ -2123,3 +2123,37 @@ a.jk-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; 
 .jk-typed { background: #8a6bbf; }
 .jk-note { margin: 4px 2px 12px; }
 .jk-bar-row .mo-chips { flex-wrap: nowrap; }
+/* Signing page (signScreen / docSheet): the document as a letter-size page on a desktop, a full-width
+   reflowing page on a phone or tablet. 816 x 1056 px is 8.5 x 11 in at 96 px per inch. */
+.main.narrow:has(.sheet) { max-width: 880px; }
+.sheet { display: grid; align-content: start; gap: 14px; background: #fff; color: #1b1f1a; border: 1px solid var(--border); border-radius: 12px; padding: 20px 16px; min-width: 0; overflow-wrap: anywhere; }
+.sheet-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding-bottom: 10px; border-bottom: 2px solid var(--accent); }
+.sheet-co { font-size: 17px; }
+.sheet-head h2 { margin: 0; font-size: 22px; }
+.sheet-amount { margin: 0; font-size: 18px; font-weight: 700; }
+.sheet-body { display: grid; gap: 8px; font-size: 15px; line-height: 1.5; }
+.sheet-body p { margin: 0; }
+.sheet-h { margin: 8px 0 0; font-size: 15px; font-weight: 700; }
+.sheet-items { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.sheet-items td { padding: 6px 0; border-bottom: 1px solid #e6e9e2; vertical-align: top; }
+.sheet-items td.amt { padding-left: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sheet-signed { display: grid; gap: 2px; justify-self: end; min-width: 220px; padding-top: 8px; border-top: 1px solid #1b1f1a; text-align: left; }
+.sheet-signed small { color: var(--muted); }
+.sheet-signed b { font-size: 18px; font-style: italic; }
+.sheet-under { margin-top: 12px; }
+@media (min-width: 900px) {
+  .sheet { width: 816px; min-height: 1056px; margin: 12px auto 0; padding: 72px 80px; border-radius: 2px; box-shadow: 0 2px 6px rgba(10, 18, 48, .08), 0 12px 32px rgba(10, 18, 48, .10); }
+  .sheet-under { width: 816px; margin: 16px auto 0; }
+}
+@media print { .sheet { box-shadow: none; border: 0; width: auto; min-height: 0; padding: 0; } .sheet-under, .header { display: none; } }
+/* House standard: any orange button or chip carries white text. */
+button.primary, .button.primary, .icon-btn.primary, .pv-btn.primary, .pv-opt.primary, .pv-tool[aria-pressed="true"], .icon-btn.primary-icon { color: #fff; }
+.pay-head .pay-rec { margin-left: auto; min-height: 40px; padding: 0 14px; display: inline-flex; align-items: center; gap: 4px; }
+.sheet-from { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.sheet-logo { max-height: 56px; max-width: 140px; object-fit: contain; }
+/* The job page's tab row with its "Choose tabs" icon at the end (jobTabsSheet): the icon keeps its own small
+   square while the tabs share the rest of the row, three to a row on a phone. */
+.subtabs:has(> .tab-pick) { display: flex; flex-wrap: wrap; align-items: center; }
+.subtabs:has(> .tab-pick) > button[role="tab"] { flex: 1 1 calc(33.33% - 22px); }
+@media (min-width: 900px) { .subtabs:has(> .tab-pick) { flex-wrap: nowrap; } .subtabs:has(> .tab-pick) > button[role="tab"] { flex: 1 1 0; } }
+.subtabs > .tab-pick { flex: 0 0 40px; width: 40px; min-height: 40px; margin-left: auto; border: 0; background: none; color: var(--muted); }

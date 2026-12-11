@@ -59,6 +59,8 @@ const PROJECT_COLUMNS = `
   p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.awarded_on, 'YYYY-MM-DD') AS "awardedOn", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
   p.notes, p.archived_at IS NOT NULL AS archived,
+  -- Tabs this job leaves out (0063).
+  p.hidden_tabs AS "hiddenTabs",
   -- bid, job or lost (0056), and what was learned when a bid was lost.
   p.stage, p.lost_price_cents::float8 AS "lostPriceCents", p.lost_to AS "lostTo", p.lost_reason AS "lostReason", to_char(p.lost_on, 'YYYY-MM-DD') AS "lostOn",
   -- The job's coordinator (0039). Row-level security on coordinators leaves these empty for
@@ -120,6 +122,9 @@ function cleanWhen(dueDate, dueTime) {
  * present are returned, so the same function serves create and partial update.
  * @returns {Record<string, any>} column name -> clean value
  */
+// The job page's tabs that a job may leave out (0063); the keys match public/app.js jobScreen.
+export const OPTIONAL_TABS = ['schedule', 'plans', 'rfis', 'submittals', 'money', 'bid', 'files', 'mail'];
+
 async function cleanProject(tx, input) {
   const out = {};
   for (const [key, column, max] of TEXT_FIELDS) {
@@ -158,6 +163,11 @@ async function cleanProject(tx, input) {
       : 0;
     if (!found) throw invalid(`Choose a ${word} from the list.`);
     out[column] = value;
+  }
+  // Tabs a job can leave out (0063). Job is not one of them: it holds the job's details and always shows.
+  if (input.hiddenTabs !== undefined) {
+    if (!Array.isArray(input.hiddenTabs) || input.hiddenTabs.some((t) => !OPTIONAL_TABS.includes(t))) throw invalid('Choose tabs from the list.');
+    out.hidden_tabs = [...new Set(input.hiddenTabs)];
   }
   if (input.archived !== undefined) {
     if (typeof input.archived !== 'boolean') throw invalid('Archived must be true or false.');

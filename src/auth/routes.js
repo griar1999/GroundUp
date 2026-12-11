@@ -136,6 +136,27 @@ export async function signInMobile(db, subject, email, inviteHash = '') {
   });
 }
 
+/**
+ * Whether this sign-in must have a second step before anyone is let in: yes for someone who has confirmed a sign-in
+ * phone (from then on it is always used), and for owners and office people, or anyone invited as one or invited to
+ * start a company. Crew, project managers and outside collaborators who have not confirmed a phone yet: no (they
+ * confirm it inside Tectura, see /api/me/phone). `email` is one the sign-in service has confirmed.
+ */
+export async function secondStepRequired(db, subject, email) {
+  return withSystem(db, async (tx) => {
+    const user = (await tx.query('SELECT id, signin_mobile FROM users WHERE auth_subject = $1', [subject])).rows[0];
+    if (user?.signin_mobile) return true;
+    const roles = user ? (await tx.query("SELECT role::text AS role FROM memberships WHERE user_id = $1 AND status = 'active'", [user.id])).rows.map((r) => r.role) : [];
+    const clean = String(email ?? '').trim().toLowerCase();
+    const invited = clean ? (await tx.query('SELECT role::text AS role FROM invitations WHERE lower(email) = $1 AND accepted_at IS NULL AND expires_at > now()', [clean])).rows.map((r) => r.role) : [];
+    const starting = clean && (await tx.query('SELECT 1 FROM company_invites WHERE lower(email) = $1 AND used_at IS NULL AND expires_at > now() LIMIT 1', [clean])).rows.length > 0;
+    if (starting || [...roles, ...invited].some((r) => r === 'owner' || r === 'office')) return true;
+    // Only someone Tectura expects (a crew-type member, or invited as one) comes in first; anyone else still needs
+    // a second step, as before.
+    return roles.length + invited.length === 0;
+  });
+}
+
 /** Keeps the number a texted code was just accepted on as the person's own sign-in number, if they had none. */
 async function rememberSignInMobile(db, { subject, email, name }, mobile) {
   await withSystem(db, (tx) => tx.query(
@@ -160,10 +181,19 @@ function codePage(lastDigits, problem = '') {
 // mobileFor(subject, email, inviteHash): where a sign-in code is texted (signInMobile above). `email` is always one
 // the sign-in service has confirmed (callback refuses unverified addresses), which the invitation matches rely on.
 export function createAuth({ db, workos, textCodes = null, mobileFor = (subject, email, inviteHash) => signInMobile(db, subject, email, inviteHash) }) {
-  const fail = (c, reason, status = 403) => {
+  // `note` is a fixed sentence chosen here (never anything from the request), shown under the reason.
+  const fail = (c, reason, status = 403, note = '') => {
     const [title, text] = FAILURE_PAGES[reason] ?? FAILURE_PAGES.sign_in_failed;
     c.header('Cache-Control', 'no-store');
-    return c.html(`${PAGE_HEAD}<h1 style="font-size:1.25rem">${title}</h1><p>${text}</p>${PAGE_FOOT}`, status);
+    return c.html(`${PAGE_HEAD}<h1 style="font-size:1.25rem">${title}</h1><p>${text}</p>${note ? `<p style="color:#5a6368">${note}</p>` : ''}${PAGE_FOOT}`, status);
+  };
+  // Why a text did not go out, in words and with Twilio's reference number (as Tobi shows it), so it explains itself.
+  const notSentNote = () => {
+    const code = textCodes?.lastError?.();
+    if (!Number.isInteger(code)) return '';
+    if (code === 21608) return `This number cannot get texts from your company's texting account yet: that account may only text numbers it has verified. Ask your company owner. (Twilio reference: ${code})`;
+    if (code === 60605 || code === 60410) return `Texts to this number are blocked by your company's texting settings. Ask your company owner. (Twilio reference: ${code})`;
+    return `Twilio reference: ${code}.`;
   };
 
   const start = (screenHint) => async (c) => {
@@ -213,9 +243,9 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     const sid = providerSessionId(signIn.accessToken);
     // Ends the WorkOS session for a refused sign-in. Best effort: the refusal
     // stands either way because we never created a session of our own.
-    const refuse = async (reason) => {
+    const refuse = async (reason, note = '') => {
       if (sid) await workos.revokeSession(sid).catch(() => {});
-      return fail(c, reason);
+      return fail(c, reason, 403, note);
     };
 
     const user = signIn.user;
@@ -236,10 +266,16 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     const twoFactor = checkTwoFactor({ method: signIn.authenticationMethod, impersonated: signIn.impersonated, factors });
     // A password sign-in with no authenticator app can still finish with a code texted to the mobile number on the
     // person's Team profile (Twilio Verify, ./text-codes.js). Nothing else is let through this way.
-    if (!twoFactor.ok && twoFactor.reason === 'no_second_factor' && textCodes?.configured) {
+    // Crew first (owner, 2026-12-11, as Tobi does): someone who has never confirmed a sign-in phone and is not an
+    // owner or office person (nor invited as one) comes in on their password, and confirms their phone inside
+    // Tectura afterwards (/api/me/phone). From then on a code is texted at every sign-in. Owners and office people
+    // (who run the money and settings) still need the second step from their very first sign-in.
+    let firstIn = false;
+    if (!twoFactor.ok && twoFactor.reason === 'no_second_factor') firstIn = !(await secondStepRequired(db, user.id, user.email));
+    if (!firstIn && !twoFactor.ok && twoFactor.reason === 'no_second_factor' && textCodes?.configured) {
       const mobile = await mobileFor(user.id, user.email, inviteHash);
       if (mobile) {
-        if (!(await textCodes.start(mobile))) return refuse('code_not_sent');
+        if (!(await textCodes.start(mobile))) return refuse('code_not_sent', notSentNote());
         const pendingToken = await createPendingSession(db, {
           subject: user.id,
           email: user.email,
@@ -254,7 +290,7 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
         return c.redirect('/auth/text', 302);
       }
     }
-    if (!twoFactor.ok) return refuse(twoFactor.reason);
+    if (!twoFactor.ok && !firstIn) return refuse(twoFactor.reason);
 
     const { token, maxAgeSeconds } = await createSession(db, {
       subject: user.id,

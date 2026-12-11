@@ -129,7 +129,7 @@ test('password plus authenticator app signs in and reaches the API', async () =>
   const me = await browser('GET', '/api/me');
   assert.equal(me.status, 200);
   // Before a company exists the screens still need to say who is signed in.
-  assert.deepEqual(await me.json(), { signedInAs: { email: 'owner@example.com', name: 'Pat Lee' }, user: null, admin: false, canCreateCompany: true, memberships: [], current: null });
+  assert.deepEqual(await me.json(), { signedInAs: { email: 'owner@example.com', name: 'Pat Lee' }, user: null, admin: false, canCreateCompany: true, memberships: [], current: null, phoneConfirmed: false, phoneOnProfile: '', phoneAsk: false });
   const signup = await browser('POST', '/api/signup', { body: { companyName: 'Alpha Builders' } });
   assert.equal(signup.status, 201);
   const after = await (await browser('GET', '/api/me')).json();
@@ -382,8 +382,9 @@ test('a first sign-in code goes only to the invitation the person opened; anothe
   const { call } = testApp(db, { alice: person('alice'), mallory: person('mallory') });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('mallory', 'POST', '/api/signup', { companyName: 'Mallory Co' });
-  const real = (await call('alice', 'POST', '/api/invitations', { email: 'NoFactor@example.com', mobile: '(619) 555-0177', role: 'crew' })).body;
-  assert.equal((await call('mallory', 'POST', '/api/invitations', { email: 'nofactor@example.com', mobile: '(415) 555-0666', role: 'crew' })).status, 200);
+  // Invited as office (who always need a code at sign-in; crew come in first, see the crew-first test below).
+  const real = (await call('alice', 'POST', '/api/invitations', { email: 'NoFactor@example.com', mobile: '(619) 555-0177', role: 'office' })).body;
+  assert.equal((await call('mallory', 'POST', '/api/invitations', { email: 'nofactor@example.com', mobile: '(415) 555-0666', role: 'office' })).status, 200);
 
   const provider = fakeWorkos(PEOPLE);
   const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
@@ -452,4 +453,57 @@ test('a first sign-in without the invitation link texts the only pending invitat
   assert.equal(await signInMobile(db, 'user_new', 'crew@example.com'), '+16195550177', 'one invitation: its number, link or not');
   await call('mallory', 'POST', '/api/invitations', { email: 'crew@example.com', mobile: '(415) 555-0666', role: 'crew' });
   assert.equal(await signInMobile(db, 'user_new', 'crew@example.com'), null, 'two numbers on offer: the link must choose');
+});
+
+test('crew come in first on their password, then confirm their own phone; from then on a code is needed', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('alice', 'POST', '/api/invitations', { email: 'nofactor@example.com', mobile: '(619) 555-0177', role: 'crew' });
+  const provider = fakeWorkos(PEOPLE);
+  const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
+  const sent = [];
+  const textCodes = { configured: true, lastError: () => null, start: async (to) => { sent.push(to); return true; }, check: async (to, code) => (code === '123456' ? 'approved' : 'wrong') };
+  const auth = createAuth({ db, workos, textCodes });
+  const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes });
+  const signIn = async () => {
+    const jar = new Map();
+    const keep = (res) => { for (const line of res.headers.getSetCookie()) { const [pair] = line.split(';'); const i = pair.indexOf('='); jar.set(pair.slice(0, i), pair.slice(i + 1)); } };
+    const cookie = () => [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const start = await app.request(`${ORIGIN}/auth/login`); keep(start);
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    const back = await app.request(`${ORIGIN}/auth/callback?code=code-nofactor&state=${state}`, { headers: { cookie: cookie() } }); keep(back);
+    const api = (method, path, body) => app.request(`${ORIGIN}${path}`, { method, headers: { cookie: cookie(), origin: ORIGIN, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    return { back, api };
+  };
+  // First sign-in: no text, straight in; they join and are asked to confirm a phone.
+  const first = await signIn();
+  assert.deepEqual([first.back.status, first.back.headers.get('location'), sent.length], [302, '/', 0]);
+  const mine = await (await first.api('GET', '/api/invitations/mine')).json();
+  assert.equal((await first.api('POST', '/api/invitations/accept', { invitationId: mine[0].id })).status, 200);
+  const me = await (await first.api('GET', '/api/me')).json();
+  assert.deepEqual([me.phoneConfirmed, me.phoneAsk, me.phoneOnProfile], [false, true, '+16195550177']);
+  // They confirm a number of their own choosing with a texted code.
+  assert.equal((await first.api('POST', '/api/me/phone/send', { mobile: '(661) 555-0101' })).status, 200);
+  assert.deepEqual(sent, ['+16615550101']);
+  assert.equal((await first.api('POST', '/api/me/phone/check', { mobile: '(661) 555-0101', code: '000000' })).status, 400, 'wrong code');
+  assert.equal((await first.api('POST', '/api/me/phone/check', { mobile: '(661) 555-0101', code: '123456' })).status, 200);
+  assert.equal((await first.api('POST', '/api/me/phone/send', { mobile: '(415) 555-0666' })).status, 409, 'a confirmed phone cannot be swapped with the password alone');
+  // Next sign-in needs the code, at the confirmed number.
+  const second = await signIn();
+  assert.equal(second.back.headers.get('location'), '/auth/text');
+  assert.deepEqual(sent, ['+16615550101', '+16615550101']);
+  // The owner resets it; crew come in first again.
+  const members = (await call('alice', 'GET', '/api/members')).body;
+  const crew = members.find((m) => m.email === 'nofactor@example.com');
+  assert.equal(crew.phoneConfirmed, true);
+  assert.equal((await call('alice', 'POST', `/api/members/${crew.id}/reset-sign-in-phone`)).status, 200);
+  const third = await signIn();
+  assert.equal(third.back.headers.get('location'), '/');
+});
+
+test('someone nobody invited still needs a second step', async () => {
+  const { secondStepRequired } = await import('../src/auth/routes.js');
+  const db = await freshDb();
+  assert.equal(await secondStepRequired(db, 'user_stranger', 'stranger@example.com'), true);
 });

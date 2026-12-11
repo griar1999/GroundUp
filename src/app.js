@@ -67,7 +67,7 @@ import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail, submittalReviewEmail, submittalDecisionEmail, submittalInEmail } from './services/email.js';
 import * as submittals from './services/submittals.js';
 import * as planSheets from './services/plan-sheets.js';
-import { outboundToday, OUTBOUND_PER_DAY } from './services/audit.js';
+import { outboundToday, OUTBOUND_PER_DAY, recordAudit } from './services/audit.js';
 import * as rfis from './services/rfis.js';
 import { listAudit } from './services/audit.js';
 import { memoryStorage } from './services/storage.js';
@@ -95,7 +95,7 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true }) {
+export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true }) {
   // Text alerts (src/services/sms.js). text() never throws and never holds up what caused it for long:
   // the thing that happened is already saved when it is called.
   const text = (companyId, kind, about) => sms.notify({ db, texter }, companyId, kind, about);
@@ -368,7 +368,7 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
     const { user, memberships } = await loadIdentity(db, session);
     const requested = c.req.header('x-company-id');
     const current = (requested && memberships.find((m) => m.companyId === requested)) || (memberships.length === 1 ? memberships[0] : null);
-    return c.json({
+    const out = {
       // From the verified sign-in session, so the screens can say who is signed
       // in even before the person has a company (user is null until then).
       signedInAs: { email: session.email, name: session.name ?? '' },
@@ -379,7 +379,65 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
       canCreateCompany: openSignup || user?.isPlatformAdmin === true || Boolean(await companyInvites.pendingCompanyInvite(db, session.email)),
       memberships,
       current: current ? { ...current, permissions: effectivePermissions(current.role, current.grants, current.jobScope) } : null,
+      // Whether this person has confirmed a sign-in phone (users.signin_mobile, 0062). Crew who came in on their
+      // password alone are asked to confirm one (POST /api/me/phone/send and /check); the number on their Team
+      // profile is offered first.
+      phoneConfirmed: user ? Boolean((await withSystem(db, (tx) => tx.query('SELECT signin_mobile FROM users WHERE id = $1', [user.id]))).rows[0]?.signin_mobile) : false,
+      phoneOnProfile: user && current ? (await withSystem(db, (tx) => tx.query("SELECT mobile FROM memberships WHERE user_id = $1 AND company_id = $2 AND status = 'active'", [user.id, current.companyId]))).rows[0]?.mobile ?? '' : '',
+    };
+    // Asked only where texting works and for roles that may come in without a second step (crew, PMs, guests).
+    out.phoneAsk = Boolean(textCodes?.configured && current && !out.phoneConfirmed && !['owner', 'office'].includes(current.role));
+    return c.json(out);
+  });
+
+  // --- Confirming one's own sign-in phone (crew first, owner 2026-12-11) ----------------
+  // Someone who came in without a second step (src/auth/routes.js secondStepRequired) confirms their mobile here:
+  // a code is texted (Twilio Verify) and typed back. Once confirmed it is their sign-in number and only an owner can
+  // reset it (POST /api/members/:id/reset-sign-in-phone), so a stolen password cannot move the codes elsewhere.
+  // Sends are limited to 5 an hour per person (audit phone.code_sent).
+  const ownPhone = async (c) => {
+    const { user } = await loadIdentity(db, c.get('session'));
+    if (!user) throw new HttpError(403, 'no_company', 'Join your company first.');
+    const row = (await withSystem(db, (tx) => tx.query('SELECT signin_mobile FROM users WHERE id = $1', [user.id]))).rows[0];
+    if (row?.signin_mobile) throw new HttpError(409, 'phone_confirmed', 'Your sign-in phone is already confirmed. Your company owner can reset it.');
+    return user;
+  };
+  const phoneIn = (value) => {
+    const to = sms.e164(value);
+    if (!to) throw new HttpError(400, 'invalid_mobile', 'Enter a US mobile number, like (661) 555-0100.');
+    return to;
+  };
+  app.post('/api/me/phone/send', async (c) => {
+    const user = await ownPhone(c);
+    const to = phoneIn((await jsonBody(c)).mobile);
+    if (!textCodes?.configured) throw new HttpError(503, 'texting_off', 'Texting is not set up for Tectura yet.');
+    const recent = (await withSystem(db, (tx) => tx.query("SELECT count(*)::int AS n FROM audit_log WHERE actor_user_id = $1 AND action = 'phone.code_sent' AND created_at > now() - interval '1 hour'", [user.id]))).rows[0].n;
+    if (recent >= 5) throw new HttpError(429, 'too_many_codes', 'That is 5 codes this hour. Wait a while and try again.');
+    const companyId = (await loadIdentity(db, c.get('session'))).memberships[0]?.companyId ?? null;
+    if (!(await textCodes.start(to))) {
+      const code = textCodes.lastError?.();
+      throw new HttpError(503, 'code_not_sent', code === 21608
+        ? `The code could not be texted: your company's texting account may only text numbers it has verified. Ask your company owner. (Twilio reference: ${code})`
+        : `The code could not be texted.${Number.isInteger(code) ? ` (Twilio reference: ${code})` : ''} Try again in a minute.`);
+    }
+    if (companyId) await withSystem(db, (tx) => recordAudit(tx, { companyId, actorUserId: user.id, action: 'phone.code_sent', target: user.email ?? '' }));
+    return c.json({ sent: true, last: to.slice(-2) });
+  });
+  app.post('/api/me/phone/check', async (c) => {
+    const user = await ownPhone(c);
+    const body = await jsonBody(c);
+    const to = phoneIn(body.mobile);
+    const answer = textCodes?.configured ? await textCodes.check(to, String(body.code ?? '').trim()) : 'wrong';
+    if (answer === 'expired') throw new HttpError(400, 'code_expired', 'That code can no longer be used. Text yourself a new one.');
+    if (answer !== 'approved') throw new HttpError(400, 'code_wrong', 'That code is not right. Check the text and try again.');
+    await withSystem(db, async (tx) => {
+      await tx.query("UPDATE users SET signin_mobile = $2 WHERE id = $1 AND signin_mobile = ''", [user.id, to]);
+      // The confirmed number also becomes their Team profile mobile where none was on file.
+      await tx.query("UPDATE memberships SET mobile = $2 WHERE user_id = $1 AND status = 'active' AND mobile = ''", [user.id, to]);
+      const companyId = (await tx.query("SELECT company_id FROM memberships WHERE user_id = $1 AND status = 'active' ORDER BY created_at LIMIT 1", [user.id])).rows[0]?.company_id;
+      if (companyId) await recordAudit(tx, { companyId, actorUserId: user.id, action: 'phone.confirmed', target: user.email ?? '' });
     });
+    return c.json({ confirmed: true });
   });
 
   // --- Metivo admin (plans and companies) -------------------------------------
@@ -439,6 +497,23 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   app.get('/api/settings/texts', tenant('settings.manage', (c, tx) => sms.getAlerts(tx, texter)));
   app.put('/api/settings/texts', tenant('settings.manage', async (c, tx) => sms.saveAlerts(tx, await jsonBody(c), texter)));
   app.get('/api/projects/:id/texts', tenant('projects.edit', (c, tx) => sms.jobTexts(tx, idParam(c, 'project_not_found'))));
+
+  // An owner clears a member's sign-in phone (owner, 2026-12-11, as Tobi's owner reset): for someone locked out
+  // because their number changed. Crew then come in on their password and confirm a phone again; owners and
+  // office people get their code at the number on their Team profile.
+  app.post('/api/members/:id/reset-sign-in-phone', async (c) => {
+    const ctx = await tenantContext(c);
+    if (ctx.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only an owner can reset a sign-in phone.');
+    // Found with the owner's own access (row-level security keeps it to their company), then changed as the system:
+    // the application role may not write users.signin_mobile (0062). One after the other, never nested.
+    const member = await withTenant(db, ctx, async (tx) => (await tx.query('SELECT m.user_id, u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.id = $1', [idParam(c, 'member_not_found')])).rows[0]);
+    if (!member) throw new HttpError(404, 'member_not_found');
+    await withSystem(db, async (sys) => {
+      await sys.query("UPDATE users SET signin_mobile = '' WHERE id = $1", [member.user_id]);
+      await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'member.sign_in_phone_reset', target: member.email ?? '' });
+    });
+    return c.json({ reset: true });
+  });
 
   app.patch('/api/members/:id', tenant('members.manage', async (c, tx, ctx) => {
     const body = await jsonBody(c);

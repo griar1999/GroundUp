@@ -44,7 +44,8 @@ function newToken() {
 
 export async function listMembers(tx) {
   const { rows } = await tx.query(
-    `SELECT m.id, m.role, m.status, m.title, m.granted_permissions AS grants, m.job_scope AS "jobScope", m.mobile, m.sms_ok AS "smsOk", u.id AS "userId", u.full_name AS "fullName", u.email
+    `SELECT m.id, m.role, m.status, m.title, m.granted_permissions AS grants, m.job_scope AS "jobScope", m.mobile, m.sms_ok AS "smsOk", u.id AS "userId", u.full_name AS "fullName", u.email,
+            u.signin_mobile <> '' AS "phoneConfirmed"
        FROM memberships m JOIN users u ON u.id = m.user_id
       ORDER BY u.full_name, u.email`,
   );

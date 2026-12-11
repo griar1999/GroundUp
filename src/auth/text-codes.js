@@ -13,7 +13,7 @@
 //   * Logs say only that a send or check failed and Twilio's error code, never the number or the code.
 
 /**
- * @returns {{ configured: boolean, start(to: string): Promise<boolean>, check(to: string, code: string): Promise<'approved'|'wrong'|'expired'> }}
+ * @returns {{ configured: boolean, start(to: string): Promise<boolean>, check(to: string, code: string): Promise<'approved'|'wrong'|'expired'>, lastError: () => number|null }}
  */
 export function createTextCodes(env = {}, fetchFn = fetch) {
   const sid = env.TWILIO_ACCOUNT_SID;
@@ -25,15 +25,21 @@ export function createTextCodes(env = {}, fetchFn = fetch) {
     headers: { authorization: `Basic ${btoa(`${sid}:${token}`)}`, 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(form).toString(),
   });
+  // Twilio's error number for the last send that failed (21608: the account may only text verified numbers), shown
+  // on the error page as a reference (as Tobi does) so a failure explains itself. Never the number or the code.
+  let lastError = null;
   return {
     configured,
+    lastError: () => lastError,
     /** Texts a new code to `to` (+15551234567). False when Twilio would not send it. */
     async start(to) {
+      lastError = null;
       if (!configured) return false;
       try {
         const res = await call('Verifications', { To: to, Channel: 'sms' });
         if (res.ok) return true;
         const answer = await res.json().catch(() => ({}));
+        lastError = Number.isInteger(answer.code) ? answer.code : res.status;
         console.error(`Sign-in code not sent: ${answer.code ?? res.status}`);
         return false;
       } catch (err) {

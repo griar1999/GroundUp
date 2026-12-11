@@ -1117,7 +1117,8 @@ function canRefresh() {
 // The app's own files as this page loaded them, by their ETags. Refresh compares them with what the server holds now:
 // after a publish they differ, and the page reloads so the new version shows (the installed app has no browser reload
 // button, and redrawing alone only reloads the data). Asset responses revalidate (max-age=0), so a reload is enough.
-const APP_FILES = ['/app.js', '/styles.css'];
+// The statement reader and the plan viewer are loaded on demand, but a change to them must reload the page too.
+const APP_FILES = ['/app.js', '/styles.css', '/statement-pdf.js', '/plan-viewer.js'];
 const fileTags = () => Promise.all(APP_FILES.map((f) => fetch(f, { method: 'HEAD', cache: 'no-store' }).then((r) => r.headers.get('etag') ?? '', () => ''))).then((tags) => tags.join('|'));
 const loadedTags = fileTags();
 async function newVersion() {

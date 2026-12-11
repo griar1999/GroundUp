@@ -65,3 +65,17 @@ test('a cancelled invitation no longer lets them start a company', async () => {
   assert.equal((await call('admin', 'DELETE', `/api/admin/company-invites/${inv.id}`)).status, 200);
   assert.equal((await call('fred', 'POST', '/api/signup', { companyName: 'Fred Builders' })).status, 403);
 });
+
+test('someone who signed in without the invitation link sees their own invitations and can join, never another person\'s', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice'), cory: person('cory'), eve: person('eve') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'cory@example.com', role: 'crew' });
+  const mine = (await call('cory', 'GET', '/api/invitations/mine')).body;
+  assert.deepEqual(mine.map((i) => [i.companyName, i.role]), [['Alpha Builders', 'crew']]);
+  assert.deepEqual((await call('eve', 'GET', '/api/invitations/mine')).body, [], 'nobody else sees it');
+  assert.equal((await call('eve', 'POST', '/api/invitations/accept', { invitationId: mine[0].id })).status, 400, 'nor can anyone else accept it');
+  assert.equal((await call('cory', 'POST', '/api/invitations/accept', { invitationId: mine[0].id })).status, 200);
+  assert.equal((await call('cory', 'GET', '/api/me')).body.memberships[0].role, 'crew');
+  assert.deepEqual((await call('cory', 'GET', '/api/invitations/mine')).body, [], 'used up');
+});

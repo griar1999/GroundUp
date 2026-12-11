@@ -380,13 +380,27 @@ function companyFields(values = {}) {
   };
 }
 
-function companyStep(me, message) {
+async function companyStep(me, message) {
   // Without an invitation there is nothing to set up: companies are not made from here on the live site.
+  // Someone invited who signed in without the invitation link: their invitations (found by their confirmed e-mail)
+  // are offered here, one tap to join (GET /api/invitations/mine, POST /api/invitations/accept with invitationId).
   if (me.canCreateCompany === false) {
-    return show(header('', null), el('main', { class: 'main narrow' }, message, el('section', { class: 'card' },
+    const offers = el('div', { class: 'stack' });
+    const card = el('section', { class: 'card' },
       el('h1', {}, 'Almost there'),
-      el('p', {}, `You are signed in as ${me.signedInAs?.email ?? 'yourself'}, but not on a company yet. Ask your company's owner to invite you, then open the link in the invitation.`),
-      el('button', { type: 'button', onclick: signOut }, 'Sign out'))));
+      el('p', {}, `You are signed in as ${me.signedInAs?.email ?? 'yourself'}, but not on a company yet.`),
+      offers,
+      el('button', { type: 'button', onclick: signOut }, 'Sign out'));
+    show(header('', null), el('main', { class: 'main narrow' }, message, card));
+    const mine = await api('GET', '/api/invitations/mine').catch(() => []);
+    offers.replaceChildren(...(mine.length ? mine.map((inv) => {
+      const join = el('button', { type: 'button', class: 'primary', onclick: async () => {
+        join.disabled = true;
+        try { await api('POST', '/api/invitations/accept', { invitationId: inv.id }); sessionStorage.removeItem(INVITE_KEY); await start(); } catch (err) { join.disabled = false; toast(err.message); }
+      } }, `Join ${inv.companyName}`);
+      return el('div', { class: 'card inv-offer' }, el('p', {}, `${inv.companyName} invited you as ${ROLE_LABELS[inv.role] ?? inv.role}.`), join);
+    }) : [el('p', { class: 'meta' }, "Ask your company's owner to invite you, then open the link in the invitation.")]));
+    return;
   }
   const fields = companyFields();
 
@@ -4320,7 +4334,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   });
   // The figures are in the strip below; the contract opens from its own figure there.
   // The plus beside the paper plane records money from the client (owner, 2026-12-11): paymentSheet.
-  const addPayment = canEdit && contract !== null && iconButton('plus', 'Record a payment', { onclick: () => paymentSheet(job, payments, baseCents, reload) });
+  const addPayment = canEdit && contract !== null && el('button', { type: 'button', class: 'primary pay-rec', onclick: () => paymentSheet(job, payments, baseCents, reload) }, 'Record Payment');
   const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment]);
   // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };
@@ -4374,6 +4388,29 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     },
   });
   const changeTotal = changes.reduce((sum, p) => sum + p.amountCents, 0);
+  // Money received, one row per payment (owner, 2026-12-11: "full payment gets recorded here"): the receipts of one
+  // payment (the same day, way and check or confirmation number) laid over several lines show as a single row with
+  // their total. Lines it settled in full are not listed again under Payments; unpaid ones stay, to be billed.
+  const paidGroups = [...sumBy(receipts, (r) => `${r.receivedOn}|${r.method}|${r.reference ?? ''}`)].map(([, g]) => g).sort((a, b) => b.rows[0].receivedOn.localeCompare(a.rows[0].receivedOn));
+  const paidTotal = paidGroups.reduce((sum, g) => sum + g.total, 0);
+  // A line paid in full by recorded payments is shown through its payment row; one marked paid without any (older
+  // entries) keeps its own row, so no money drops out of sight.
+  const byReceipts = (p) => receipts.filter((r) => r.paymentId === p.id).reduce((sum, r) => sum + r.amountCents, 0);
+  const openShares = shares.filter((p) => !(p.amountCents > 0 && byReceipts(p) >= p.amountCents));
+  const paidRow = (g) => {
+    const r = g.rows[0];
+    const how = [PAID_BY[r.method], r.reference && (r.method === 'check' ? `#${r.reference}` : r.reference)].filter(Boolean).join(' ');
+    const covers = [...new Set(g.rows.map((x) => payments.find((p) => p.id === x.paymentId)).filter(Boolean).map((p) => (p.isChangeOrder ? 'co' : p.title)))];
+    const coCount = g.rows.filter((x) => payments.find((p) => p.id === x.paymentId)?.isChangeOrder).length;
+    const words = [`Paid ${day(r.receivedOn)}`, [...covers.filter((c) => c !== 'co'), coCount && `${coCount} change order${coCount === 1 ? '' : 's'}`].filter(Boolean).join(' + ')].filter(Boolean).join(' · ');
+    return el('li', { class: 'line' },
+      tick('done', `${how || 'Payment'} received`, null),
+      el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, how || 'Payment')), el('span', {}, words)),
+      el('span', { class: 'when amount' }, dollars(g.total)),
+      canEdit && iconButton('trash', `Remove the payment ${how || ''} of ${dollars(g.total)}`, { onclick: () => {
+        if (confirm(`Remove the payment ${how} of ${dollars(g.total)}? The lines it paid go back to unpaid.`)) act(async () => { for (const x of g.rows) await api('DELETE', `/api/receipts/${x.id}`); });
+      } }));
+  };
   const linesCard = contract !== null && el(
     'section',
     { class: 'card', 'aria-label': 'Payments' },
@@ -4381,7 +4418,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       'div',
       { class: 'pay-head' },
       el('small', { class: 'jc-lab' }, 'Payments'),
-      shares.length > 0 && el('span', { class: 'pay-sumup' }, `${shares.length} · ${dollars(shareTotal)}`),
+      paidGroups.length > 0 ? el('span', { class: 'pay-sumup' }, `${paidGroups.length} · ${dollars(paidTotal)}`) : shares.length > 0 && el('span', { class: 'pay-sumup' }, `${shares.length} · ${dollars(shareTotal)}`),
       // With milestones set up, one tap splits the contract by them. Without,
       // the same spot leads to where they are set up (Settings).
       canEdit && shares.length === 0 && milestones.length > 0 &&
@@ -4395,8 +4432,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
     // Payment lines split the contract; change orders have lines of their own. Lines that add up to more
     // than the contract usually mean a check was typed as a line (it belongs in Record payment).
-    shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use the + beside the paper plane.`, 'error'),
-    shares.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Payments' }, shares.map(row))),
+    shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use Record Payment.`, 'error'),
+    (paidGroups.length > 0 || openShares.length > 0) && el('ul', { class: 'lines', 'aria-label': 'Payments' }, paidGroups.map(paidRow), openShares.map(row))),
     (changes.length > 0 || canEdit) && el('div', { class: 'fold-sec' },
       foldable('Change orders', el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
         changes.length > 0 && el('span', { class: 'pay-sumup' }, `${changes.length} · ${dollars(changeTotal)}`),

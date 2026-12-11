@@ -110,3 +110,27 @@ test('upload, match, decide, close', async () => {
   assert.equal((await call('alice', 'DELETE', at)).status, 204);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM recon_lines')).rows[0].n, 0);
 });
+
+test('statement lines are explained like the same payee was before; card payments are card payments from the start', async () => {
+  const { call } = await setup();
+  const account = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Checking 4784', kind: 'bank' })).body;
+  const june = (await call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-06', fileName: 'jun.pdf', rows: [
+    { date: '2026-06-16', description: 'ACH PMT AMEX EPAYMENT CCD', amountCents: -2703365 },
+    { date: '2026-06-17', description: 'PAYMENT AgWest CCD', amountCents: -612469 },
+    { date: '2026-06-20', description: 'DEPOSIT', amountCents: 9000000 },
+  ] })).body;
+  let lines = (await call('alice', 'GET', `/api/reconcile/statements/${june.id}`)).body.lines;
+  const by = (list, words) => list.find((l) => l.description.startsWith(words));
+  assert.equal(by(lines, 'ACH PMT AMEX').category, 'Card payment', 'a card payment explains itself');
+  assert.equal(by(lines, 'PAYMENT AgWest').category, '', 'an unknown payee waits for a person');
+  assert.equal((await call('alice', 'PUT', `/api/reconcile/lines/${by(lines, 'PAYMENT AgWest').id}`, { category: 'Loan payment', note: 'Brimhall (AgWest)' })).status < 300, true);
+  const july = (await call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-07', fileName: 'jul.pdf', rows: [
+    { date: '2026-07-17', description: 'PAYMENT AgWest CCD', amountCents: -612469 },
+    { date: '2026-07-18', description: 'ACH PMT AMEX EPAYMENT CCD', amountCents: -1500000 },
+    { date: '2026-07-19', description: 'PAYMENT AgWest CCD', amountCents: 612469 },
+  ] })).body;
+  lines = (await call('alice', 'GET', `/api/reconcile/statements/${july.id}`)).body.lines;
+  const out = lines.filter((l) => l.description.startsWith('PAYMENT AgWest'));
+  assert.deepEqual(out.map((l) => [Math.sign(l.amountCents), l.category, l.note]), [[-1, 'Loan payment', 'Brimhall (AgWest)'], [1, '', '']], 'same payee, same direction only');
+  assert.equal(by(lines, 'ACH PMT AMEX').category, 'Card payment');
+});

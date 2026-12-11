@@ -2176,3 +2176,8 @@ button.primary, .button.primary, .icon-btn.primary, .pv-btn.primary, .pv-opt.pri
 .pay-sheet .pay-to { margin-top: 8px; }
 .pay-sheet { max-height: 90vh; overflow: auto; }
 .pay-head.fold-head > .link { margin-left: auto; }
+/* Reports: a custom range's two dates sit beside the period chip. */
+.rp-filters .rp-date { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; background: var(--surface); }
+.rp-filters .rp-date input { min-height: 32px; border: 0; background: none; font: inherit; color: inherit; }
+.rp-filters .rp-date { flex: 1 1 150px; white-space: nowrap; padding: 0 12px; border: 1px solid var(--border); border-radius: 999px; font-size: 14px; color: var(--muted); }
+.rp-filters .rp-date input { flex: 1 1 auto; min-width: 0; color: var(--text); }

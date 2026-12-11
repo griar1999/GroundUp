@@ -11010,7 +11010,14 @@ async function memberScreen(me, id, message) {
       el('label', {}, 'Mobile', el('input', { name: 'mobile', type: 'tel', inputmode: 'tel', maxlength: 40, autocomplete: 'off', value: m.mobile ?? '' })),
       el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'smsOk', checked: m.smsOk === true }), 'Text alerts'),
       buttons(redraw));
-    return el('section', { class: 'card', 'aria-label': 'Info' }, form);
+    // Owner reset (as Tobi's): for someone locked out because their number changed.
+    const reset = me.current.role === 'owner' && m.phoneConfirmed && el('div', { class: 'row sign-in-phone' },
+      el('span', { class: 'meta' }, 'Sign-in phone confirmed'),
+      el('button', { type: 'button', onclick: () => {
+        if (!confirm(`Reset ${name}'s sign-in phone? ${isYou ? 'You' : 'They'} will confirm a phone again at the next sign-in.`)) return;
+        api('POST', `/api/members/${id}/reset-sign-in-phone`).then(() => { toast('Sign-in phone reset'); redraw(); }, (err) => toast(err.message));
+      } }, 'Reset sign-in phone'));
+    return el('section', { class: 'card', 'aria-label': 'Info' }, form, reset);
   };
   const jobsTab = () => {
     const mine = new Set(on);
@@ -11185,8 +11192,48 @@ async function start() {
     return inviteStep(me);
   }
   sessionStorage.removeItem(SETUP_KEY);
+  // Crew who came in on their password alone confirm their phone first (owner, 2026-12-11, as Tobi does); "Later"
+  // skips it for this visit. Owners and office people always confirmed theirs at sign-in.
+  if (me.phoneAsk && sessionStorage.getItem(PHONE_LATER_KEY) !== '1') return phoneStep(me);
   flash = message;
   return route();
+}
+
+const PHONE_LATER_KEY = 'tectura.phoneLater';
+/**
+ * Confirm your mobile: a code is texted (POST /api/me/phone/send) and typed back (/api/me/phone/check). The Team
+ * profile number is filled in and can be changed. Once confirmed, a code is texted at every sign-in, and only an
+ * owner can reset the number. Twilio's reference shows in the message when a text does not go out.
+ */
+function phoneStep(me) {
+  const mobile = el('input', { name: 'mobile', type: 'tel', inputmode: 'tel', autocomplete: 'tel', maxlength: 40, required: true, value: me.phoneOnProfile ?? '' });
+  const code = el('input', { name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 10, pattern: '[0-9]*' });
+  const codeRow = el('label', { hidden: true }, 'Code from the text', code);
+  const problem = el('div', {});
+  const send = el('button', { type: 'button', class: 'primary', onclick: async () => {
+    send.disabled = true; problem.replaceChildren();
+    try {
+      const out = await api('POST', '/api/me/phone/send', { mobile: mobile.value });
+      codeRow.hidden = false; confirm.hidden = false; send.textContent = 'Text me a new code'; send.classList.remove('primary');
+      toast(`Code texted to the number ending in ${out.last}`); code.focus();
+    } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+    send.disabled = false;
+  } }, 'Text me a code');
+  const confirm = el('button', { type: 'submit', class: 'primary', hidden: true }, 'Confirm');
+  const form = el('form', { class: 'form', onsubmit: (e) => {
+    e.preventDefault();
+    submitting(form, async () => {
+      await api('POST', '/api/me/phone/check', { mobile: mobile.value, code: code.value });
+      toast('Phone confirmed');
+      await start();
+    });
+  } },
+  el('h1', {}, 'Confirm your mobile'),
+  el('p', {}, 'Tectura texts a code to this number each time you sign in. Check it is yours, then confirm it with the code we text you.'),
+  el('label', {}, 'Mobile', mobile), send, codeRow, problem, confirm,
+  el('button', { type: 'button', class: 'link', onclick: () => { sessionStorage.setItem(PHONE_LATER_KEY, '1'); start(); } }, 'Later'));
+  show(header('', null), el('main', { class: 'main narrow' }, el('section', { class: 'card' }, form)));
+  mobile.focus();
 }
 
 start().catch(() => show(header('', null), el('main', { class: 'main narrow' }, notice('Tectura could not load. Check your connection and refresh the page.', 'error'))));

@@ -295,7 +295,10 @@ function welcomeScreen(hasInvite) {
         // The full logo (mark, name and the company's line) on the first screen anyone sees.
         el('img', { class: 'hero-mark', src: '/logo.svg', alt: '', width: 60, height: 66 }),
         hasInvite ? el('h1', { class: 'hero-title' }, 'You have been invited to Tectura') : el('h1', { class: 'hero-title' }, el('img', { class: 'hero-logo', src: '/tectura-logo.svg', alt: 'Tectura, where vision meets structure', width: 240, height: 50 })),
-        hasInvite && el('p', { class: 'hero-lead' }, 'Set up your password with the e-mail address the invitation was sent to.'),
+        // Once someone has set up a password, WorkOS refuses a second "Set up password" for that address ("This
+        // email is not available"), even if the sign-in that followed stopped at the texted code. So the page says
+        // plainly which button is for whom.
+        hasInvite && el('p', { class: 'hero-lead' }, 'First time here? Set up your password with the e-mail address the invitation was sent to. Already set one up? Sign in.'),
         el(
           'div',
           { class: 'actions' },

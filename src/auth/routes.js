@@ -76,7 +76,9 @@ function providerSessionId(accessToken) {
 }
 
 const PAGE_HEAD = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tectura sign-in</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;line-height:1.5">';
-const PAGE_FOOT = '<p><a href="/auth/login">Try signing in again</a></p></body></html>';
+// Back to the welcome page, not straight to sign-in: someone who came from an invitation still has it there (kept in
+// the tab's sessionStorage), so the next try carries the invitation and its mobile number again.
+const PAGE_FOOT = '<p><a href="/">Try again</a></p></body></html>';
 
 // Fixed text only. Nothing from the request or from WorkOS is placed in these
 // pages, so they cannot be used to inject markup.

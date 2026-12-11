@@ -265,9 +265,14 @@ export async function addPayment(tx, ctx, projectId, { title, amountCents, chang
     const raised = await tx.query('UPDATE project_money SET contract_amount_cents = contract_amount_cents + $1 WHERE project_id = $2 AND contract_amount_cents IS NOT NULL RETURNING project_id', [cents, projectId]);
     if (raised.rows.length === 0) throw new HttpError(400, 'contract_required', 'Enter the contract amount first.');
   }
+  // A payment line added after the whole job was invoiced (one invoice for the contract and every change order,
+  // POST /api/projects/:id/invoice) was on that invoice, so it starts out billed on the day the invoice went out
+  // (Pacific day). A change order added afterwards was not on it, so it starts unbilled.
   const { rows } = await tx.query(
-    `INSERT INTO project_payments (company_id, project_id, title, amount_cents, is_change_order, sort_order, items, markup_percent)
-     VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_payments WHERE project_id = $2), $6::jsonb, $7)
+    `INSERT INTO project_payments (company_id, project_id, title, amount_cents, is_change_order, sort_order, items, markup_percent, billed_on)
+     VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(max(sort_order), -1) + 1 FROM project_payments WHERE project_id = $2), $6::jsonb, $7,
+             CASE WHEN NOT $5 THEN (SELECT (max(i.sent_at) AT TIME ZONE 'America/Los_Angeles')::date FROM invoices i
+                                     WHERE i.project_id = $2 AND i.payment_id IS NULL AND i.status = 'sent') END)
      RETURNING ${PAYMENT_COLUMNS}`,
     [ctx.companyId, projectId, cleanText(title, 120, 'invalid_payment', PAYMENT_TITLE), cents, changeOrder, items ? JSON.stringify(items) : null, markup],
   );

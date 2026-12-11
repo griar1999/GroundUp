@@ -4156,7 +4156,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       onTap = () => act(() => api('PATCH', `/api/payments/${p.id}`, { billedOn: today() }));
     } else if (canEdit && !p.receivedOn) {
       label = `Record a payment for ${p.title}`;
-      onTap = () => { receiving.set(job.id, p.id); reload(); };
+      onTap = async () => { receiving.set(job.id, p.id); await reload(); showReceive(); };
     } else if (isEditing) {
       label = `Mark ${p.title} not billed`;
       onTap = () => {
@@ -4342,9 +4342,12 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       // Money from the client in one tap: the form opens on the oldest open line, and an amount larger
       // than that line spills over to the next ones (recordReceipt in src/services/project-money.js).
       canEdit && owed > 0 && !receiving.has(job.id) &&
-        el('button', { type: 'button', class: 'primary pay-rec', onclick: () => { receiving.set(job.id, null); reload(); } }, icon('plus'), ' Record payment'),
+        el('button', { type: 'button', class: 'primary pay-rec', onclick: async () => { receiving.set(job.id, null); await reload(); showReceive(); } }, icon('plus'), ' Record payment'),
     ),
     problem,
+    // The payment form opens here, right under Record payment (or a billed line's circle, see onTap above), so it is
+    // in view the moment it is asked for, not below a long list of change orders.
+    canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
     // Payment lines split the contract; change orders have lines of their own. Lines that add up to more
     // than the contract usually mean a check was typed as a line (it belongs in Record payment).
     shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use Record payment.`, 'error'),
@@ -4355,10 +4358,15 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) })),
     changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row)),
     adder('New change order', 'Add a change order', true),
-    // The payment form opens from Record payment, or from a billed line's circle (see onTap above).
-    canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
   );
   return [amountCard, linesCard].filter(Boolean);
+}
+
+/** Brings the opened Record payment form into view with the keyboard in its amount box. */
+function showReceive() {
+  const form = document.querySelector('form[aria-label="Record payment"]');
+  form?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  form?.amount?.focus({ preventScroll: true });
 }
 
 // What was typed into a Costs card's quick row, by card key, carried into the full form the plus opens.

@@ -221,3 +221,12 @@ test('with several people at the client, the sender picks who gets the invoice',
   await call('alice', 'POST', `/api/projects/${job.id}/invoice`);
   assert.deepEqual(sent.map((m) => m.to[0]), ['billing@client.example']);
 });
+
+test('a payment line added after the whole job was invoiced starts billed; a change order added later does not', async () => {
+  const { call, job } = await setup({ mode: 'approval' });
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).status, 200);
+  const line = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Contract', amountCents: 500000 })).body;
+  assert.match(line.billedOn ?? '', /^\d{4}-\d{2}-\d{2}$/, 'on the invoice already sent, so billed');
+  const co = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Extra outlet', amountCents: 25000, changeOrder: true })).body;
+  assert.equal(co.billedOn, null, 'a later change order was not on that invoice');
+});

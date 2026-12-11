@@ -6,7 +6,7 @@
 // Apache-2.0) is large.
 //
 // What it finds, from the text printed in the PDF (a scanned picture of a statement has no text and is refused):
-//   * the statement period, so the statement lands in the month it closes in and dates printed without a
+//   * the statement period, so the statement lands in the month most of it covers and dates printed without a
 //     year get the right one (a December line on a statement closing in January belongs to the year before);
 //   * the opening and closing balance;
 //   * each transaction: date, description, amount and, for a check, its number.
@@ -17,7 +17,8 @@
 // The server refuses a statement whose lines do not add up to its closing balance, so a misread is caught
 // there and not saved.
 
-const MONEY = /^[-+]?\(?\$?\s?(\d{1,3}(,\d{3})+|\d+)\.\d{2}\)?(-|\s?CR|\s?DR)?$/i;
+// Amounts under a dollar may be printed with no leading zero (".63": a bank's account-verification deposits).
+const MONEY = /^[-+]?\(?\$?\s?(\d{1,3}(,\d{3})+|\d+)?\.\d{2}\)?(-|\s?CR|\s?DR)?$/i;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -67,9 +68,10 @@ export function statementFromText(pages, kind = 'bank', today = new Date()) {
 
   // The period: "November 1, 2026 through November 30, 2026", "11/01/26 - 11/30/26", or a closing/statement date alone.
   let periodEnd = null;
+  let periodStart = null;
   for (const l of lines.slice(0, 80)) {
     const dates = fullDates(l.text);
-    if (dates.length >= 2 && /through|thru|\bto\b|-|–|period/i.test(l.text)) { periodEnd = dates[dates.length - 1]; break; }
+    if (dates.length >= 2 && /through|thru|\bto\b|-|–|period/i.test(l.text)) { periodStart = dates[dates.length - 2]; periodEnd = dates[dates.length - 1]; break; }
     if (dates.length >= 1 && /(statement|closing|ending) date|statement (period )?end|period ending|as of/i.test(l.text) && !periodEnd) periodEnd = dates[dates.length - 1];
   }
   const anyDate = periodEnd ?? lines.map((l) => fullDates(l.text)[0]).find(Boolean) ?? null;
@@ -185,10 +187,14 @@ export function statementFromText(pages, kind = 'bank', today = new Date()) {
     last = where ? { row, x: where.x } : null;
   }
 
-  // The month a statement belongs to is the one it closes in; without a printed period, the month most lines fall in.
+  // The month a statement belongs to is the one it closes in (a card closing Jan 15 is January's), except a period
+  // that runs over by a day or three: a bank whose statements run Jul 1 - Aug 2 files that one under July, not
+  // August (owner, 2026-12-11; the July statement had landed on August and the real August one then had nowhere to
+  // go). Without a printed period, the month most lines fall in.
   const counts = {};
   for (const r of rows) counts[r.date.slice(0, 7)] = (counts[r.date.slice(0, 7)] ?? 0) + 1;
-  const month = periodEnd ? periodEnd.slice(0, 7) : Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] ?? null;
+  const spillsOver = periodStart && periodEnd && periodStart.slice(0, 7) < periodEnd.slice(0, 7) && Number(periodEnd.slice(8, 10)) <= 3 && Number(periodStart.slice(8, 10)) <= 5;
+  const month = spillsOver ? periodStart.slice(0, 7) : periodEnd ? periodEnd.slice(0, 7) : Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] ?? null;
   return { rows, openingCents, closingCents, periodEnd, month };
 }
 

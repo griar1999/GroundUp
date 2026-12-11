@@ -507,3 +507,16 @@ test('someone nobody invited still needs a second step', async () => {
   const db = await freshDb();
   assert.equal(await secondStepRequired(db, 'user_stranger', 'stranger@example.com'), true);
 });
+
+test('a new sign-in account with the same confirmed e-mail is linked to the existing person (staging to production)', async () => {
+  const { relinkByEmail } = await import('../src/auth/routes.js');
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const before = (await db.query('SELECT id, email FROM users')).rows[0];
+  assert.equal(await relinkByEmail(db, 'user_prod_alice', before.email.toUpperCase()), true);
+  const after = (await db.query('SELECT id, auth_subject FROM users')).rows[0];
+  assert.deepEqual([after.id, after.auth_subject], [before.id, 'user_prod_alice'], 'same person, new sign-in id');
+  assert.equal(await relinkByEmail(db, 'user_prod_alice', before.email), false, 'already linked: nothing to do');
+  assert.equal(await relinkByEmail(db, 'user_other', 'nobody@example.com'), false, 'unknown e-mail: nothing');
+});

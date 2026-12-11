@@ -1493,6 +1493,16 @@ export function createApp({ db, resolveSession, auth, mailer: fallbackMailer = c
   }));
 
   // Sends the invoice for the whole job (contract and change orders together), raising it first if the job has none.
+  // A payment confirmation to the people picked in Record a payment (src/services/invoices.js sendPaymentReceipt).
+  // Not tied to the invoicing module: any company that records payments can confirm them.
+  app.post('/api/projects/:id/payment-receipt', outboundCapped(async (c) => { const b = await c.req.json().catch(() => null); return Array.isArray(b?.to) ? Math.min(b.to.length, 20) : 1; }, async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const projectId = await withTenant(db, ctx, (tx) => invoices.projectInReach(tx, idParam(c, 'project_not_found')));
+    const body = await jsonBody(c);
+    return c.json(await invoices.sendPaymentReceipt(invoiceTools(c), ctx, projectId, { to: body.to, amountCents: body.amountCents, receivedOn: body.receivedOn, method: body.method, reference: body.reference }));
+  }));
+
   app.post('/api/projects/:id/invoice', outboundCapped(1, async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');

@@ -29,7 +29,7 @@ import { HttpError } from '../errors.js';
 import { enabledModules } from '../modules.js';
 import { recordAudit } from './audit.js';
 import { fillMessage } from './templates.js';
-import { invoiceEmail, reminderEmail } from './email.js';
+import { invoiceEmail, reminderEmail, paymentReceiptEmail } from './email.js';
 
 export const REMINDER_DAY_CHOICES = [0, 1, 2, 3, 5, 7];
 
@@ -323,6 +323,51 @@ export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent },
   // Told to whoever asked to hear of sent invoices (the text alert); it cannot undo the send.
   if (afterSent) await afterSent(ctx, sent.invoice);
   return { invoice: sent.invoice, emailed, link };
+}
+
+// --- Payment confirmation (Record a payment, owner 2026-12-11) ---------------------------
+
+const PAID_BY_WORDS = { check: 'Check', ach: 'ACH', card: 'Credit card', cash: 'Cash', other: 'Payment' };
+
+/**
+ * E-mails the client's people a confirmation of a payment just recorded on a job: the amount, the day, how it was
+ * paid (check or confirmation number) and the balance left on the job. Only addresses from the job's own
+ * recipients list (the same list an invoice is sent to: billing, client, contacts, client PM) are accepted, so a
+ * typed-in stranger can never be mailed. Counted towards the company's daily limit of outside e-mails (audit
+ * action payment.receipt_sent, one per address).
+ */
+export async function sendPaymentReceipt({ withSys, mailer }, ctx, projectId, { to, amountCents, receivedOn, method, reference }) {
+  if (!Array.isArray(to) || to.length === 0) throw new HttpError(400, 'invalid_recipients', 'Tick who gets the confirmation.');
+  if (!Number.isSafeInteger(amountCents) || amountCents < 1) throw new HttpError(400, 'invalid_amount', 'Enter the amount received.');
+  if (typeof receivedOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(receivedOn)) throw new HttpError(400, 'invalid_date', 'Enter the date the payment was received.');
+  const ref = String(reference ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const words = PAID_BY_WORDS[method] ?? 'Payment';
+  const how = ref ? `${words} ${method === 'check' ? `#${ref}` : `confirmation ${ref}`}` : words;
+  const out = await withSys(async (sys) => {
+    const job = (await sys.query(
+      `SELECT pr.id AS "projectId", pr.name AS "jobName", pr.client_name AS "clientName", c.name AS "companyName",
+              (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id
+                WHERE m.company_id = c.id AND m.role = 'owner' AND m.status = 'active' ORDER BY m.created_at LIMIT 1) AS "ownerEmail"
+         FROM projects pr JOIN companies c ON c.id = pr.company_id WHERE pr.company_id = $1 AND pr.id = $2`,
+      [ctx.companyId, projectId],
+    )).rows[0];
+    if (!job) throw new HttpError(404, 'project_not_found');
+    const allowed = new Set((await recipients((sql, args) => sys.query(sql, args), projectId)).map((r) => r.email));
+    const list = [...new Set(to.map((x) => String(x).trim().toLowerCase()))].slice(0, 20);
+    if (list.some((x) => !allowed.has(x))) throw new HttpError(400, 'invalid_recipients', 'Choose from the job\'s own people.');
+    const { totalCents, paidCents } = await figures(sys, ctx.companyId, { projectId, paymentId: null, jobName: job.jobName });
+    await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'payment.receipt_sent', target: job.jobName, detail: { emails: list.length } });
+    return { job, list, left: Math.max(0, totalCents - paidCents) };
+  });
+  let emailed = 0;
+  for (const address of out.list) {
+    const ok = await mailer.send(paymentReceiptEmail({
+      to: address, replyTo: out.job.ownerEmail ?? '', companyName: out.job.companyName, jobName: out.job.jobName, clientName: out.job.clientName,
+      amount: dollars(amountCents), day: longDay(receivedOn), how, balance: out.left > 0 ? dollars(out.left) : '',
+    }), ctx.companyId);
+    if (ok) emailed += 1;
+  }
+  return { emailed, to: out.list };
 }
 
 // --- The client's page (no login; the secret in the link is the only key) -----------

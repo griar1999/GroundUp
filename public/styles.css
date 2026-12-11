@@ -2162,3 +2162,17 @@ button.primary, .button.primary, .icon-btn.primary, .pv-btn.primary, .pv-opt.pri
 .pay-sheet .who-row small { color: var(--muted); font-size: 14px; }
 .pay-sheet .pay-sum { justify-content: space-between; padding: 8px 0; font-size: 16px; }
 .pay-sheet .pay-total { font-size: 20px; font-variant-numeric: tabular-nums; }
+/* Folding card headings (foldable): the arrow sits before the title; a folded heading hides the rest of its card,
+   or of its .fold-sec section inside a card (Payments, Change orders). */
+.fold-head { cursor: pointer; user-select: none; }
+.fold-head > .fold-arrow { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 40px; min-width: 40px; min-height: 40px; margin: -8px 0 -8px -10px; padding: 0; border: 0; background: none; color: var(--muted); }
+.fold-head > .fold-arrow:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; border-radius: 10px; }
+.head.fold-head { display: flex; align-items: center; }
+.head.fold-head > .row { flex: 1 1 auto; min-width: 0; }
+.card:has(> .fold-head.folded) > :not(.fold-head) { display: none; }
+.fold-sec:has(> .fold-head.folded) > :not(.fold-head) { display: none; }
+.pay-head.fold-head { justify-content: flex-start; }
+.pay-head .pay-sumup { margin-left: auto; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.pay-sheet .pay-to { margin-top: 8px; }
+.pay-sheet { max-height: 90vh; overflow: auto; }
+.pay-head.fold-head > .link { margin-left: auto; }

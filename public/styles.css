@@ -2157,3 +2157,8 @@ button.primary, .button.primary, .icon-btn.primary, .pv-btn.primary, .pv-opt.pri
 .subtabs:has(> .tab-pick) > button[role="tab"] { flex: 1 1 calc(33.33% - 22px); }
 @media (min-width: 900px) { .subtabs:has(> .tab-pick) { flex-wrap: nowrap; } .subtabs:has(> .tab-pick) > button[role="tab"] { flex: 1 1 0; } }
 .subtabs > .tab-pick { flex: 0 0 40px; width: 40px; min-height: 40px; margin-left: auto; border: 0; background: none; color: var(--muted); }
+/* Record a payment (paymentSheet): what it pays, ticked, with the amount due under each, and the total. */
+.pay-sheet .who-row span { display: grid; gap: 2px; }
+.pay-sheet .who-row small { color: var(--muted); font-size: 14px; }
+.pay-sheet .pay-sum { justify-content: space-between; padding: 8px 0; font-size: 16px; }
+.pay-sheet .pay-total { font-size: 20px; font-variant-numeric: tabular-nums; }

@@ -12,6 +12,7 @@
 //     amount, written on or before the day it cleared;
 //   * any line matches the QuickBooks payment with the exact amount, within
 //     7 days, whose number or payee appears on the line;
+//   * a deposit (money in) needs no payer name: the exact amount within 7 days is enough, when only one fits;
 //   * a match is made automatically only when exactly one candidate fits.
 //     Anything else is offered to a person, and what a person decides is
 //     never changed by a later automatic pass.
@@ -93,7 +94,18 @@ export async function autoMatch(tx, companyId) {
       }
     }
     if (!line.qbPaymentId) {
-      const fits = payments.filter((p) => !usedPayments.has(p.id) && p.amountCents === line.amountCents && p.txnDate && daysApart(p.txnDate, line.txnDate) <= DAYS && namesPayment(line, p));
+      const near = (p) => !usedPayments.has(p.id) && p.amountCents === line.amountCents && p.txnDate && daysApart(p.txnDate, line.txnDate) <= DAYS;
+      let fits = payments.filter((p) => near(p) && namesPayment(line, p));
+      // Money in (owner, 2026-12-11): a bank prints only "Business Deposit", with no payer to recognise, so a deposit
+      // matches the payment or deposit in the books with the exact amount within the week, when only one fits and no
+      // other open deposit line has that amount in that week. A payment and the deposit QuickBooks made of it are the
+      // same money; the deposit is the bank's side of it, so it is the one taken.
+      if (fits.length === 0 && line.amountCents > 0) {
+        fits = payments.filter((p) => near(p) && (p.kind === 'payment' || p.kind === 'deposit'));
+        if (fits.length > 1 && fits.filter((p) => p.kind === 'deposit').length === 1) fits = fits.filter((p) => p.kind === 'deposit');
+        const rival = lines.some((o) => o.id !== line.id && !o.qbPaymentId && o.amountCents === line.amountCents && daysApart(o.txnDate, line.txnDate) <= DAYS * 2);
+        if (rival) fits = [];
+      }
       if (fits.length === 1) {
         usedPayments.add(fits[0].id);
         set.qb_payment_id = fits[0].id;
@@ -208,6 +220,9 @@ export async function addStatement(tx, ctx, input) {
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'reconcile.statement_added', target: `${input.month}: ${clean.length} lines` });
   return { id, lines: clean.length, matched };
 }
+
+// Offered for money that is not a job's spending, beside the QuickBooks categories (owner's answers, 2026-12-11).
+export const HOUSE_CATEGORIES = ['Card payment', 'Loan payment', 'Account verification', 'Bank charges', 'Utilities', 'Internet', 'Subscriptions', 'Professional fees', 'Transfer', 'Owner draw'];
 
 // Payments to a credit card are moving money to the card, not spending: what was bought is counted from the card's
 // own ledger (src/services/ledger.js), so the bank line is only explained, never counted again.

@@ -687,7 +687,9 @@ export async function saveSettings(tx, ctx, provider, input) {
   }
   const person = p.personal ? ctx.userId : null;
   // Update first, insert when there is no row yet; row-level security scopes both to this company (and person).
-  const updated = await tx.query('UPDATE connections SET settings = $1::jsonb, updated_at = now() WHERE provider = $2 AND user_id IS NOT DISTINCT FROM $3 RETURNING id', [JSON.stringify(settings), provider, person]);
+  // The categories QuickBooks' sync keeps on the connection (src/services/quickbooks.js) are not a screen choice, so
+  // saving the choices keeps them.
+  const updated = await tx.query("UPDATE connections SET settings = $1::jsonb || jsonb_strip_nulls(jsonb_build_object('categories', settings->'categories')), updated_at = now() WHERE provider = $2 AND user_id IS NOT DISTINCT FROM $3 RETURNING id", [JSON.stringify(settings), provider, person]);
   if (updated.rows.length === 0) await tx.query('INSERT INTO connections (company_id, provider, user_id, settings) VALUES ($1, $2, $3, $4::jsonb)', [ctx.companyId, provider, person, JSON.stringify(settings)]);
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'connection.settings', target: p.label });
 }

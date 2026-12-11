@@ -21,6 +21,11 @@ const BOOKS = {
     { Id: '1', Amount: 900.1, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Materials' } } },
     { Id: '2', Amount: 50, AccountBasedExpenseLineDetail: { AccountRef: { name: 'Office' } } },
   ] }],
+  Account: [
+    { Id: '1', Name: 'Framing/Drywall', FullyQualifiedName: 'Labor:Framing/Drywall', AccountType: 'Cost of Goods Sold' },
+    { Id: '2', Name: 'Permits', FullyQualifiedName: 'Permits', AccountType: 'Expense' },
+    { Id: '3', Name: 'Checking', FullyQualifiedName: 'Checking', AccountType: 'Bank' },
+  ],
   Purchase: [
     { Id: '80', PaymentType: 'Check', EntityRef: { name: 'Sparks Electric' }, TxnDate: '2026-11-25', Line: [{ Id: '1', Amount: 7600, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Subcontractors' } } }] },
     { Id: '81', PaymentType: 'CreditCard', Credit: true, TxnDate: '2026-11-26', Line: [{ Id: '1', Amount: 100.1, ItemBasedExpenseLineDetail: { CustomerRef: { value: '11' }, ItemRef: { name: 'Materials' } } }] },
@@ -107,4 +112,13 @@ test('sync copies invoices and tagged costs in; the board follows; money stays p
   assert.equal((await call('alice', 'PUT', `/api/quickbooks/links/${b.id}`, { customerId: '12' })).status, 204);
   assert.equal(await syncAll({ db, connectors }), 1);
   assert.deepEqual((await call('alice', 'GET', `/api/projects/${b.id}/quickbooks`)).body.invoices.map((i) => i.docNumber), ['1051']);
+  // The expense accounts come in as the categories Reconcile offers (bank accounts are not spending).
+  const account = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Checking', kind: 'bank' })).body;
+  const st2 = (await call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-11', fileName: 'nov.pdf', rows: [{ date: '2026-11-03', description: 'FEE', amountCents: -100 }] })).body;
+  const offered = (await call('alice', 'GET', `/api/reconcile/statements/${st2.id}`)).body.categories;
+  assert.ok(offered.includes('Labor:Framing/Drywall') && offered.includes('Permits') && offered.includes('Card payment'), offered.join(', '));
+  assert.ok(!offered.includes('Checking'));
+  // Saving the connection's choices keeps the list.
+  await call('alice', 'PUT', '/api/connections/quickbooks', { invoices: true, payments: true });
+  assert.ok((await db.query("SELECT settings->'categories' AS c FROM connections WHERE provider = 'quickbooks'")).rows[0].c.includes('Permits'));
 });

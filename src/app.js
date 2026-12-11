@@ -1517,7 +1517,18 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.get('/api/reconcile', tenant('financials.view', (c, tx) => reconcile.overview(tx, c.req.query('month'))));
   app.post('/api/reconcile/accounts', tenant('financials.edit', async (c, tx, ctx) => reconcile.addAccount(tx, ctx, await jsonBody(c))));
   app.post('/api/reconcile/statements', tenant('financials.edit', async (c, tx, ctx) => reconcile.addStatement(tx, ctx, await jsonBody(c))));
-  app.get('/api/reconcile/statements/:id', tenant('financials.view', (c, tx) => reconcile.getStatement(tx, idParam(c, 'statement_not_found'))));
+  // One statement, with the categories to offer when a line is explained: the company's QuickBooks expense
+  // accounts (kept by the QuickBooks sync), the answers already given, and a few for money that is not spending.
+  // The QuickBooks list is read as the system after the statement (the connection row is for settings people only).
+  app.get('/api/reconcile/statements/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const statement = await withTenant(db, ctx, (tx) => reconcile.getStatement(tx, idParam(c, 'statement_not_found')));
+    const fromBooks = await withSystem(db, async (sys) => (await sys.query("SELECT settings->'categories' AS list FROM connections WHERE company_id = $1 AND provider = 'quickbooks'", [ctx.companyId])).rows[0]?.list);
+    const used = await withSystem(db, async (sys) => (await sys.query("SELECT DISTINCT category FROM recon_lines WHERE company_id = $1 AND category <> ''", [ctx.companyId])).rows.map((r) => r.category));
+    const categories = [...new Set([...(Array.isArray(fromBooks) ? fromBooks : []), ...used, ...reconcile.HOUSE_CATEGORIES].filter((x) => typeof x === 'string' && x))].sort((a, b) => a.localeCompare(b));
+    return c.json({ ...statement, categories });
+  });
   app.delete('/api/reconcile/statements/:id', tenant('financials.edit', (c, tx, ctx) => reconcile.removeStatement(tx, ctx, idParam(c, 'statement_not_found'))));
   app.post('/api/reconcile/statements/:id/close', tenant('financials.edit', (c, tx, ctx) => reconcile.setClosed(tx, ctx, idParam(c, 'statement_not_found'), true)));
   app.post('/api/reconcile/statements/:id/reopen', tenant('financials.edit', (c, tx, ctx) => reconcile.setClosed(tx, ctx, idParam(c, 'statement_not_found'), false)));

@@ -31,8 +31,9 @@ async function setup() {
   const companyId = (await call('alice', 'GET', '/api/me')).body.current.companyId;
   // What the QuickBooks sync would have copied in.
   const book = (id, date, payee, amount, doc = '') => withSystem(db, (sys) => sys.query(
-    `INSERT INTO qb_payments (company_id, qb_id, kind, txn_date, payee, amount_cents, doc_number, category) VALUES ($1, $2, 'purchase', $3, $4, $5, $6, 'Materials')`,
-    [companyId, id, date, payee, amount, doc],
+    // The kind is the id's prefix, as the sync makes it ("deposit:12"); anything else is a purchase.
+    `INSERT INTO qb_payments (company_id, qb_id, kind, txn_date, payee, amount_cents, doc_number, category) VALUES ($1, $2, $7, $3, $4, $5, $6, 'Materials')`,
+    [companyId, id, date, payee, amount, doc, ['billpayment', 'payment', 'deposit'].includes(id.split(':')[0]) ? id.split(':')[0] : 'purchase'],
   ));
   return { db, call, job, companyId, book };
 }
@@ -133,4 +134,24 @@ test('statement lines are explained like the same payee was before; card payment
   const out = lines.filter((l) => l.description.startsWith('PAYMENT AgWest'));
   assert.deepEqual(out.map((l) => [Math.sign(l.amountCents), l.category, l.note]), [[-1, 'Loan payment', 'Brimhall (AgWest)'], [1, '', '']], 'same payee, same direction only');
   assert.equal(by(lines, 'ACH PMT AMEX').category, 'Card payment');
+});
+
+test('a deposit with no payer printed matches the one payment in the books of that amount that week', async () => {
+  const { call, book } = await setup();
+  await book('payment:1', '2026-06-14', 'UPS Store 4034', 2700000);
+  await book('deposit:1', '2026-06-15', '', 2700000);
+  await book('payment:2', '2026-06-01', 'Someone', 480000);
+  await book('payment:3', '2026-06-02', 'Someone else', 99000);
+  await book('payment:4', '2026-06-03', 'Another', 99000);
+  const account = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Checking 4784', kind: 'bank' })).body;
+  const st = (await call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-06', fileName: 'jun.pdf', rows: [
+    { date: '2026-06-15', description: 'Business Deposit', amountCents: 2700000 },
+    { date: '2026-06-16', description: 'Business Deposit', amountCents: 480000 },
+    { date: '2026-06-03', description: 'Business Deposit', amountCents: 99000 },
+  ] })).body;
+  const lines = (await call('alice', 'GET', `/api/reconcile/statements/${st.id}`)).body.lines;
+  const of = (cents) => lines.find((l) => l.amountCents === cents).qbPaymentId;
+  assert.equal(of(2700000), 'deposit:1', 'the bank side of the money');
+  assert.equal(of(480000), null, 'two weeks apart: not matched');
+  assert.equal(of(99000), null, 'two payments fit: a person decides');
 });

@@ -78,3 +78,31 @@ test('bold headings printed several times over are read once; checks two to a li
   assert.deepEqual([found.month, found.openingCents, found.closingCents], ['2026-11', 1000000, 1192500]);
   assert.equal(found.openingCents + found.rows.reduce((n, r) => n + r.amountCents, 0), found.closingCents);
 });
+
+test('a bank statement that runs a day or two into the next month files itself under the month it covers', () => {
+  const read = (period) => statementFromText([[
+    line([period, 300]),
+    line(['Previous Balance', 120], ['17,369.49', 500]),
+    line(['Ending Balance', 120], ['17,469.49', 500]),
+    line(['07/21', 40], ['Business Deposit', 150], ['100.00', 450]),
+  ]], 'bank').month;
+  assert.equal(read('Statement Dates 7/01/26 thru 8/02/26'), '2026-07');
+  assert.equal(read('Statement Dates 8/03/26 thru 8/31/26'), '2026-08');
+  assert.equal(read('Statement Dates 1/01/26 thru 2/01/26'), '2026-01');
+  assert.equal(read('Statement Dates 10/01/25 thru 11/02/25'), '2025-10');
+  assert.equal(read('Statement Dates 11/03/25 thru 11/30/25'), '2025-11');
+});
+
+test('amounts under a dollar printed without a leading zero are read (".63")', () => {
+  const found = statementFromText([[
+    line(['Statement Dates 6/01/26 thru 6/30/26', 300]),
+    line(['Previous Balance', 120], ['100.00', 500]),
+    line(['Ending Balance', 120], ['100.00', 500]),
+    line(['DEPOSITS AND OTHER CREDITS', 200]),
+    line(['6/16', 40], ['ACCTVERIFY', 150], ['.63', 450]),
+    line(['6/16', 40], ['ACCTVERIFY', 150], ['.88', 450]),
+    line(['OTHER DEBITS', 200]),
+    line(['6/16', 40], ['ACCTVERIFY', 150], ['1.51-', 450]),
+  ]], 'bank');
+  assert.deepEqual(found.rows.map((r) => r.amountCents), [63, 88, -151]);
+});

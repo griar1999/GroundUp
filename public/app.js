@@ -780,6 +780,7 @@ const glanceOpen = new Set();
 const asDay = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? day(v) : v);
 function moneyOverview(g, canEdit) {
   const whole = (cents) => USD.format(Math.round(cents / 100)).replace(/\.00$/, '');
+  // One-word labels (owner, 2026-12-12): Outstanding, Not in QB, Explain, Identify; the line under each says what it counts.
   const tile = (t, label, words, href, onclick, bad) => el('a', { class: bad && t.count > 0 ? 'db-tile bad' : 'db-tile', href, onclick },
     el('small', {}, label), el('b', {}, whole(t.cents)), el('span', { class: 'db-words' }, words(t.count)));
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -797,10 +798,10 @@ function moneyOverview(g, canEdit) {
   const synced = [g.synced.quickbooks && `QuickBooks synced ${g.synced.quickbooks}`, g.synced.bankFeed && `Bank feed ${g.synced.bankFeed}`, g.bankThrough && `Statements through ${day(g.bankThrough)}`].filter(Boolean).join(' · ');
   return el('div', { class: 'stack' },
     el('div', { class: 'db-tiles', role: 'group', 'aria-label': 'At a glance' },
-      tile(g.tiles.outstanding, 'Outstanding checks', (n) => `${plural(n, 'check', 'checks')} not cleared`, '#/checks', () => { checksView.status = 'outstanding'; }),
-      tile(g.tiles.notInQuickBooks, 'Not in QuickBooks', (n) => plural(n, 'check', 'checks'), '#/checks', () => { checksView.status = 'noqb'; }, true),
-      tile(g.tiles.bankToExplain, 'Bank lines to explain', (n) => plural(n, 'withdrawal', 'withdrawals'), '#/reconcile', () => { reconView.view = 'month-end'; }, true),
-      tile(g.tiles.unidentifiedDeposits, 'Unidentified deposits', (n) => plural(n, 'deposit', 'deposits'), '#/reconcile', () => { reconView.view = 'deposits'; }, true)),
+      tile(g.tiles.outstanding, 'Outstanding', (n) => `${plural(n, 'check', 'checks')} not cleared`, '#/checks', () => { checksView.status = 'outstanding'; }),
+      tile(g.tiles.notInQuickBooks, 'Not in QB', (n) => plural(n, 'check', 'checks'), '#/checks', () => { checksView.status = 'noqb'; }, true),
+      tile(g.tiles.bankToExplain, 'Explain', (n) => `${plural(n, 'bank line', 'bank lines')} out`, '#/reconcile', () => { reconView.view = 'month-end'; }, true),
+      tile(g.tiles.unidentifiedDeposits, 'Identify', (n) => `${plural(n, 'deposit', 'deposits')} unknown`, '#/reconcile', () => { reconView.view = 'deposits'; }, true)),
     el('div', { class: 'row wrap' },
       canEdit && has('checks') && el('a', { class: 'button primary', href: '#/checks', onclick: () => { checksView.adding = true; checksView.status = ''; } }, 'Write check'),
       canEdit && el('a', { class: 'button', href: '#/reconcile', onclick: () => { reconView.view = 'statements'; reconView.adding = true; } }, 'Upload statement'),
@@ -4288,8 +4289,10 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       { class: 'line' },
       lineSwipe(canEdit, p.title, [
         tick(p.receivedOn || inBooks ? 'done' : p.billedOn ? 'now' : '', label, onTap),
-        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state), p.isChangeOrder && chain(p, inBooks)),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
         el('span', { class: p.receivedOn || inBooks ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents - books)} due`)),
+        // A change order's steps take the row's full width under the words and amount, so they stay on one line on a phone.
+        p.isChangeOrder && chain(p, inBooks),
       ], () => {
         // Removing a line also removes the payments recorded on it, so it asks first.
         if (confirm(`Remove the payment "${p.title}"?`)) act(() => api('DELETE', `/api/payments/${p.id}`));

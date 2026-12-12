@@ -7260,7 +7260,12 @@ const itemsView = { tab: 'items', query: '' };
 /** Items and Suppliers, as the receipts make them (GET /api/items). */
 async function itemsScreen(me) {
   if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
-  const data = await api('GET', '/api/items');
+  const [data, jobs] = await Promise.all([api('GET', '/api/items'), api('GET', '/api/projects').catch(() => [])]);
+  // The camera in the search box (owner, 2026-12-12): photograph material receipts here to keep track of everything
+  // bought, including what is simply part of the contract. The same receipt sheet as the Jobs screen's: it is read,
+  // the job is filled in or asked for, it is kept on the job as a cost (with its items listed here), and it becomes a
+  // change order only when "change order" is ticked on the sheet.
+  const rx = me.current.permissions.includes('financials.edit') && receiptsFromJobs(jobs, me, () => itemsScreen(me));
   const list = el('div', { class: 'groups' });
   const whole = (centsValue) => `$${Math.round(centsValue / 100).toLocaleString()}`;
   const draw = () => {
@@ -7272,7 +7277,7 @@ async function itemsScreen(me) {
   };
   const seg = (tab, words) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(itemsView.tab === tab), onclick: () => { itemsView.tab = tab; itemsScreen(me); } }, words);
   const search = el('input', { type: 'search', 'aria-label': itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', placeholder: itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', value: itemsView.query, oninput: (e) => { itemsView.query = e.target.value; draw(); } });
-  show(header('Items', me), nav('money'), moneyTabs('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), search, list));
+  show(header('Items', me), nav('money'), moneyTabs('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), el('span', { class: 'search-wrap items-search' }, search, rx && rx.picker, rx && iconButton('camera', 'Add items from a receipt', { class: 'items-cam', onclick: rx.open })), list));
   draw();
 }
 

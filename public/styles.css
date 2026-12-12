@@ -2233,3 +2233,7 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 /* The card heading's label and the Record Payment button never break onto two lines. */
 .pay-rec { white-space: nowrap; padding: 0 var(--sp-3); }
 .card .head h2 { white-space: nowrap; }
+/* Money > Items: the receipt camera sits inside the search box, at its right end (owner, 2026-12-12). */
+.items-search { display: block; }
+.items-search > input[type="search"] { padding-right: 52px; }
+.search-wrap .items-cam { position: absolute; right: var(--sp-1); top: 50%; transform: translateY(-50%); background: transparent; box-shadow: none; }

@@ -761,11 +761,51 @@ function moreSections() {
 
 /**
  * The Money section's tabs, under the header of each of its screens: Needs you (moneyScreen), Job costs, Money out,
- * Items, Checks (when the module is on) and Reconcile. Links, so each keeps its own address and Back works.
+ * Items, Checks (when the module is on) and Statement (bank and card statements, renamed from Reconcile by the owner,
+ * 2026-12-12). Links, so each keeps its own address and Back works.
  */
 function moneyTabs(active) {
-  const tabs = [['money', 'Needs you'], ['job-costs', 'Job costs'], ['money-out', 'Money out'], ['items', 'Items'], has('checks') && ['checks', 'Checks'], ['reconcile', 'Reconcile']].filter(Boolean);
+  const tabs = [['money', 'Needs you'], ['job-costs', 'Job costs'], ['money-out', 'Money out'], ['items', 'Items'], has('checks') && ['checks', 'Checks'], ['reconcile', 'Statement']].filter(Boolean);
   return el('nav', { class: 'mtabs', 'aria-label': 'Money' }, tabs.map(([key, label]) => el('a', { href: `#/${key}`, 'aria-current': key === active ? 'page' : null }, label)));
+}
+
+/**
+ * The overview at the top of Money > Needs you (owner, 2026-12-12, after Tobi's Accounting Overview; data from
+ * GET /api/money/overview, src/services/accounting.js): four tiles that open the list behind them (outstanding checks,
+ * checks not in QuickBooks, bank withdrawals to explain, unidentified deposits), Write check and Upload statement,
+ * when QuickBooks and the bank feed last synced, and the exceptions to act on, five lines each with the rest a tap away.
+ */
+const glanceOpen = new Set();
+// The server sends days as YYYY-MM-DD; they are shown the usual way ("Nov 5, 2026").
+const asDay = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? day(v) : v);
+function moneyOverview(g, canEdit) {
+  const whole = (cents) => USD.format(Math.round(cents / 100)).replace(/\.00$/, '');
+  const tile = (t, label, words, href, onclick, bad) => el('a', { class: bad && t.count > 0 ? 'db-tile bad' : 'db-tile', href, onclick },
+    el('small', {}, label), el('b', {}, whole(t.cents)), el('span', { class: 'db-words' }, words(t.count)));
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const exception = (e) => {
+    const all = glanceOpen.has(e.key);
+    const list = el('ul', { class: 'lines' }, (all ? e.rows : e.rows.slice(0, 5)).map((r) => el('li', {}, el('a', { class: 'line', href: r.href },
+      el('div', { class: 'what' }, el('b', {}, r.title), el('span', {}, [...r.sub.map(asDay), r.days && `${r.days} days`].filter(Boolean).join(' · '))),
+      r.cents != null && el('span', { class: 'when amount' }, dollars(Math.abs(r.cents)))))));
+    return el('section', { class: 'card', 'aria-label': e.label },
+      el('div', { class: 'td-head' }, el('b', {}, e.label), el('span', { class: 'jb-chip static late' }, `${e.rows.length} · ${whole(e.cents)}`)),
+      el('span', { class: 'meta' }, e.words),
+      list,
+      e.rows.length > 5 && el('button', { type: 'button', class: 'link', onclick: (ev) => { if (all) glanceOpen.delete(e.key); else glanceOpen.add(e.key); ev.currentTarget.closest('section').replaceWith(exception(e)); } }, all ? 'Show fewer' : `See all ${e.rows.length}`));
+  };
+  const synced = [g.synced.quickbooks && `QuickBooks synced ${g.synced.quickbooks}`, g.synced.bankFeed && `Bank feed ${g.synced.bankFeed}`, g.bankThrough && `Statements through ${day(g.bankThrough)}`].filter(Boolean).join(' · ');
+  return el('div', { class: 'stack' },
+    el('div', { class: 'db-tiles', role: 'group', 'aria-label': 'At a glance' },
+      tile(g.tiles.outstanding, 'Outstanding checks', (n) => `${plural(n, 'check', 'checks')} not cleared`, '#/checks', () => { checksView.status = 'outstanding'; }),
+      tile(g.tiles.notInQuickBooks, 'Not in QuickBooks', (n) => plural(n, 'check', 'checks'), '#/checks', () => { checksView.status = 'noqb'; }, true),
+      tile(g.tiles.bankToExplain, 'Bank lines to explain', (n) => plural(n, 'withdrawal', 'withdrawals'), '#/reconcile', () => { reconView.view = 'month-end'; }, true),
+      tile(g.tiles.unidentifiedDeposits, 'Unidentified deposits', (n) => plural(n, 'deposit', 'deposits'), '#/reconcile', () => { reconView.view = 'deposits'; }, true)),
+    el('div', { class: 'row wrap' },
+      canEdit && has('checks') && el('a', { class: 'button primary', href: '#/checks', onclick: () => { checksView.adding = true; checksView.status = ''; } }, 'Write check'),
+      canEdit && el('a', { class: 'button', href: '#/reconcile', onclick: () => { reconView.view = 'statements'; reconView.adding = true; } }, 'Upload statement'),
+      el('span', { class: 'meta' }, synced)),
+    ...g.exceptions.map(exception));
 }
 
 // Which group of receipts Needs you shows: all, reimburse, nojob or crew.
@@ -779,10 +819,11 @@ const needsView = { receipts: 'all' };
  */
 async function moneyScreen(me) {
   const canMark = me.current.permissions.includes('financials.edit');
-  const [toReview, money, jobList] = await Promise.all([
+  const [toReview, money, jobList, glance] = await Promise.all([
     api('GET', '/api/supplier-receipts/review').catch(() => []),
     api('GET', '/api/reports/money'),
     api('GET', '/api/projects'),
+    api('GET', '/api/money/overview').catch(() => null),
   ]);
   const jobs = new Map(jobList.map((j) => [j.id, j]));
   const whole = (cents) => USD.format(Math.round(cents / 100)).replace(/\.00$/, '');
@@ -826,6 +867,7 @@ async function moneyScreen(me) {
       nav('money'),
       moneyTabs('money'),
       el('main', { class: 'main' },
+        glance && moneyOverview(glance, canMark),
         el('section', { class: 'card', 'aria-label': 'Receipts to check' },
           el('div', { class: 'td-head' }, el('b', {}, 'Receipts to check'), el('span', { class: `jb-chip static${toReview.length ? ' late' : ''}` }, String(toReview.length))),
           toReview.length > 0 && el('div', { class: 'jb-chips', role: 'group', 'aria-label': 'Why' }, groups.map(([k, label, f]) => {
@@ -2057,7 +2099,7 @@ function nameEdit(job, redraw) {
  * beside a date removes it, for a job that has no date yet (phone pickers do
  * not all offer a way to empty the box).
  */
-function dateEdit(job, mayEdit, redraw, field = 'startDate', what = 'Construction date') {
+function dateEdit(job, mayEdit, redraw, field = 'startDate', what = 'Construction date', removable = true) {
   // The same control edits the awarded day on the Job tab (field 'awardedOn').
   const face = el('span', { class: job[field] ? 'jc-date' : 'jc-date none' }, job[field] ? fullDay(job[field]) : 'No date');
   if (!mayEdit) return face;
@@ -2076,7 +2118,8 @@ function dateEdit(job, mayEdit, redraw, field = 'startDate', what = 'Constructio
   pick.addEventListener('click', () => { try { pick.showPicker?.(); } catch { /* already open, or not allowed: the field still works */ } });
   face.classList.add('pick-over');
   face.append(pick);
-  if (!job[field]) return face;
+  // The Jobs list leaves the cross out (removable false) so its date column stays narrow; the job page keeps it.
+  if (!job[field] || !removable) return face;
   return el('span', { class: 'jc-when' }, face, el('button', { type: 'button', class: 'jc-undate', 'aria-label': `Remove the ${field === 'startDate' ? 'date' : what.toLowerCase()} of ${job.name}`, title: 'Remove date', onclick: () => save(null) }, icon('x')));
 }
 
@@ -2407,7 +2450,7 @@ function jobsTable(title, list, ctx) {
         job.taskCount > 0 && el('span', { class: 'cnt' }, `${job.doneCount} of ${job.taskCount}`))),
       // The construction date opens its picker straight from the list for people who may edit jobs (owner, 2026-12-12),
       // the same control as on the cards (dateEdit); others see the day.
-      col('date') && el('td', { class: 'jl-date' }, may.edit ? dateEdit(job, true, redraw) : job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
+      col('date') && el('td', { class: 'jl-date' }, may.edit ? dateEdit(job, true, redraw, 'startDate', 'Construction date', false) : job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
       // Every client has either a PM or a project coordinator: with no PM, the coordinator's name is shown (the column
       // is headed PM / PC, so no tag is needed).
       col('pm') && el('td', {}, job.clientPm || job.coordinatorName || el('span', { class: 'dash' }, '—')),
@@ -8735,7 +8778,8 @@ async function dashboardScreen(me, message, loaded) {
 
 // What the screen is showing: search text, job filter ('' all, 'none' no job,
 // or a job id), the check being edited and whether the add form is open.
-const checksView = { query: '', job: '', editing: null, adding: false };
+// status: '' all, 'outstanding', 'cleared' or 'noqb' (not in QuickBooks), from the chips or the Needs you tiles.
+const checksView = { query: '', job: '', editing: null, adding: false, status: '' };
 
 /** "2026-12" -> "December", with the year when it is not this year. */
 function monthName(ym) {
@@ -8811,6 +8855,9 @@ async function checksScreen(me, message) {
     const q = checksView.query.trim().toLowerCase();
     return checks.filter((c) => {
       if (checksView.job === 'none' ? c.projectId : checksView.job && c.projectId !== checksView.job) return false;
+      if (checksView.status === 'outstanding' && !c.outstanding) return false;
+      if (checksView.status === 'cleared' && !c.cleared) return false;
+      if (checksView.status === 'noqb' && c.inQuickBooks) return false;
       return !q || [c.payee, c.checkNumber, c.invoice, c.description, c.category, c.projectName, c.jobNumber].some((v) => (v ?? '').toLowerCase().includes(q));
     });
   };
@@ -8844,6 +8891,9 @@ async function checksScreen(me, message) {
         { class: 'row' },
         c.projectId ? el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName) : el('span', { class: 'chip off' }, 'No job'),
         c.category && el('span', { class: 'chip tint' }, c.category),
+        // Where the check stands with the bank and QuickBooks (src/services/accounting.js).
+        c.cleared ? el('span', { class: 'chip ok' }, `Cleared ${day(c.clearedOn)}`) : c.outstanding && el('span', { class: 'chip warn' }, 'Outstanding'),
+        c.inQuickBooks === false && el('span', { class: 'chip warn' }, 'Not in QuickBooks'),
       ),
       el('span', { class: 'meta' }, [day(c.checkDate), c.description, c.invoice && `Inv ${c.invoice}`].filter(Boolean).join(' · ')),
       filed.list,
@@ -8874,6 +8924,7 @@ async function checksScreen(me, message) {
     });
   };
   const list = el('div', { class: 'stack' }, groups());
+  const redrawChips = () => document.querySelectorAll('[aria-label="Check status"] .chip-btn').forEach((b, i) => b.setAttribute('aria-pressed', String(['', 'outstanding', 'cleared', 'noqb'][i] === checksView.status)));
 
   show(
     header('Checks', me),
@@ -8883,6 +8934,9 @@ async function checksScreen(me, message) {
       'main',
       { class: 'main' },
       message,
+      // Bank status chips, with counts (Tobi's Payments filters): every check, outstanding, cleared, not in QuickBooks.
+      el('div', { class: 'chips', role: 'group', 'aria-label': 'Check status' }, [['', 'All', checks.length], ['outstanding', 'Outstanding', checks.filter((c) => c.outstanding).length], ['cleared', 'Cleared', checks.filter((c) => c.cleared).length], ['noqb', 'Not in QuickBooks', checks.filter((c) => !c.inQuickBooks).length]].map(([k, label, n]) =>
+        el('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(checksView.status === k), onclick: () => { checksView.status = k; list.replaceChildren(...groups()); redrawChips(); } }, `${label} · ${n}`))),
       el('div', { class: 'toolbar' }, el('span', { class: 'search-wrap' }, search, jobPick), canEdit && iconButton('plus', 'Add a check', { class: 'primary', 'aria-pressed': String(checksView.adding), onclick: () => { checksView.adding = !checksView.adding; checksView.editing = null; redraw(); } })),
       canEdit && checksView.adding && el('section', { class: 'card', 'aria-label': 'Add a check' }, checkForm({ projectId: checksView.job && checksView.job !== 'none' ? checksView.job : null }, jobs, done)),
       problem,
@@ -9933,7 +9987,7 @@ async function plaidScreen(me, c, back) {
         onSuccess: async (publicToken) => {
           try {
             const made = await api('POST', '/api/plaid/items', { publicToken });
-            toast(made.added ? `Bank connected · ${made.added} transactions added to Reconcile` : 'Bank connected');
+            toast(made.added ? `Bank connected · ${made.added} transactions added to Statement` : 'Bank connected');
           } catch (err) { toast(err.message); }
           redraw();
         },
@@ -9947,16 +10001,16 @@ async function plaidScreen(me, c, back) {
   const item = (it) => el('li', { class: 'line pl-item' },
     el('div', { class: 'what' },
       el('b', {}, it.institution || 'Bank'),
-      ...it.accounts.map((a) => el('span', {}, `${a.name} ••${a.mask}${a.reconAccount ? ` → Reconcile: ${a.reconAccount}` : ''}`)),
+      ...it.accounts.map((a) => el('span', {}, `${a.name} ••${a.mask}${a.reconAccount ? ` → Statement: ${a.reconAccount}` : ''}`)),
       el('span', { class: 'meta' }, it.lastSynced ? `Last synced ${it.lastSynced}` : 'Not synced yet'),
       it.lastError && notice(it.lastError, 'error')),
     iconButton('refresh', `Sync ${it.institution || 'bank'} now`, { onclick: async (e) => {
       const b = e.currentTarget; b.disabled = true;
-      try { const r = await api('POST', `/api/plaid/items/${it.id}/sync`); toast(r.added ? `${r.added} new transactions in Reconcile` : 'Up to date'); } catch (err) { toast(err.message); }
+      try { const r = await api('POST', `/api/plaid/items/${it.id}/sync`); toast(r.added ? `${r.added} new transactions in Statement` : 'Up to date'); } catch (err) { toast(err.message); }
       redraw();
     } }),
     iconButton('trash', `Disconnect ${it.institution || 'bank'}`, { onclick: async () => {
-      if (!confirm(`Disconnect ${it.institution || 'this bank'}? Transactions already in Reconcile stay.`)) return;
+      if (!confirm(`Disconnect ${it.institution || 'this bank'}? Transactions already in Statement stay.`)) return;
       try { await api('DELETE', `/api/plaid/items/${it.id}`); } catch (err) { toast(err.message); }
       redraw();
     } }));
@@ -9973,7 +10027,7 @@ async function plaidScreen(me, c, back) {
         !data.available && notice('The bank feed is waiting on the Plaid account. Once its keys are added, Connect a bank appears here.'),
         problem,
         data.items.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Connected banks' }, data.items.map(item)),
-        data.sandbox && data.available && notice('Test mode: banks connected here are Plaid test banks. Their made-up transactions go to their own "Sandbox ·" account in Reconcile and are never matched.'),
+        data.sandbox && data.available && notice('Test mode: banks connected here are Plaid test banks. Their made-up transactions go to their own "Sandbox ·" account in Statement and are never matched.'),
         consent,
         connectButton && el('div', { class: 'row' }, connectButton))),
   );
@@ -9987,7 +10041,69 @@ async function plaidScreen(me, c, back) {
 // register, QuickBooks, a job. For people who may see money only.
 
 /** What the Reconcile screens remember while the app is open. */
-const reconView = { month: null, adding: false, filter: 'open', editing: null };
+// view: 'statements' (the list), 'deposits' (every dollar in) or 'month-end' (the checklist), owner 2026-12-12.
+const reconView = { month: null, adding: false, filter: 'open', editing: null, view: 'statements' };
+
+/** The three views of Money > Statement, as chips at the top: the statements, every deposit, and the month-end checklist. */
+function statementViews(me) {
+  return el('div', { class: 'chips', role: 'group', 'aria-label': 'Statement view' }, [['statements', 'Statements'], ['deposits', 'Deposits'], ['month-end', 'Month-end']].map(([k, label]) =>
+    el('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(reconView.view === k), onclick: () => { reconView.view = k; reconCache = null; reconcileScreen(me); } }, label)));
+}
+let reconCache = null;
+
+/**
+ * Money > Statement > Deposits: every dollar in on the bank statements (uploaded or from the bank feed), what explains
+ * it (a QuickBooks payment or deposit, a job, a category or note), with the unidentified ones first.
+ * GET /api/money/deposits (src/services/accounting.js). A deposit opens its statement, where it is explained.
+ */
+async function statementDeposits(me) {
+  const d = await api('GET', '/api/money/deposits');
+  const show2 = (rows) => rows.map((r) => el('li', {}, el('a', { class: 'line', href: `#/reconcile/${r.statementId}` },
+    tick(r.open ? '' : 'done', r.open ? 'Not identified' : 'Explained', null),
+    el('div', { class: 'what' }, el('b', {}, r.description), el('span', { class: r.open ? 'flag' : '' }, [day(r.date), r.account, r.open ? 'Not identified' : r.matched, r.fromFeed && 'Bank feed'].filter(Boolean).join(' · '))),
+    el('span', { class: 'when amount' }, dollars(r.amountCents)))));
+  const open = d.rows.filter((r) => r.open);
+  const done = d.rows.filter((r) => !r.open);
+  show(
+    header('Statement', me),
+    nav('money'),
+    moneyTabs('reconcile'),
+    el('main', { class: 'main' },
+      statementViews(me),
+      el('div', { class: 'db-tiles', role: 'group', 'aria-label': 'Deposits' },
+        el('div', { class: 'db-tile' }, el('small', {}, 'All deposits'), el('b', {}, dollars(d.total)), el('span', { class: 'db-words' }, `${d.rows.length} deposits`)),
+        el('div', { class: d.unidentified.count ? 'db-tile bad' : 'db-tile' }, el('small', {}, 'Not identified'), el('b', {}, dollars(d.unidentified.cents)), el('span', { class: 'db-words' }, `${d.unidentified.count} to identify`))),
+      open.length > 0 && el('section', { class: 'card', 'aria-label': 'Deposits not identified' }, el('h2', {}, 'Not identified'), el('ul', { class: 'lines' }, show2(open))),
+      el('section', { class: 'card', 'aria-label': 'Deposits explained' }, el('h2', {}, 'Explained'), done.length ? el('ul', { class: 'lines' }, show2(done)) : el('span', { class: 'meta' }, 'None yet'))),
+  );
+}
+
+/**
+ * Money > Statement > Month-end: what is still open for a month (last month first), as a checklist; each line opens its
+ * record, and an empty list means the month is done. GET /api/money/month-end (src/services/accounting.js).
+ */
+async function statementMonthEnd(me, months) {
+  const m = await api('GET', `/api/money/month-end?month=${reconView.month}`);
+  const monthName = (x) => new Date(Number(x.slice(0, 4)), Number(x.slice(5)) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const item = (i) => el('section', { class: 'card', 'aria-label': i.label },
+    el('div', { class: 'td-head' }, tick(i.count === 0 ? 'done' : '', i.count === 0 ? 'Done' : 'Open', null), el('b', {}, i.label), el('span', { class: `jb-chip static${i.count ? ' late' : ''}` }, i.count ? `${i.count}${i.cents ? ` · ${dollars(i.cents)}` : ''}` : 'Done')),
+    i.count > 0 && el('ul', { class: 'lines' }, i.rows.slice(0, 25).map((r) => el('li', {}, el('a', { class: 'line', href: r.href },
+      el('div', { class: 'what' }, el('b', {}, r.title), el('span', {}, r.sub.map(asDay).join(' · '))),
+      r.cents != null && el('span', { class: 'when amount' }, dollars(Math.abs(r.cents))))))),
+    i.count > 25 && el('span', { class: 'meta' }, `and ${i.count - 25} more`));
+  show(
+    header('Statement', me),
+    nav('money'),
+    moneyTabs('reconcile'),
+    el('main', { class: 'main' },
+      statementViews(me),
+      el('div', { class: 'row' },
+        el('select', { class: 'month-pick', 'aria-label': 'Month', onchange: (e) => { reconView.month = e.target.value; reconcileScreen(me); } }, months.map((x) => el('option', { value: x, selected: x === reconView.month }, monthName(x)))),
+        el('span', { class: 'spacer' }),
+        el('span', { class: m.done ? 'chip ok' : 'chip warn' }, m.done ? `${monthName(m.month)} is done` : `${m.items.filter((i) => i.count).length} of ${m.items.length} open`)),
+      ...m.items.map(item)),
+  );
+}
 
 /** A CSV file as rows of cells; quoted cells may hold commas and line breaks. */
 function parseCsv(source) {
@@ -10100,6 +10216,8 @@ async function reconcileScreen(me) {
   const now = new Date();
   const months = Array.from({ length: 18 }, (_, i) => { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; });
   if (!reconView.month) [, reconView.month] = months;
+  if (reconView.view === 'deposits') return statementDeposits(me);
+  if (reconView.view === 'month-end') return statementMonthEnd(me, months);
   const data = await api('GET', `/api/reconcile?month=${reconView.month}`);
   const redraw = () => reconcileScreen(me);
   const problem = el('div', {});
@@ -10194,12 +10312,13 @@ async function reconcileScreen(me) {
   }
 
   show(
-    header('Reconcile', me),
+    header('Statement', me),
     nav('money'),
     moneyTabs('reconcile'),
     el(
       'main',
       { class: 'main' },
+      statementViews(me),
       el(
         'div',
         { class: 'row' },
@@ -10336,7 +10455,7 @@ async function statementScreen(me, id) {
   if (!shown[reconView.filter]) reconView.filter = 'open';
   const list = shown[reconView.filter];
   show(
-    header(s.accountName, me, { href: '#/reconcile', label: 'Reconcile' }),
+    header(s.accountName, me, { href: '#/reconcile', label: 'Statement' }),
     nav('money'),
     el(
       'main',

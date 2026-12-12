@@ -8642,7 +8642,8 @@ function oneWord(category) {
 // Kept while the app is open so coming back to the Dashboard shows the same period.
 // tile: which of Home's three tiles is open (todo, money or receipts); its list shows under the tiles.
 // tile: the Home tile whose list is open, or null with all three closed (they open and close with a tap).
-const dashView = { mode: 'month', month: null, tile: null };
+// period: the shared period bar's { unit, offset, from, to }; see periodSpan.
+const dashView = { period: { unit: 'month', offset: 0, from: '', to: '' }, tile: null };
 
 /**
  * What a person has acknowledged on Home: payments waiting and receipts they have seen, which then leave Home
@@ -8692,10 +8693,8 @@ async function dashboardScreen(me, message, loaded) {
   // Whole dollars from cents, for the narrow category lines.
   const whole = (cents) => `$${Math.round(cents / 100).toLocaleString()}`;
   // Money tiles for the chosen period. Received = money that came in during it; Cost = every cost dated in it. Amounts are cents.
-  const thisMonth = now.slice(0, 7);
-  const ym = dashView.month ?? thisMonth;
-  const year = Number(now.slice(0, 4));
-  const [from, to] = dashView.mode === 'ytd' ? [`${year}-01-01`, now] : dashView.mode === 'ly' ? [`${year - 1}-01-01`, `${year - 1}-12-31`] : [`${ym}-01`, `${ym}-31`];
+  // Open ends (All time, a From–To with one date left empty) cover every day.
+  const [from, to] = periodSpan(dashView.period).map((d, i) => d ?? (i ? '9999-12-31' : '0000-01-01'));
   const inPeriod = (d) => Boolean(d) && d >= from && d <= to;
   let revenue = 0;
   let received = 0;
@@ -8718,20 +8717,7 @@ async function dashboardScreen(me, message, loaded) {
     billed = money.lines.filter((l) => started.has(l.projectId) && (l.billedOn || l.receivedOn)).reduce((s, l) => s + l.amountCents, 0) + money.openInvoices.filter((l) => started.has(l.projectId)).reduce((s, l) => s + l.amountCents, 0) + money.income.filter((r) => r.method === 'books' && started.has(r.projectId)).reduce((s, r) => s + r.amountCents, 0);
     received = money.income.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
   }
-  const setPeriod = (mode, month) => { dashView.mode = mode; if (month) dashView.month = month; dashboardScreen(me, null, data); };
-  const short = (k) => { const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString(undefined, y === year ? { month: 'long' } : { month: 'short', year: 'numeric' }); };
-  // The last 36 months, newest first, for the month picker.
-  const months = Array.from({ length: 36 }, (_, i) => { const t = new Date(year, Number(thisMonth.slice(5)) - 1 - i, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`; });
-  const seg = (mode, words, label) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(dashView.mode === mode), 'aria-label': label, onclick: () => setPeriod(mode) }, words);
-  // The month is a plain button until it is the chosen period; then tapping it opens the list of months.
-  const monthPick = el('select', { 'aria-label': 'Month', onchange: () => setPeriod('month', monthPick.value) }, months.map((k) => el('option', { value: k, selected: k === ym }, monthName(k))));
-  const period = money && el(
-    'div',
-    { class: 'db-period', role: 'group', 'aria-label': 'Period' },
-    dashView.mode === 'month' ? el('span', { class: 'db-seg pick-over', 'aria-pressed': 'true' }, el('span', {}, short(ym)), monthPick) : seg('month', short(ym), monthName(ym)),
-    seg('ytd', 'Year to date', 'Year to date'),
-    seg('ly', 'Last year', 'Last year'),
-  );
+  const period = money && periodBar(dashView.period, () => dashboardScreen(me, null, data));
   // Receipts sent in by crew that nobody has looked over (people who see money only). Asked for once per visit.
   if (money && data.toReview === undefined) data.toReview = await api('GET', '/api/supplier-receipts/review').catch(() => []);
   const seen = homeSeen.all();

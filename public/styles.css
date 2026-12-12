@@ -2191,3 +2191,19 @@ button.primary, .button.primary, .icon-btn.primary, .pv-btn.primary, .pv-opt.pri
 /* The construction date in the Jobs list sits at the start of its cell (owner, 2026-12-12). */
 .jl-date .jc-date { margin-left: 0; }
 .jl-date .jc-when { display: inline-flex; align-items: center; gap: 2px; }
+/* Files: the add button sits in the search box, left of the filter (owner, 2026-12-12). */
+.files-card > .search-wrap > input[type="search"] { padding-right: 96px; }
+.search-wrap .files-add { position: absolute; right: 46px; top: 50%; transform: translateY(-50%); }
+/* Files: a day heading, then that day's photos as a grid of squares (three across on a phone) and its other files. */
+.fl-days { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.fl-day { display: grid; gap: 8px; }
+.fl-day > .jc-lab { padding: 0 2px; }
+.ph-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.ph-tile { position: relative; min-width: 0; }
+.ph-open { display: block; width: 100%; padding: 0; border: 0; border-radius: 12px; overflow: hidden; background: none; cursor: pointer; }
+.ph-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.file-thumb { position: relative; width: 100%; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; background: #e7f3ec; color: #1f6b43; }
+.file-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.ph-more { position: absolute; top: 4px; right: 4px; width: 40px; height: 40px; min-height: 40px; color: #fff; background: transparent; }
+.ph-more::before { content: ''; position: absolute; inset: 8px; border-radius: 50%; background: rgba(0, 0, 0, .45); }
+.ph-more svg { position: relative; }

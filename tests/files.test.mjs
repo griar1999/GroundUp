@@ -26,7 +26,7 @@ async function setup() {
     const res = await app.request(`${base}/files?folder=${folder}&name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'x-test-user': user, 'content-type': 'application/octet-stream' }, body: bytes });
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  return { db, files, call, put, jobA, jobB };
+  return { db, app, files, call, put, jobA, jobB };
 }
 
 test('job folders: everyone on the job shares plans and photos, money folders stay with money people, crew never delete', async () => {
@@ -101,4 +101,31 @@ test('client files are for money people; job counts follow what each person may 
   // Crew have no way in at all.
   assert.equal((await call('carl', 'GET', `${base}/files`)).status, 403);
   assert.equal((await put('carl', base, 'w9')).status, 403);
+});
+
+test('photo previews: kept beside the photo, first one stays, only small JPEG or WebP, gone with the photo', async () => {
+  const { app, files, put, jobA } = await setup();
+  const base = `/api/projects/${jobA.id}`;
+  const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const photo = (await put('alice', base, 'photos', 'IMG_9712.jpg', JPEG)).body;
+  const pdf = (await put('alice', base, 'plans', 'a.pdf')).body;
+  const send = (user, id, method, body) => app.request(`/api/files/${id}/thumb`, { method, headers: { 'x-test-user': user, 'content-type': 'application/octet-stream' }, body });
+  assert.equal((await send('alice', photo.id, 'GET')).status, 404, 'no preview yet');
+  const webp = new Uint8Array([...new TextEncoder().encode('RIFF'), 0, 0, 0, 0, ...new TextEncoder().encode('WEBP'), 9, 9]);
+  assert.equal((await send('carl', photo.id, 'PUT', webp)).status, 200, 'anyone who sees the photo may save its first preview');
+  const got = await send('alice', photo.id, 'GET');
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get('content-type'), 'image/webp');
+  assert.match(got.headers.get('cache-control'), /private, max-age=2592000/);
+  assert.equal((await (await send('alice', photo.id, 'PUT', JPEG)).json()).kept, true, 'a later preview does not replace the first');
+  assert.equal((await send('alice', photo.id, 'GET')).headers.get('content-type'), 'image/webp');
+  assert.equal((await send('alice', pdf.id, 'PUT', JPEG)).status, 404, 'only photos have previews');
+  const other = (await put('alice', base, 'photos', 'b.jpg', JPEG)).body;
+  assert.equal((await send('alice', other.id, 'PUT', new TextEncoder().encode('<svg/>'))).status, 400, 'only JPEG or WebP');
+  assert.equal((await send('alice', other.id, 'PUT', new Uint8Array(300 * 1024 + 1).fill(0xff))).status, 400, 'at most 300 KB');
+  assert.equal((await send('bob', photo.id, 'GET')).status, 404, 'another company cannot see it');
+  const keys = () => [...files.objects.keys()].filter((k) => k.endsWith(`${photo.id}.thumb`));
+  assert.equal(keys().length, 1);
+  await app.request(`/api/files/${photo.id}`, { method: 'DELETE', headers: { 'x-test-user': 'alice' } });
+  assert.equal(keys().length, 0, 'removed with the photo');
 });

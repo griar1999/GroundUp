@@ -2266,3 +2266,8 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .pb .rp-date { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 44px; background: var(--surface); }
 .pb .rp-date input { min-height: 32px; min-width: 0; max-width: 150px; border: 0; background: none; font: inherit; color: inherit; }
 .pb-label.static { display: flex; align-items: center; justify-content: center; text-decoration: none; cursor: default; }
+/* Inside another card (Home's money card) the bar drops its own frame so cards do not nest. */
+.card .card.pb { padding: 0; border: 0; box-shadow: none; background: none; }
+/* Kind names never break mid-word; on the narrowest phones they shrink a little instead. */
+.pb-kind { white-space: nowrap; font-size: clamp(12.5px, 3.7vw, 14px); }
+.pb-label { font-size: clamp(16px, 4.8vw, 18px); padding: 0 var(--sp-1); }

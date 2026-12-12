@@ -2237,3 +2237,4 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .items-search { display: block; }
 .items-search > input[type="search"] { padding-right: 52px; }
 .search-wrap .items-cam { position: absolute; right: var(--sp-1); top: 50%; transform: translateY(-50%); background: transparent; box-shadow: none; }
+.amt-ms { justify-content: flex-start; }

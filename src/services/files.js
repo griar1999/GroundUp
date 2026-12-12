@@ -235,6 +235,36 @@ export async function getFile(tx, id, store) {
   return { fileName: row.file_name, mime: row.mime, bytes };
 }
 
+// --- Photo previews (owner, 2026-12-12) -----------------------------------------------
+// A photo's small preview (about 400 px, WebP where the browser can make one, else JPEG; 20-40 KB) is kept next to the
+// photo under "<storage key>.thumb", so the Files grid loads previews instead of whole photos. The browser makes it:
+// at upload, or the first time an older photo is shown. No table changes: the key follows the photo's own.
+export const MAX_THUMB_BYTES = 300 * 1024;
+const thumbType = (bytes) => (bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg'
+  : String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP' ? 'image/webp' : null);
+
+/** The preview of a photo the caller may see, or not found when it has none yet. */
+export async function getThumb(tx, id, store) {
+  const row = (await tx.query("SELECT storage_key FROM files WHERE id = $1 AND mime LIKE 'image/%'", [id])).rows[0];
+  if (!row) throw notFound();
+  const bytes = await store.get(`${row.storage_key}.thumb`);
+  if (!bytes) throw notFound();
+  return { mime: thumbType(bytes) ?? 'image/jpeg', bytes };
+}
+
+/**
+ * Keeps a preview for a photo the caller may see. Only a JPEG or WebP picture of up to 300 KB is taken, and only when
+ * the photo has none yet: the first preview stays, so nobody can swap another one in later.
+ */
+export async function putThumb(tx, id, store, bytes) {
+  const row = (await tx.query("SELECT storage_key FROM files WHERE id = $1 AND mime LIKE 'image/%'", [id])).rows[0];
+  if (!row) throw notFound();
+  if (bytes.length === 0 || bytes.length > MAX_THUMB_BYTES || !thumbType(bytes)) throw new HttpError(400, 'invalid_file', 'A preview must be a JPEG or WebP picture of up to 300 KB.');
+  if (await store.get(`${row.storage_key}.thumb`)) return { kept: true };
+  await store.put(`${row.storage_key}.thumb`, bytes, thumbType(bytes));
+  return { kept: false };
+}
+
 /** @returns the storage key to remove once the change is saved */
 export async function deleteFile(tx, ctx, id) {
   // Not found covers "not yours to remove" too: row-level security hides the row from the delete.

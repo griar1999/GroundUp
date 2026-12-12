@@ -7378,6 +7378,63 @@ function labelSheet(file, labels, canManage, onSaved) {
 const LABEL_COLORS = ['#0b57d0', '#0d652d', '#8a4b00', '#a50e3c', '#5b2d90', '#004a77', '#b3261e', '#444746', '#4285f4', '#188038', '#e37400', '#d01884', '#9334e6', '#12b5cb', '#e8710a', '#5f6368'];
 const ACCESS_WORDS = { job: 'Everyone on the job', office: 'Office only', money: 'Money only' };
 
+// Photo previews for the Files grid (owner, 2026-12-12). Each photo has a small preview kept beside it on the server
+// (GET/PUT /api/files/:id/thumb, src/services/files.js): about 400 px, WebP where this browser can make one (Safari makes
+// JPEG instead), 20-40 KB instead of a 1-2 MB photo, and kept by the browser for 30 days. A photo uploaded before
+// previews existed gets one the first time it is shown here, made from the photo and saved for everyone after.
+// Shown as data URLs, as the app's policy allows data: images and not blob:. File id -> data URL, for this session.
+const thumbCache = new Map();
+const thumbWatch = 'IntersectionObserver' in window ? new IntersectionObserver((seen) => {
+  for (const s of seen) if (s.isIntersecting) { thumbWatch.unobserve(s.target); s.target.dispatchEvent(new Event('thumb')); }
+}, { rootMargin: '300px' }) : null;
+const withCompany = () => { const companyId = localStorage.getItem(COMPANY_KEY); return companyId ? { 'x-company-id': companyId } : {}; };
+const asDataUrl = (blob) => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = reject; r.readAsDataURL(blob); });
+
+/** A preview of a photo: at most 400 px on its long side, WebP if this browser can write it, else JPEG. */
+async function makeThumb(blob) {
+  const bitmap = await createImageBitmap(blob);
+  const scale = Math.min(1, 400 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const as = (type) => new Promise((resolve) => canvas.toBlob(resolve, type, 0.72));
+  const webp = await as('image/webp');
+  return webp?.type === 'image/webp' ? webp : as('image/jpeg');
+}
+
+/** Saves a photo's preview on the server (kept only if it has none). Failing here only means a slower first view. */
+async function saveThumb(fileId, blob) {
+  const thumb = await makeThumb(blob);
+  await fetch(`/api/files/${fileId}/thumb`, { method: 'PUT', headers: { ...withCompany(), 'content-type': 'application/octet-stream' }, body: thumb }).catch(() => {});
+  return thumb;
+}
+
+function fileThumb(file) {
+  const box = el('span', { class: 'file-thumb', 'aria-hidden': 'true' });
+  const show = (url) => box.replaceChildren(el('img', { src: url, alt: '', decoding: 'async' }));
+  if (thumbCache.has(file.id)) { show(thumbCache.get(file.id)); return box; }
+  box.append(icon('file'));
+  const load = async () => {
+    try {
+      let res = await fetch(`/api/files/${file.id}/thumb`, { headers: withCompany() });
+      let blob;
+      if (res.ok) blob = await res.blob();
+      else {
+        // No preview yet: made once from the photo and saved, so the next person gets the small one.
+        res = await fetch(`/api/files/${file.id}/file`, { headers: withCompany() });
+        if (!res.ok) return;
+        blob = await saveThumb(file.id, await res.blob());
+      }
+      const url = await asDataUrl(blob);
+      thumbCache.set(file.id, url);
+      show(url);
+    } catch { /* a photo the browser cannot read keeps its file icon */ }
+  };
+  box.addEventListener('thumb', load, { once: true });
+  if (thumbWatch) thumbWatch.observe(box); else load();
+  return box;
+}
+
 function jobFilesCard(me, job, files, documents, labels, reload) {
   const can = (p) => me.current.permissions.includes(p);
   const view = (fileView[job.id] ??= { label: '', q: '' });
@@ -7391,7 +7448,7 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   const isPlanSet = (f) => planLabel && f.mime === 'application/pdf' && f.labelIds?.includes(planLabel.id);
   const all = [...files.filter((f) => !isPlanSet(f)), ...extra];
   const problem = el('div', {});
-  const list = el('ul', { class: 'lines', 'aria-label': 'Files' });
+  const list = el('ul', { class: 'fl-days', 'aria-label': 'Files' });
   // Who may relabel: people who run jobs; money files need money rights too (the server checks again).
   const mayRelabel = (f) => !f.href && can('projects.edit') && (f.access !== 'money' || can('financials.edit'));
   const mayRemove = (f) => (f.access === 'money' ? can('financials.edit') : can('projects.edit'));
@@ -7414,6 +7471,44 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     }));
   };
 
+  // A photo is a square in the grid (owner, 2026-12-12: "like this, but separated by the dates they were loaded"):
+  // a tap opens the photo; the corner button offers its labels and removing it, so nothing the rows allow is lost.
+  const isPhoto = (f) => !f.href && f.id && f.mime?.startsWith('image/');
+  const tile = (file) => {
+    const open = () => openFile(`/api/files/${file.id}/file`, file.fileName).catch((err) => problem.replaceChildren(notice(err.message, 'error')));
+    const tags = file.labelIds.map((id) => byId.get(id)).filter(Boolean);
+    const more = (mayRelabel(file) || mayRemove(file)) && iconButton('more', `More for ${file.fileName}`, { class: 'ph-more', onclick: (e) => {
+      e.stopPropagation();
+      const sheet = el('dialog', { class: 'who-sheet', 'aria-label': file.fileName });
+      const pickAndClose = (fn) => () => { sheet.close(); fn(); };
+      sheet.append(el('div', { class: 'form' },
+        el('b', { class: 'wrap' }, file.fileName),
+        el('small', { class: 'meta' }, [tags.map((l) => l.name).join(', '), file.addedBy].filter(Boolean).join(' · ')),
+        mayRelabel(file) && el('button', { type: 'button', onclick: pickAndClose(() => labelSheet(file, labels, can('settings.manage'), reload)) }, 'Labels'),
+        mayRemove(file) && el('button', { type: 'button', class: 'danger', onclick: pickAndClose(async () => {
+          if (!confirm(`Remove "${file.fileName}"?`)) return;
+          try { await api('DELETE', `/api/files/${file.id}`); await reload(); } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+        }) }, 'Remove'),
+        el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+      sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+      sheet.addEventListener('close', () => sheet.remove());
+      document.body.append(sheet);
+      sheet.showModal();
+    } });
+    return el('li', { class: 'ph-tile' },
+      el('button', { type: 'button', class: 'ph-open', 'aria-label': `Open ${file.fileName}`, onclick: open }, fileThumb(file)),
+      more);
+  };
+  // Files are grouped by the day they were added (Pacific day), newest first: that day's photos as a grid, then its other files.
+  const groups = (shown) => {
+    const byDay = new Map();
+    for (const f of shown) { const k = f.addedOn ?? ''; if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(f); }
+    return [...byDay.entries()].sort((x, y) => y[0].localeCompare(x[0])).map(([d, list]) => el('li', { class: 'fl-day' },
+      el('small', { class: 'jc-lab' }, d ? fullDay(d) : 'Signed documents'),
+      list.some(isPhoto) && el('ul', { class: 'ph-grid', 'aria-label': `Photos ${d ? fullDay(d) : ''}`.trim() }, list.filter(isPhoto).map(tile)),
+      list.some((f) => !isPhoto(f)) && el('ul', { class: 'lines' }, list.filter((f) => !isPhoto(f)).map(row))));
+  };
+
   const search = el('input', { type: 'search', 'aria-label': 'Search files', value: view.q, oninput: () => { view.q = search.value; draw(); } });
   const slot = el('span', { class: 'filter-slot' });
   const draw = () => {
@@ -7424,7 +7519,7 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     search.placeholder = view.label ? `Search ${byId.get(view.label).name} · ${inLabel.length}` : `Search files · ${all.length}`;
     // Every label with its count behind the filter icon; Settings people also get "Edit labels".
     slot.replaceChildren(filterIcon('Filter by label', [['', `All (${all.length})`], ...labels.map((l) => [l.id, `${l.name} (${count(l.id)})`]), ...(can('settings.manage') ? [['__edit', 'Edit labels…']] : [])], view.label, (v) => { if (v === '__edit') return go('#/settings/file-labels'); view.label = v; draw(); }));
-    list.replaceChildren(...(shown.length ? shown.map(row) : [el('li', { class: 'meta' }, q ? 'No files match.' : 'No files yet.')]));
+    list.replaceChildren(...(shown.length ? groups(shown) : [el('li', { class: 'meta' }, q ? 'No files match.' : 'No files yet.')]));
   };
   draw();
 
@@ -7439,18 +7534,20 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
       for (const chosen of picker.files) {
         const file = await shrinkPhoto(chosen);
         if (file.size > FOLDER_FILE_BYTES) throw new Error(`${file.name} is over 25 MB.`);
-        await uploadFile(`/api/projects/${job.id}/files`, null, file, [label.id]);
+        const saved = await uploadFile(`/api/projects/${job.id}/files`, null, file, [label.id]);
+        // The preview is made from the photo already in hand, so the grid never has to download the full photo.
+        if (saved?.id && file.type.startsWith('image/')) await saveThumb(saved.id, file).catch(() => {});
       }
       // A PDF saved with the Plans label goes to the Plans tab, so say where it went.
       toast(planLabel && label.id === planLabel.id && [...picker.files].some((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) ? 'Saved to the Plans tab' : `Saved as ${label.name}`);
       await reload();
     } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
   } });
+  // The plus sits beside the filter at the top (owner, 2026-12-12), so adding photos never means scrolling past the list.
   return el('section', { class: 'card files-card', 'aria-label': 'Files' },
-    el('div', { class: 'search-wrap' }, search, slot),
+    el('div', { class: 'search-wrap' }, search, into() && picker, into() && iconButton('plus', 'Add files', { class: 'files-add', onclick: () => picker.click() }), slot),
     problem,
-    list,
-    into() && el('div', { class: 'quick-add' }, picker, el('button', { type: 'button', class: 'qa-words', onclick: () => picker.click() }, 'Add a file'), iconButton('plus', 'Add files', { onclick: () => picker.click() })));
+    list);
 }
 
 /**

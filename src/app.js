@@ -273,8 +273,10 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     }
     c.set('session', session);
     await next();
-    // API responses carry company data; never let a shared cache keep them.
-    c.header('Cache-Control', 'no-store');
+    // API responses carry company data; never let a shared cache keep them. The one exception is a photo preview the
+    // caller was just allowed to see: it never changes, so their own browser alone ("private") may keep it for 30 days,
+    // which is what makes the Files grid load at once on the next visit.
+    if (!(c.res.status === 200 && /^\/api\/files\/[^/]+\/thumb$/.test(c.req.path))) c.header('Cache-Control', 'no-store');
   });
 
   // Resolves the company context for a request, or throws.
@@ -1429,12 +1431,29 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     return sendFile(c, await withTenant(db, ctx, (tx) => folders.getFile(tx, idParam(c, 'file_not_found'), files)));
   });
 
-  // The bytes are removed from storage only after the row is gone for good.
+  // A photo's preview for the Files grid (src/services/files.js getThumb/putThumb). It never changes once kept, so the
+  // browser may keep it 30 days; the caller's company and the file's visibility are checked as for the photo itself.
+  app.get('/api/files/:id/thumb', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const thumb = await withTenant(db, ctx, (tx) => folders.getThumb(tx, idParam(c, 'file_not_found'), files));
+    return c.body(thumb.bytes, 200, { 'Content-Type': thumb.mime, 'Cache-Control': 'private, max-age=2592000, immutable', 'X-Content-Type-Options': 'nosniff' });
+  });
+  app.put('/api/files/:id/thumb', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    if (Number(c.req.header('content-length') ?? 0) > folders.MAX_THUMB_BYTES) throw new HttpError(400, 'invalid_file', 'A preview must be a JPEG or WebP picture of up to 300 KB.');
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    return c.json(await withTenant(db, ctx, (tx) => folders.putThumb(tx, idParam(c, 'file_not_found'), files, bytes)));
+  });
+
+  // The bytes are removed from storage only after the row is gone for good, with the photo's preview if it has one.
   app.delete('/api/files/:id', async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const key = await withTenant(db, ctx, (tx) => folders.deleteFile(tx, ctx, idParam(c, 'file_not_found')));
     await files.delete(key).catch(() => console.error('Stored file not removed'));
+    await files.delete(`${key}.thumb`).catch(() => {});
     return c.body(null, 204);
   });
 

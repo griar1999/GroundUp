@@ -19,6 +19,8 @@
 //   * Months already uploaded as statements are left alone: only transactions after the account's last uploaded
 //     statement month are added, so nothing is counted twice.
 //   * A line someone has matched or explained is never changed or removed by a later Plaid change.
+//   * In sandbox (PLAID_ENV not 'production') every account gets its own "Sandbox ·" Reconcile account and nothing is
+//     matched, so Plaid's test transactions can never mix with the company's real books.
 
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
@@ -46,6 +48,8 @@ export function createPlaid(env = {}, fetchFn = fetch) {
     return data;
   };
   return {
+    // Sandbox banks are Plaid's test banks with made-up transactions (owner, 2026-12-12: "let's test the sandbox").
+    sandbox: env.PLAID_ENV !== 'production',
     linkToken: (userId) => call('/link/token/create', {
       client_name: 'Tectura', language: 'en', country_codes: ['US'], products: ['transactions'],
       user: { client_user_id: userId }, transactions: { days_requested: 730 },
@@ -105,9 +109,10 @@ export async function connectItem(tx, ctx, plaid, connectors, publicToken) {
     if (!kind) continue;
     const same = (await tx.query('SELECT id FROM recon_accounts WHERE kind = $1 ORDER BY created_at', [kind])).rows;
     const taken = new Set((await tx.query('SELECT recon_account_id AS id FROM plaid_accounts WHERE recon_account_id IS NOT NULL')).rows.map((r) => r.id));
-    let recon = same.length === 1 && !taken.has(same[0].id) ? same[0].id : null;
+    // A test bank never feeds a real account: its made-up transactions go to their own "Sandbox ·" account.
+    let recon = !plaid.sandbox && same.length === 1 && !taken.has(same[0].id) ? same[0].id : null;
     if (!recon) {
-      const name = `${institution || a.name || 'Bank'} ••${a.mask ?? ''}`.trim().slice(0, 60);
+      const name = `${plaid.sandbox ? 'Sandbox · ' : ''}${institution || a.name || 'Bank'} ••${a.mask ?? ''}`.trim().slice(0, 60);
       recon = (await tx.query(
         `INSERT INTO recon_accounts (company_id, name, kind) VALUES ($1, $2, $3)
          ON CONFLICT (company_id, lower(name)) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
@@ -188,7 +193,8 @@ export async function syncItem(sys, companyId, itemUuid, plaid, connectors) {
     // Rolled back with the rest; the caller writes the problem down (syncAll, POST /api/plaid/items/:id/sync).
     throw err;
   }
-  if (added > 0) {
+  // Test transactions are never matched to the company's real checks or QuickBooks payments.
+  if (added > 0 && !plaid.sandbox) {
     await autoMatch(sys, companyId);
     await labelLikeBefore(sys, companyId);
   }

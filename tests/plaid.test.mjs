@@ -28,7 +28,7 @@ function fakePlaid() {
     if (path === '/item/remove') return ok({});
     return new Response('{}', { status: 404 });
   };
-  return { seen, state, plaid: createPlaid({ PLAID_CLIENT_ID: 'cid', PLAID_SECRET: 'sec', PLAID_ENV: 'sandbox' }, fetchFn) };
+  return { seen, state, plaid: createPlaid({ PLAID_CLIENT_ID: 'cid', PLAID_SECRET: 'sec', PLAID_ENV: 'production' }, fetchFn), sandboxPlaid: createPlaid({ PLAID_CLIENT_ID: 'cid', PLAID_SECRET: 'sec', PLAID_ENV: 'sandbox' }, fetchFn) };
 }
 
 async function setup() {
@@ -107,4 +107,18 @@ test('bank feed: not offered without Plaid keys', async () => {
   await call('alice', 'POST', '/api/signup', { companyName: 'Elite Construction' });
   assert.equal((await call('alice', 'GET', '/api/plaid')).body.available, false);
   assert.equal((await call('alice', 'POST', '/api/plaid/link-token')).status, 503);
+});
+
+test('bank feed: a sandbox bank gets its own Sandbox account and is never matched to real books', async () => {
+  const db = await freshDb();
+  const fake = fakePlaid();
+  const { call } = testApp(db, { alice: person('alice') }, { connectors: createConnectors({ CONNECTIONS_KEY: KEY }), plaid: fake.sandboxPlaid });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Elite Construction' });
+  await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Bank of the Sierra', kind: 'bank' });
+  fake.state.pages.push({ added: [{ transaction_id: 't1', account_id: 'acc-chk', amount: 25, date: '2026-12-05', name: 'Uber', pending: false }], modified: [], removed: [], next_cursor: 'c1', has_more: false });
+  assert.equal((await call('alice', 'POST', '/api/plaid/items', { publicToken: 'public-sandbox-1234567' })).body.added, 1);
+  const accts = (await db.query('SELECT name FROM recon_accounts ORDER BY name')).rows.map((r) => r.name);
+  assert.deepEqual(accts, ['Bank of the Sierra', 'Sandbox · Bank of the Sierra ••4784']);
+  const where = (await db.query('SELECT r.name FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id JOIN recon_accounts r ON r.id = s.account_id')).rows.map((x) => x.name);
+  assert.deepEqual(where, ['Sandbox · Bank of the Sierra ••4784'], 'the real account gets nothing');
 });

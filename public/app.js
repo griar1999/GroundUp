@@ -4394,7 +4394,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   // because the Payments section stays hidden until the job has lines or a payment (owner, 2026-12-12).
   const fromMilestones = canEdit && contract !== null && milestones.length > 0 && !payments.some((p) => !p.isChangeOrder) &&
     el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Milestone Payments');
-  const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment, fromMilestones]);
+  const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment]);
   // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };
   // Where the job stands, in one strip (the research: owners want this answer first). Change-order lines raise the
@@ -4428,6 +4428,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     'section',
     { class: 'card', 'aria-label': 'Amount' },
     head,
+    // On its own line under the heading: squeezed in beside Record Payment it became a one-letter column on a phone.
+    fromMilestones && el('div', { class: 'row amt-ms' }, fromMilestones),
     strip,
     contractForm,
   );

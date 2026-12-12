@@ -2238,3 +2238,8 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .items-search > input[type="search"] { padding-right: 52px; }
 .search-wrap .items-cam { position: absolute; right: var(--sp-1); top: 50%; transform: translateY(-50%); background: transparent; box-shadow: none; }
 .amt-ms { justify-content: flex-start; }
+/* iPhones zoom the page in when a text box under 16px is tapped, and stay zoomed after (owner, 2026-12-12: the receipt
+   sheet's 13px boxes left screens cut off on the right). On touch screens every box a person types or picks in is 16px. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { font-size: 16px !important; }
+}

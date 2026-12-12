@@ -1424,6 +1424,8 @@ div.db-tile { cursor: default; }
 
 /* "Send to" sheet (whoToSend): the client's people as tick rows, each a 44px touch row. */
 .who-sheet { width: min(420px, calc(100vw - 24px)); max-height: 80vh; padding: 16px; border: 0; border-radius: 16px; color: var(--text); background: var(--surface); box-shadow: 0 10px 40px rgba(10, 18, 48, .3); }
+.doc-sheet { width: min(560px, calc(100vw - 24px)); overflow-y: auto; }
+.doc-sheet .form { gap: 10px; }
 .who-sheet::backdrop { background: rgba(10, 18, 48, .45); }
 .who-sheet .form { display: grid; gap: 4px; }
 .who-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--border); cursor: pointer; }

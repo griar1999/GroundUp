@@ -4086,7 +4086,7 @@ const receiving = new Map();
 // invoices: the job's invoices, or null when the Invoicing module is off.
 // documents: the job's contracts and change orders, to show where each change order stands (sent, signed).
 // spentCents: the job's costs so far (costs, checks not in QuickBooks, QuickBooks spending), for the profit line.
-function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices, booksReceived = 0, jobRx = { lines: [], markupPercent: 10 }, { documents = [], spentCents = 0 } = {}) {
+function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices, booksReceived = 0, jobRx = { lines: [], markupPercent: 10 }, { documents = [], spentCents = 0, docTemplates = [] } = {}) {
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
   // With no contract entered yet the card opens ready to take one.
@@ -4389,6 +4389,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     },
   });
   const changeTotal = changes.reduce((sum, p) => sum + p.amountCents, 0);
+  const unsentChanges = changes.filter((p) => !p.documentId);
   // Money received, one row per payment (owner, 2026-12-11: "full payment gets recorded here"): the receipts of one
   // payment (the same day, way and check or confirmation number) laid over several lines show as a single row with
   // their total. Lines it settled in full are not listed again under Payments; unpaid ones stay, to be billed.
@@ -4437,6 +4438,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     (paidGroups.length > 0 || openShares.length > 0) && el('ul', { class: 'lines', 'aria-label': 'Payments' }, paidGroups.map(paidRow), openShares.map(row))),
     (changes.length > 0 || canEdit) && el('div', { class: 'fold-sec' },
       foldable('Change orders', el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
+        // One paper plane sends every change order not yet on a document to sign, in one pop-up (owner, 2026-12-12:
+        // send them in bulk rather than one by one). It leaves once they are all on a document.
+        canEdit && unsentChanges.length > 0 && iconButton('send', `Send ${unsentChanges.length} change order${unsentChanges.length === 1 ? '' : 's'} to sign`, { onclick: () => changeOrderSheet(job, documents, docTemplates, money, payments) }),
         changes.length > 0 && el('span', { class: 'pay-sumup' }, `${changes.length} · ${dollars(changeTotal)}`),
         // Receipt items not yet billed: pick them, set the markup, and they become a change order with each item on its own line.
         canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) }))),
@@ -4940,7 +4944,7 @@ async function jobScreen(me, id, message, only = null) {
     canEdit && ['submittals', 'Submittals', [submittalsCard(me, job)]],
     (money || documents) && ['money', 'Money', [
       // The estimate (the bid) lives in Money, as the approved design has five tabs: first while the job has no contract amount, last once it has.
-      ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, { documents: documents ?? [], spentCents }) : []),
+      ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, { documents: documents ?? [], spentCents, docTemplates: templates.filter((t) => t.kind === 'document') }) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? [], jobRx),
       estimate?.estimate?.approvedOn && budgetCard(job, canEditMoney),
@@ -7618,41 +7622,30 @@ async function fileBase64(file) {
   return btoa(binary);
 }
 
-/** The Documents card on a job. */
-function documentsCard(job, documents, canEdit, templates, money, payments = []) {
-  const key = `${job.id}:documents`;
+/**
+ * The fields for sending a document to sign, and what saving them does (POST /api/projects/:id/documents, then on to
+ * the document's page with its link). One builder serves the Docs with Signature card's form and the quick pop-up
+ * that the paper plane beside "Change orders" opens (owner, 2026-12-12: "same exact field as Docs with Sign but a
+ * quick pop up"), so the two can never ask for different things. `prime(form)` writes the form as a change order
+ * for every change-order line that no document covers yet.
+ */
+function documentFields(job, documents, templates, money, payments) {
   // A change order is written from the job: the change-order lines on the Money tab that no document covers
   // yet become its "proposed changes" and its amount, and its title is the job's number and the next
   // change-order number ("4592 CO1"). With no such line it is typed by hand, as before.
   const open = payments.filter((p) => p.isChangeOrder && !p.documentId);
   const openCents = open.reduce((sum, p) => sum + p.amountCents, 0);
   const coTitle = `${(`${job.jobNumber ?? ''} ${job.name}`.match(/\d{3,}/) ?? [job.name])[0]} CO${documents.filter((d) => d.kind === 'change_order' && d.status !== 'void').length + 1}`;
+  const lineText = open.flatMap((p) => (Array.isArray(p.items) && p.items.length > 0 ? p.items.map((i) => `- ${i.qty} × ${i.description}: ${dollars(Math.round(i.qty * i.rateCents))}`) : [`- ${p.title}: ${dollars(p.amountCents)}`])).join('\n');
   // The lines already raised the contract when they were added, so the contract amount is the new total
   // and the amount before this change order is that less the lines.
-  const fromLines = (text) => fillAmounts(fillFields(text, { Description: open.flatMap((p) => (Array.isArray(p.items) && p.items.length > 0 ? p.items.map((i) => `- ${i.qty} × ${i.description}: ${dollars(Math.round(i.qty * i.rateCents))}`) : [`- ${p.title}: ${dollars(p.amountCents)}`])).join('\n') }), openCents, (money?.contractAmountCents ?? openCents) - openCents);
+  const fromLines = (text) => fillAmounts(fillFields(text, { Description: lineText }), openCents, (money?.contractAmountCents ?? openCents) - openCents);
   const asChangeOrder = (form) => {
     if (open.length === 0) return;
     form.amount.value = (openCents / 100).toFixed(2);
     form.amount.readOnly = true;
     form.title.value = coTitle;
   };
-  const row = (d) =>
-    el(
-      'li',
-      {},
-      // A document still waiting for its signature is cancelled by sliding its row; the client's link then stops working.
-      lineSwipe(canEdit && d.status === 'sent', `document ${d.title}`, [el(
-        'a',
-        { class: 'line', href: `#/jobs/${job.id}/docs/${d.id}` },
-        tick(d.status === 'signed' ? 'done' : d.status === 'sent' ? 'now' : '', documentState(d)),
-        el('div', { class: 'what' }, el('b', {}, d.title), el('span', {}, `${KIND_WORDS[d.kind]} · ${documentState(d)}`)),
-        d.amountCents !== null && el('span', { class: d.status === 'signed' ? 'when amount' : 'when' }, dollars(d.amountCents)),
-      )], async () => {
-        if (!confirm(`Cancel “${d.title}”? The client’s link will stop working.`)) return;
-        try { await api('POST', `/api/documents/${d.id}/void`); } catch (err) { toast(err.message); }
-        redraw();
-      }, 'face'),
-    );
   const amountField = el('label', { hidden: true }, 'Amount ($)', el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '1500 or -250' }));
   const kind = el('select', { name: 'kind', onchange: () => { amountField.hidden = kind.value !== 'change_order'; if (kind.value === 'change_order') asChangeOrder(kind.form); else kind.form.amount.readOnly = false; } }, el('option', { value: 'contract' }, 'Contract'), el('option', { value: 'change_order' }, 'Change order'), el('option', { value: 'other' }, 'Other'));
   // Picking a template sets the type and title and writes the text with the
@@ -7682,65 +7675,122 @@ function documentsCard(job, documents, canEdit, templates, money, payments = [])
   // The client's people with an address (the same list an invoice offers), as suggestions under the e-mail box:
   // a document is signed by one person, so one address is chosen here.
   const people = el('datalist', { id: `people-${job.id}` });
-  if (canEdit && adding.has(key)) api('GET', `/api/projects/${job.id}/recipients`).then((list) => people.replaceChildren(...list.map((r) => el('option', { value: r.email }, `${r.name} · ${r.what}`)))).catch(() => {});
+  api('GET', `/api/projects/${job.id}/recipients`).then((list) => people.replaceChildren(...list.map((r) => el('option', { value: r.email }, `${r.name} · ${r.what}`)))).catch(() => {});
+  const fields = [
+    templates.length > 0 && el('label', {}, 'Template', template),
+    el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
+    el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
+    el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
+    // Filled in from the job; with an address Tectura emails the signing link itself.
+    el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '', list: `people-${job.id}` }), people),
+    el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
+    el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 6, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
+  ];
+  const save = async (form) => {
+    const file = form.file.files[0];
+    if (file && file.size > MAX_PDF_BYTES) throw new Error('The PDF must be 5 MB or smaller.');
+    const isChange = form.kind.value === 'change_order';
+    // A change order may be negative, so the sign is taken off before the digits are read.
+    const typed = form.amount.value.trim();
+    const cents = isChange ? parseDollars(typed.replace(/^-/, '')) : null;
+    if (isChange && cents == null) throw new Error('Enter the change order amount, for example 1500 or -250.');
+    // The amount is typed after the template is picked, so its fields are filled now.
+    const signed = isChange ? (typed.startsWith('-') ? -cents : cents) : null;
+    // Written from the job's change-order lines: the server ties them to the document and takes their total as the amount.
+    const covering = isChange && open.length > 0 && signed === openCents;
+    const body = covering ? fromLines(form.body.value) : fillAmounts(form.body.value, signed, money?.contractAmountCents ?? null);
+    // A field still in braces would reach the client unfilled.
+    const left = body.match(FIELD);
+    if (left) throw new Error(`Fill in ${left[0]} before sending.`);
+    const sent = await api('POST', `/api/projects/${job.id}/documents`, {
+      kind: form.kind.value,
+      title: form.title.value,
+      recipientName: form.recipientName.value,
+      recipientEmail: form.recipientEmail.value,
+      body,
+      amountCents: isChange ? signed : undefined,
+      coverLineIds: covering ? open.map((p) => p.id) : undefined,
+      fileName: file?.name,
+      fileBase64: file ? await fileBase64(file) : undefined,
+    });
+    freshLinks.set(sent.id, signUrl(sent.token));
+    if (sent.emailed) emailedTo.set(sent.id, sent.recipientEmail);
+    // Straight to the document, where the link is waiting to be shared.
+    location.hash = `#/jobs/${job.id}/docs/${sent.id}`;
+  };
+  // Change orders are waiting for their paper: the form opens already written as a change order, from the
+  // company's change-order template when it has one, else with the lines listed as what the client agrees to.
+  const prime = (form) => {
+    if (open.length === 0) return;
+    const starter = templates.find((t) => t.docKind === 'change_order');
+    if (starter) {
+      template.value = starter.id;
+      template.dispatchEvent(new Event('change'));
+      return;
+    }
+    kind.value = 'change_order';
+    kind.dispatchEvent(new Event('change'));
+    form.body.value = lineText;
+  };
+  return { fields, save, prime, open, openCents };
+}
+
+/**
+ * The quick pop-up for sending the job's unsent change orders to sign in one go: the paper plane beside the
+ * "Change orders" count opens it, written with every change order that no document covers yet. Send files one
+ * document for all of them and goes to its page (the same as the Docs with Signature form).
+ */
+function changeOrderSheet(job, documents, templates, money, payments) {
+  const doc = documentFields(job, documents, templates, money, payments);
+  const n = doc.open.length;
+  const form = el('form', { class: 'form' },
+    el('b', {}, `Send ${n} change order${n === 1 ? '' : 's'} to sign · ${dollars(doc.openCents)}`),
+    doc.fields,
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  const sheet = el('dialog', { class: 'who-sheet doc-sheet', 'aria-label': 'Send change orders to sign' }, form);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitting(form, async () => {
+      await doc.save(form);
+      sheet.close();
+    });
+  });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  doc.prime(form);
+  sheet.showModal();
+}
+
+/** The Documents card on a job. */
+function documentsCard(job, documents, canEdit, templates, money, payments = []) {
+  const key = `${job.id}:documents`;
+  const row = (d) =>
+    el(
+      'li',
+      {},
+      // A document still waiting for its signature is cancelled by sliding its row; the client's link then stops working.
+      lineSwipe(canEdit && d.status === 'sent', `document ${d.title}`, [el(
+        'a',
+        { class: 'line', href: `#/jobs/${job.id}/docs/${d.id}` },
+        tick(d.status === 'signed' ? 'done' : d.status === 'sent' ? 'now' : '', documentState(d)),
+        el('div', { class: 'what' }, el('b', {}, d.title), el('span', {}, `${KIND_WORDS[d.kind]} · ${documentState(d)}`)),
+        d.amountCents !== null && el('span', { class: d.status === 'signed' ? 'when amount' : 'when' }, dollars(d.amountCents)),
+      )], async () => {
+        if (!confirm(`Cancel “${d.title}”? The client’s link will stop working.`)) return;
+        try { await api('POST', `/api/documents/${d.id}/void`); } catch (err) { toast(err.message); }
+        redraw();
+      }, 'face'),
+    );
+  const doc = canEdit && adding.has(key) && documentFields(job, documents, templates, money, payments);
+  const form = doc && addForm(key, doc.fields, doc.save);
   const card = el(
     'section',
     { class: 'card', 'aria-label': 'Docs with Signature' },
     cardHead('Docs with Signature', key, canEdit, [hiddenChip()], 'Send a document for signature'),
     documents.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Documents' }, documents.map(row)),
-    canEdit && adding.has(key) &&
-      addForm(
-        key,
-        [
-          templates.length > 0 && el('label', {}, 'Template', template),
-          el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
-          el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
-          el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
-          // Filled in from the job; with an address Tectura emails the signing link itself.
-          el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '', list: `people-${job.id}` }), people),
-          el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
-          el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 6, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
-        ],
-        async (form) => {
-          const file = form.file.files[0];
-          if (file && file.size > MAX_PDF_BYTES) throw new Error('The PDF must be 5 MB or smaller.');
-          const isChange = form.kind.value === 'change_order';
-          // A change order may be negative, so the sign is taken off before the digits are read.
-          const typed = form.amount.value.trim();
-          const cents = isChange ? parseDollars(typed.replace(/^-/, '')) : null;
-          if (isChange && cents == null) throw new Error('Enter the change order amount, for example 1500 or -250.');
-          // The amount is typed after the template is picked, so its fields are filled now.
-          const signed = isChange ? (typed.startsWith('-') ? -cents : cents) : null;
-          // Written from the job's change-order lines: the server ties them to the document and takes their total as the amount.
-          const covering = isChange && open.length > 0 && signed === openCents;
-          const body = covering ? fromLines(form.body.value) : fillAmounts(form.body.value, signed, money?.contractAmountCents ?? null);
-          // A field still in braces would reach the client unfilled.
-          const left = body.match(FIELD);
-          if (left) throw new Error(`Fill in ${left[0]} before sending.`);
-          const sent = await api('POST', `/api/projects/${job.id}/documents`, {
-            kind: form.kind.value,
-            title: form.title.value,
-            recipientName: form.recipientName.value,
-            recipientEmail: form.recipientEmail.value,
-            body,
-            amountCents: isChange ? signed : undefined,
-            coverLineIds: covering ? open.map((p) => p.id) : undefined,
-            fileName: file?.name,
-            fileBase64: file ? await fileBase64(file) : undefined,
-          });
-          freshLinks.set(sent.id, signUrl(sent.token));
-          if (sent.emailed) emailedTo.set(sent.id, sent.recipientEmail);
-          // Straight to the document, where the link is waiting to be shared.
-          location.hash = `#/jobs/${job.id}/docs/${sent.id}`;
-        },
-      ),
+    form,
   );
-  // Change orders are waiting for their paper: the form opens already written as a change order.
-  const starter = open.length > 0 && templates.find((t) => t.docKind === 'change_order');
-  if (starter && template.form) {
-    template.value = starter.id;
-    template.dispatchEvent(new Event('change'));
-  }
+  if (form) doc.prime(form);
   return card;
 }
 

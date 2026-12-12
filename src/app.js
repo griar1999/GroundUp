@@ -28,6 +28,7 @@
 import { Hono } from 'hono';
 import { withTenant, withSystem } from './db/tenant.js';
 import * as bankFeed from './services/plaid.js';
+import * as accounting from './services/accounting.js';
 import { HttpError } from './errors.js';
 import { effectivePermissions } from './permissions.js';
 import { getCompany, loadIdentity, signUpCompany, updateCompany, saveLogo, removeLogo, readLogo, MAX_LOGO_BYTES } from './services/companies.js';
@@ -683,6 +684,11 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     return c.json({ saved: true, needsReview: true });
   });
   // Receipts sent in by crew, for an owner or the office to look over; one tap marks one reviewed.
+  // The Money section's bookkeeping views (src/services/accounting.js): the overview on Needs you, and the Deposits
+  // and Month-end views on Statement.
+  app.get('/api/money/overview', tenant('financials.view', (c, tx) => accounting.overview(tx)));
+  app.get('/api/money/deposits', tenant('financials.view', (c, tx) => accounting.deposits(tx)));
+  app.get('/api/money/month-end', tenant('financials.view', (c, tx) => accounting.monthEnd(tx, c.req.query('month'))));
   app.get('/api/supplier-receipts/review', tenant('financials.view', (c, tx) => receipts.toReview(tx)));
   app.post('/api/supplier-receipts/:id/reviewed', tenant('financials.edit', async (c, tx, ctx) => { await receipts.markReviewed(tx, ctx, idParam(c, 'receipt_not_found')); }));
   app.delete('/api/supplier-receipts/:id', tenant('financials.edit', async (c, tx, ctx) => { await receipts.deleteReceipt(tx, ctx, idParam(c, 'receipt_not_found')); }));

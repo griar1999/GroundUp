@@ -16,6 +16,7 @@
 //     Date, Check #, Amount, Category, Payable (payee), Description, Invoice, Job.
 
 import { HttpError } from '../errors.js';
+import { CHECK_STATUS_COLUMNS } from './accounting.js';
 import { recordAudit } from './audit.js';
 
 const MAX_CENTS = 100_000_000_000;
@@ -100,7 +101,9 @@ export async function listChecks(tx, { projectId } = {}) {
   }
   // A generous cap keeps one response a sensible size; search and the job
   // filter on the screen work within it.
-  return (await tx.query(`SELECT ${COLUMNS} ${FROM} ORDER BY c.check_date DESC, c.created_at DESC LIMIT 2000`)).rows;
+  // With each check's bank status (cleared on a statement, held by QuickBooks) for the register's filters
+  // (src/services/accounting.js).
+  return (await tx.query(`SELECT ${COLUMNS}, ${CHECK_STATUS_COLUMNS} ${FROM} ORDER BY c.check_date DESC, c.created_at DESC LIMIT 2000`)).rows;
 }
 
 async function getCheck(tx, id) {

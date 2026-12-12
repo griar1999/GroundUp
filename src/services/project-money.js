@@ -57,7 +57,11 @@ const EMPTY = { contractAmountCents: null, paymentStatusId: null };
 export async function listMoney(tx) {
   const { rows } = await tx.query(
     `SELECT p.id AS "projectId", m.contract_amount_cents::float8 AS "contractAmountCents", m.payment_status_id AS "paymentStatusId",
-            (COALESCE(pay.received, 0) + COALESCE(qb.received, 0))::float8 AS "receivedCents", (COALESCE(pay.waiting, 0) + COALESCE(qb.waiting, 0))::float8 AS "waitingCents",
+            -- Money recorded on the job's lines and money QuickBooks shows paid on its invoices are the same payments
+            -- once both are kept (owner, 2026-12-12: Jobs showed $115,984 of $64,559), so the larger of the two counts,
+            -- never their sum. What is still waited on comes from the lines when the job has any, else from QuickBooks.
+            GREATEST(COALESCE(pay.received, 0), COALESCE(qb.received, 0))::float8 AS "receivedCents",
+            (CASE WHEN EXISTS (SELECT 1 FROM project_payments y WHERE y.project_id = p.id) THEN COALESCE(pay.waiting, 0) ELSE COALESCE(qb.waiting, 0) END)::float8 AS "waitingCents",
             to_char(LEAST(pay.waiting_since, qb.waiting_since), 'YYYY-MM-DD') AS "waitingSince",
             -- Each payment line in order, for the card's payment bar: one segment per line.
             (SELECT json_agg(json_build_object('amountCents', y.amount_cents::float8, 'billed', y.billed_on IS NOT NULL, 'received', y.received_on IS NOT NULL) ORDER BY y.sort_order, y.created_at)

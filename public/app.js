@@ -2405,7 +2405,9 @@ function jobsTable(title, list, ctx) {
         iconButton(opened ? 'chevUp' : 'chevDown', opened ? `Close ${job.name}` : `Open ${job.name}`, { 'aria-expanded': String(opened), onclick: () => { if (opened) jobsView.open.delete(job.id); else jobsView.open.add(job.id); redraw(); } }),
         el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name),
         job.taskCount > 0 && el('span', { class: 'cnt' }, `${job.doneCount} of ${job.taskCount}`))),
-      col('date') && el('td', {}, job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
+      // The construction date opens its picker straight from the list for people who may edit jobs (owner, 2026-12-12),
+      // the same control as on the cards (dateEdit); others see the day.
+      col('date') && el('td', { class: 'jl-date' }, may.edit ? dateEdit(job, true, redraw) : job.startDate ? el('b', {}, fullDay(job.startDate)) : el('span', { class: 'dash' }, '—')),
       // Every client has either a PM or a project coordinator: with no PM, the coordinator's name is shown (the column
       // is headed PM / PC, so no tag is needed).
       col('pm') && el('td', {}, job.clientPm || job.coordinatorName || el('span', { class: 'dash' }, '—')),
@@ -4097,13 +4099,16 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const isEditing = canEdit && (editing.has(key) || contract === null);
   // Part payments count, so this adds what has come in, not just finished lines.
   // booksReceived: what QuickBooks shows as paid on this job's invoices, so the total agrees with the Jobs card.
-  const received = payments.reduce((sum, p) => sum + p.paidCents, 0) + booksReceived;
+  // The lines and QuickBooks hold the same payments once a job is kept in both, so the larger counts, never the sum
+  // (the Jobs list's rule, src/services/project-money.js listMoney); QuickBooks covers only what the lines do not.
+  const onLines = payments.reduce((sum, p) => sum + p.paidCents, 0);
+  const received = Math.max(onLines, booksReceived);
   const owed = payments.reduce((sum, p) => sum + (p.amountCents - p.paidCents), 0);
   // Money the client paid on QuickBooks invoices is not recorded on any line here, yet it is payment of
   // the job: it is laid against the lines in the order they are owed (the payments first, so the deposit
   // is settled first, then change orders). Shown only; nothing is written. Cents per line id.
   const fromBooks = new Map();
-  let booksLeft = booksReceived;
+  let booksLeft = Math.max(booksReceived - onLines, 0);
   for (const p of [...payments.filter((x) => !x.isChangeOrder), ...payments.filter((x) => x.isChangeOrder)]) {
     const take = Math.min(Math.max(p.amountCents - p.paidCents, 0), booksLeft);
     if (take > 0) fromBooks.set(p.id, take);

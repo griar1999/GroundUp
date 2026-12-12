@@ -671,3 +671,23 @@ test('report rows: work for everyone on the job, money only with financials.view
   assert.deepEqual([other.contracts, other.lines, other.income, other.costs], [[], [], [], []]);
   assert.equal((await call('bob', 'GET', '/api/reports/work')).body.jobs.length, 0);
 });
+
+test('money recorded on lines and in QuickBooks is counted once on the Jobs list', async () => {
+  // A job kept in both places: QuickBooks shows $10,000 paid and $2,000 owed on its invoice, and the same $10,000 is
+  // recorded on its lines. The list shows $10,000 received (not $20,000) and what the lines still owe.
+  const { db, call } = await setup();
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 0250' })).body;
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 1200000 });
+  await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Contract', amountCents: 1200000 });
+  await call('alice', 'POST', `/api/projects/${job.id}/receipts`, { amountCents: 1000000, receivedOn: '2026-02-13', method: 'check' });
+  await db.query(`INSERT INTO qb_invoices (company_id, project_id, qb_id, txn_date, total_cents, balance_cents) SELECT company_id, id, 'q1', '2026-02-02', 1200000, 200000 FROM projects WHERE id = $1`, [job.id]);
+  const row = (await call('alice', 'GET', '/api/project-money')).body.find((m) => m.projectId === job.id);
+  assert.equal(row.receivedCents, 1000000);
+  assert.equal(row.waitingCents, 200000);
+  // With nothing recorded on its lines, QuickBooks money still counts.
+  const other = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6709' })).body;
+  await db.query(`INSERT INTO qb_invoices (company_id, project_id, qb_id, txn_date, total_cents, balance_cents) SELECT company_id, id, 'q2', '2026-01-01', 500000, 100000 FROM projects WHERE id = $1`, [other.id]);
+  const row2 = (await call('alice', 'GET', '/api/project-money')).body.find((m) => m.projectId === other.id);
+  assert.equal(row2.receivedCents, 400000);
+  assert.equal(row2.waitingCents, 100000);
+});

@@ -2188,3 +2188,6 @@ button.primary, .button.primary, .icon-btn.primary, .pv-btn.primary, .pv-opt.pri
 .head-back .page-name { min-width: 0; }
 .head-back:hover .page-name { text-decoration: underline; text-underline-offset: 3px; }
 .head-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The construction date in the Jobs list sits at the start of its cell (owner, 2026-12-12). */
+.jl-date .jc-date { margin-left: 0; }
+.jl-date .jc-when { display: inline-flex; align-items: center; gap: 2px; }

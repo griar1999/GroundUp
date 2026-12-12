@@ -79,13 +79,19 @@ export async function moneyData(tx) {
          LEFT JOIN LATERAL (SELECT sum(r.amount_cents) AS total FROM payment_receipts r WHERE r.payment_id = y.id) s ON true
         WHERE y.paid_cents - COALESCE(s.total, 0) > 0
        UNION ALL
-       SELECT q.project_id, (q.total_cents - q.balance_cents)::float8, ${DAY('q.txn_date')}, 'books', COALESCE(NULLIF(q.doc_number, ''), 'QuickBooks invoice')
-         FROM qb_invoices q WHERE q.total_cents - q.balance_cents > 0`,
+       -- QuickBooks invoice payments and the payments recorded on a job's lines are the same money once a job is kept in
+       -- both, so QuickBooks adds only what it shows beyond the lines (the Jobs list's rule, project-money.js listMoney).
+       SELECT q.project_id, (sum(q.total_cents - q.balance_cents) - COALESCE(max(t.paid), 0))::float8, ${DAY('min(q.txn_date)')}, 'books',
+              COALESCE(NULLIF(string_agg(NULLIF(q.doc_number, ''), ', '), ''), 'QuickBooks invoice')
+         FROM qb_invoices q
+         LEFT JOIN (SELECT y.project_id, sum(y.paid_cents) AS paid FROM project_payments y GROUP BY y.project_id) t ON t.project_id = q.project_id
+        GROUP BY q.project_id HAVING sum(q.total_cents - q.balance_cents) - COALESCE(max(t.paid), 0) > 0`,
     ),
     rows(
       `SELECT q.project_id AS "projectId", COALESCE(NULLIF(q.doc_number, ''), 'QuickBooks invoice') AS title, q.balance_cents::float8 AS "amountCents",
               ${DAY('q.txn_date')} AS "billedOn"
-         FROM qb_invoices q WHERE q.balance_cents > 0`,
+         -- A job with payment lines says what is still owed itself; QuickBooks balances count only for jobs without.
+         FROM qb_invoices q WHERE q.balance_cents > 0 AND NOT EXISTS (SELECT 1 FROM project_payments y WHERE y.project_id = q.project_id)`,
     ),
     rows(
       `SELECT c.project_id AS "projectId", c.description AS title, c.amount_cents::float8 AS "amountCents", ${DAY('c.cost_date')} AS "date",

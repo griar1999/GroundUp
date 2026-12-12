@@ -1,0 +1,27 @@
+# Security checks for Tectura (owner, 2026-12-12, for the Plaid review's vulnerability questions).
+# On every pull request and every Monday: the packages the app runs on are checked for known vulnerabilities
+# (npm audit, high or critical fails), and the full test suite runs. A failure shows on the pull request and in
+# the repository's Actions tab. Dependabot (turned on in the repository's settings) adds daily package alerts.
+name: Security checks
+on:
+  pull_request:
+  schedule:
+    - cron: '17 15 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Known vulnerabilities in production packages
+        run: npm audit --omit=dev --audit-level=high
+      - name: Test suite
+        run: npm test

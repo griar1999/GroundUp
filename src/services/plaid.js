@@ -76,12 +76,20 @@ export async function listItems(tx, plaid) {
                         FROM plaid_accounts a WHERE a.item_id = i.id), '[]') AS accounts
        FROM plaid_items i ORDER BY i.created_at`,
   )).rows;
-  return { available: plaid !== null, items };
+  return { available: plaid !== null, sandbox: plaid?.sandbox === true, consentText: CONSENT_TEXT, items };
 }
 
-/** A link token for Plaid Link in the browser. */
-export async function linkToken(ctx, plaid) {
+// What the owner agrees to before Plaid opens (the Privacy Policy, public/privacy.html section 3a, says the same).
+export const CONSENT_TEXT = "I authorize Tectura to access and store this account's transactions through Plaid to reconcile our books, as described in the Privacy Policy.";
+
+/**
+ * A link token for Plaid Link in the browser. Refused unless the owner ticked the consent box; each consent is kept in
+ * the audit log with who gave it and when (Plaid's review asks that consent is obtained and recorded).
+ */
+export async function linkToken(tx, ctx, plaid, consent) {
   if (!plaid) throw unavailable();
+  if (consent !== true) throw new HttpError(400, 'consent_required', 'Tick the box to authorize Tectura before connecting a bank.');
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'plaid.consent', target: CONSENT_TEXT.slice(0, 200) });
   return { linkToken: await plaid.linkToken(ctx.userId) };
 }
 

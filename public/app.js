@@ -9778,7 +9778,7 @@ async function quickbooksLinks(redraw) {
       toast(`${done.invoices} invoices · ${done.costs} cost lines`);
       await redraw();
     } catch (err) {
-      button.disabled = false;
+      button.disabled = !agree.checked;
       problem.replaceChildren(notice(err.message, 'error'));
     }
   };
@@ -9927,7 +9927,7 @@ async function plaidScreen(me, c, back) {
   const connect = async (button) => {
     button.disabled = true;
     try {
-      const [{ linkToken }, Plaid] = await Promise.all([api('POST', '/api/plaid/link-token'), linkScript()]);
+      const [{ linkToken }, Plaid] = await Promise.all([api('POST', '/api/plaid/link-token', { consent: agree.checked }), linkScript()]);
       Plaid.create({
         token: linkToken,
         onSuccess: async (publicToken) => {
@@ -9937,7 +9937,7 @@ async function plaidScreen(me, c, back) {
           } catch (err) { toast(err.message); }
           redraw();
         },
-        onExit: () => { button.disabled = false; },
+        onExit: () => { button.disabled = !agree.checked; },
       }).open();
     } catch (err) {
       button.disabled = false;
@@ -9960,7 +9960,10 @@ async function plaidScreen(me, c, back) {
       try { await api('DELETE', `/api/plaid/items/${it.id}`); } catch (err) { toast(err.message); }
       redraw();
     } }));
-  const connectButton = data.available && el('button', { type: 'button', class: 'primary', onclick: (e) => connect(e.currentTarget) }, data.items.length ? 'Connect another bank or card' : 'Connect a bank');
+  // The owner's consent comes first (recorded by the server); Connect stays off until the box is ticked.
+  const agree = el('input', { type: 'checkbox', onchange: () => { if (connectButton) connectButton.disabled = !agree.checked; } });
+  const consent = data.available && el('label', { class: 'check pl-consent' }, agree, el('span', {}, data.consentText.replace('Privacy Policy.', ''), el('a', { href: '/privacy.html#3a', target: '_blank', rel: 'noopener' }, 'Privacy Policy'), '.'));
+  const connectButton = data.available && el('button', { type: 'button', class: 'primary', disabled: true, onclick: (e) => connect(e.currentTarget) }, data.items.length ? 'Connect another bank or card' : 'Connect a bank');
   show(
     header(c.label, me, back),
     nav('settings'),
@@ -9970,6 +9973,8 @@ async function plaidScreen(me, c, back) {
         !data.available && notice('The bank feed is waiting on the Plaid account. Once its keys are added, Connect a bank appears here.'),
         problem,
         data.items.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Connected banks' }, data.items.map(item)),
+        data.sandbox && data.available && notice('Test mode: banks connected here are Plaid test banks. Their made-up transactions go to their own "Sandbox ·" account in Reconcile and are never matched.'),
+        consent,
         connectButton && el('div', { class: 'row' }, connectButton))),
   );
 }

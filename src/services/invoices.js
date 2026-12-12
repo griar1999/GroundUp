@@ -224,13 +224,14 @@ async function figures(sys, companyId, { projectId, paymentId, jobName }) {
   const changes = lines.filter((l) => l.isChangeOrder);
   const sum = (list) => list.reduce((total, l) => total + l.amountCents, 0);
   const totalCents = contract ?? sum(lines);
-  // Paid on the job: what is recorded on its lines here, and what the client paid on QuickBooks invoices
-  // (a deposit invoiced and paid there before the job's lines existed). The Money tab adds the two the same way.
+  // Paid on the job: what is recorded on its lines here, or what the client paid on QuickBooks invoices, whichever is
+  // larger. Both hold the same payments once a job is kept in both places, so they are never added (the Money tab and
+  // the Jobs list follow the same rule, src/services/project-money.js listMoney).
   const inBooks = (await sys.query('SELECT COALESCE(sum(total_cents - balance_cents), 0)::float8 AS cents FROM qb_invoices WHERE company_id = $1 AND project_id = $2', [companyId, projectId])).rows[0].cents;
   return {
     lines: [{ product: 'Contract', description: jobName, amountCents: totalCents - sum(changes) }, ...changes.flatMap((l) => rowsOf(l, 'Change Order'))],
     totalCents,
-    paidCents: Math.min(totalCents, lines.reduce((total, l) => total + l.paidCents, 0) + inBooks),
+    paidCents: Math.min(totalCents, Math.max(lines.reduce((total, l) => total + l.paidCents, 0), inBooks)),
   };
 }
 

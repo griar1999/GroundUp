@@ -9825,6 +9825,7 @@ async function connectionScreen(me, provider) {
   const c = linked.find((x) => x.provider === provider);
   // "failed" is where a sign-in that did not complete comes back to.
   if (!c) return show(header('Connections', me, back), nav('settings'), el('main', { class: 'main' }, provider === 'failed' && notice('That sign-in could not be completed. Try again.', 'error'), connectionsPanel(linked)));
+  if (provider === 'plaid') return plaidScreen(me, c, back);
   const problem = el('div', {});
   // Formatted options (the signature) are written in a rich text box, kept here by key.
   const rich = {};
@@ -9905,6 +9906,73 @@ async function connectionScreen(me, provider) {
   );
 }
 
+
+/**
+ * Settings > Connections > Plaid: the bank feed (owner, 2026-12-12; src/services/plaid.js). "Connect a bank" opens
+ * Plaid Link, Plaid's own window loaded from cdn.plaid.com (allowed for scripts and frames in public/_headers), where
+ * the bank sign-in happens; Tectura only receives a one-time token (POST /api/plaid/items). Each bank shows its
+ * accounts, the Reconcile account each feeds, when it last synced and any problem, with Sync now and Disconnect.
+ */
+async function plaidScreen(me, c, back) {
+  const data = await api('GET', '/api/plaid');
+  const problem = el('div', {});
+  const redraw = () => plaidScreen(me, c, back);
+  const linkScript = () => new Promise((resolve, reject) => {
+    if (window.Plaid) return resolve(window.Plaid);
+    const tag = el('script', { src: 'https://cdn.plaid.com/link/v2/stable/link-initialize.js' });
+    tag.addEventListener('load', () => resolve(window.Plaid));
+    tag.addEventListener('error', () => reject(new Error('Plaid could not be loaded. Check your connection and try again.')));
+    document.head.append(tag);
+  });
+  const connect = async (button) => {
+    button.disabled = true;
+    try {
+      const [{ linkToken }, Plaid] = await Promise.all([api('POST', '/api/plaid/link-token'), linkScript()]);
+      Plaid.create({
+        token: linkToken,
+        onSuccess: async (publicToken) => {
+          try {
+            const made = await api('POST', '/api/plaid/items', { publicToken });
+            toast(made.added ? `Bank connected · ${made.added} transactions added to Reconcile` : 'Bank connected');
+          } catch (err) { toast(err.message); }
+          redraw();
+        },
+        onExit: () => { button.disabled = false; },
+      }).open();
+    } catch (err) {
+      button.disabled = false;
+      problem.replaceChildren(notice(err.message, 'error'));
+    }
+  };
+  const item = (it) => el('li', { class: 'line pl-item' },
+    el('div', { class: 'what' },
+      el('b', {}, it.institution || 'Bank'),
+      ...it.accounts.map((a) => el('span', {}, `${a.name} ••${a.mask}${a.reconAccount ? ` → Reconcile: ${a.reconAccount}` : ''}`)),
+      el('span', { class: 'meta' }, it.lastSynced ? `Last synced ${it.lastSynced}` : 'Not synced yet'),
+      it.lastError && notice(it.lastError, 'error')),
+    iconButton('refresh', `Sync ${it.institution || 'bank'} now`, { onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      try { const r = await api('POST', `/api/plaid/items/${it.id}/sync`); toast(r.added ? `${r.added} new transactions in Reconcile` : 'Up to date'); } catch (err) { toast(err.message); }
+      redraw();
+    } }),
+    iconButton('trash', `Disconnect ${it.institution || 'bank'}`, { onclick: async () => {
+      if (!confirm(`Disconnect ${it.institution || 'this bank'}? Transactions already in Reconcile stay.`)) return;
+      try { await api('DELETE', `/api/plaid/items/${it.id}`); } catch (err) { toast(err.message); }
+      redraw();
+    } }));
+  const connectButton = data.available && el('button', { type: 'button', class: 'primary', onclick: (e) => connect(e.currentTarget) }, data.items.length ? 'Connect another bank or card' : 'Connect a bank');
+  show(
+    header(c.label, me, back),
+    nav('settings'),
+    el('main', { class: 'main narrow' },
+      el('section', { class: 'card', 'aria-label': c.label },
+        el('div', { class: 'head' }, el('div', { class: 'row' }, serviceMark(c), el('h2', {}, 'Bank feed')), el('span', { class: data.items.length ? 'chip ok' : 'chip' }, data.items.length ? 'Connected' : 'Not connected')),
+        !data.available && notice('The bank feed is waiting on the Plaid account. Once its keys are added, Connect a bank appears here.'),
+        problem,
+        data.items.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Connected banks' }, data.items.map(item)),
+        connectButton && el('div', { class: 'row' }, connectButton))),
+  );
+}
 
 // --- Reconcile ----------------------------------------------------------------
 // More -> Reconcile and one statement's screen (GET /api/reconcile,

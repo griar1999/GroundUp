@@ -2248,3 +2248,21 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
    Description squeezed it to two letters wide); only Description wraps. */
 .inv-lines th:first-child, .inv-lines td:first-child { white-space: nowrap; overflow-wrap: normal; width: 1%; padding-right: var(--sp-3); }
 .inv-lines td[data-label="Description"] { overflow-wrap: break-word; }
+
+/* Period bar (Reports, Money out, Statement): kinds of period in one segmented row, then
+   ‹ period › arrows. Tapping the period name switches to From–To dates. Every control is
+   44px or taller so it is easy to hit on a phone, and the row never runs wider than 320px. */
+.pb { display: grid; gap: var(--sp-2); padding: var(--sp-2); flex: 1 1 100%; min-width: 0; }
+.pb-kinds { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.pb-kind { min-width: 0; min-height: 44px; padding: 0 var(--sp-1); border: 0; border-radius: 0; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.pb-kind + .pb-kind { border-left: 1px solid var(--border); }
+.pb-kind[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.pb-kind:focus-visible { outline-offset: -3px; }
+.pb-step { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-1); min-width: 0; }
+.pb-step .pb-arrow { flex: none; width: 48px; height: 48px; min-height: 48px; }
+.pb-step .pb-arrow:disabled { opacity: 0.3; }
+.pb-label { flex: 1 1 auto; min-width: 0; min-height: 48px; border: 0; background: none; color: inherit; font: inherit; font-size: 18px; font-weight: 700; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 4px; cursor: pointer; overflow-wrap: anywhere; }
+.pb-custom { flex: 1 1 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); min-width: 0; }
+.pb .rp-date { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 44px; background: var(--surface); }
+.pb .rp-date input { min-height: 32px; min-width: 0; max-width: 150px; border: 0; background: none; font: inherit; color: inherit; }
+.pb-label.static { display: flex; align-items: center; justify-content: center; text-decoration: none; cursor: default; }

@@ -6684,7 +6684,8 @@ const CLIENT_FOLDERS = { w9: 'W-9', lien: 'Lien notices', other: 'Other' };
 // Only people with financials.view get here (the menu and the server both check).
 // Amounts are cents; the screen shows whole dollars. The period is by each
 // payment's own day.
-const outView = { mode: 'month', month: null, by: 'category', look: 'all' };
+// period: the period bar's choice (periodBar, owner 2026-12-12).
+const outView = { period: { unit: 'month', offset: 0, from: '', to: '' }, by: 'category', look: 'all' };
 // The splits, in the order of the chips.
 const OUT_SPLITS = [['category', 'Category'], ['job', 'Job'], ['person', 'Person'], ['merchant', 'Merchant'], ['month', 'Month']];
 // What makes a payment "not explained" (the red figure). A missing receipt is listed too, but is not counted in it.
@@ -6696,14 +6697,14 @@ async function moneyOutScreen(me, split, key) {
   const jobs = new Map(work.jobs.map((j) => [j.id, j]));
   const now = today();
   const thisMonth = now.slice(0, 7);
-  const ym = outView.month ?? thisMonth;
+  const ym = (periodSpan(outView.period)[0] ?? `${thisMonth}-01`).slice(0, 7);
   const year = Number(now.slice(0, 4));
-  const [from, to] = outView.mode === 'ytd' ? [`${year}-01-01`, now] : outView.mode === 'ly' ? [`${year - 1}-01-01`, `${year - 1}-12-31`] : [`${ym}-01`, `${ym}-31`];
+  const [from, to] = periodSpan(outView.period).map((d, i) => d ?? (i === 0 ? '0000-01-01' : '9999-12-31'));
   const rows = data.rows.filter((r) => r.date && r.date >= from && r.date <= to);
   const whole = (cents) => `${cents < 0 ? '-' : ''}$${Math.abs(Math.round(cents / 100)).toLocaleString()}`;
   const total = (list) => list.reduce((sum, r) => sum + r.amountCents, 0);
   const short = (k) => { const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString(undefined, y === year ? { month: 'long' } : { month: 'short', year: 'numeric' }); };
-  const periodWords = outView.mode === 'ytd' ? 'Year to date' : outView.mode === 'ly' ? 'Last year' : short(ym);
+  const periodWords = periodLabel(outView.period);
   const jobName = (id) => jobs.get(id)?.name ?? 'No job (overhead)';
   // A split is a way to name each payment; Person takes the labor lines only, Merchant everything else.
   const splits = {
@@ -6805,11 +6806,6 @@ async function moneyOutScreen(me, split, key) {
   const groups = [...sumBy(view.of, view.key)];
   const base = total(view.of);
   const open = rows.filter((r) => OUT_OPEN.some((f) => r.flags.includes(f)));
-  const setPeriod = (mode, month) => { outView.mode = mode; if (month) outView.month = month; redraw(); };
-  const months = Array.from({ length: 36 }, (_, i) => { const t = new Date(year, Number(thisMonth.slice(5)) - 1 - i, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`; });
-  const seg = (mode, words) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(outView.mode === mode), onclick: () => setPeriod(mode) }, words);
-  // As on the Dashboard: the month is a plain choice until it is the chosen period; then tapping it opens the list of months.
-  const monthPick = el('select', { 'aria-label': 'Month', onchange: () => setPeriod('month', monthPick.value) }, months.map((k) => el('option', { value: k, selected: k === ym }, monthName(k))));
   const line = ([name, g]) => {
     const bar = el('span', { class: 'jc-bar', 'aria-hidden': 'true' }, el('i', {}));
     bar.firstChild.style.width = `${base > 0 ? Math.min(100, Math.max(0, (g.total / base) * 100)) : 0}%`;
@@ -6822,13 +6818,7 @@ async function moneyOutScreen(me, split, key) {
     el(
       'main',
       { class: 'main' },
-      el(
-        'div',
-        { class: 'db-period', role: 'group', 'aria-label': 'Period' },
-        outView.mode === 'month' ? el('span', { class: 'db-seg pick-over', 'aria-pressed': 'true' }, el('span', {}, short(ym)), monthPick) : seg('month', short(ym)),
-        seg('ytd', 'Year to date'),
-        seg('ly', 'Last year'),
-      ),
+      periodBar(outView.period, redraw),
       el(
         'div',
         { class: 'db-tiles' },
@@ -8346,12 +8336,12 @@ const addDays = (d, n) => { const [y, m, dd] = d.split('-').map(Number); const t
 const OVER_LABEL = /^(complete|completed|done|closed|cancel+ed|lost)$/i;
 
 // What the Reports screen is filtered to, kept while moving between reports.
-// period: a PERIODS key, 'm:YYYY-MM' for one chosen month, or 'custom' with from/to (YYYY-MM-DD) for a date range.
-const reportsView = { period: 'month', status: '', from: '', to: '' };
-const PERIODS = { month: 'This month', lastMonth: 'Last month', quarter: 'This quarter', year: 'This year', lastYear: 'Last year', all: 'All time' };
+// period: { unit, offset, from, to } for the period bar; see periodSpan. Offset counts units back from now (0 = current).
+const reportsView = { period: { unit: 'month', offset: 0, from: '', to: '' }, status: '' };
 
 /** The first and last day of a period, or nulls for "all time". Days are the reader's own calendar days. */
 function periodRange(key) {
+  if (key && typeof key === 'object') return periodSpan(key);
   const now = new Date();
   const iso = (y, m, d) => { const t = new Date(y, m, d); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
   const y = now.getFullYear();
@@ -8364,25 +8354,69 @@ function periodRange(key) {
   // One chosen month (owner, 2026-12-11), and a custom range (either end may be left open).
   const one = /^m:(\d{4})-(\d{2})$/.exec(key ?? '');
   if (one) return [iso(Number(one[1]), Number(one[2]) - 1, 1), iso(Number(one[1]), Number(one[2]), 0)];
-  if (key === 'custom') return [reportsView.from || '0000-01-01', reportsView.to || '9999-12-31'];
   return [null, null];
 }
 
-/** The period choices: the fixed ones, then each of the last 24 months, then a custom range. */
-function periodOptions() {
+// --- The period bar (owner, 2026-12-12: "make it more efficient") -------------------------------------------------
+// Always on screen, no menu: Month · Quarter · YTD · Year · All picks the kind of period in one tap, and ‹ › steps back
+// or forward one of them per tap (last month is one tap). Tapping the date itself opens From–To for an unusual range.
+// Used by Reports, Money out (units given per screen) and, month only, Statement. A period is
+// { unit: 'month'|'quarter'|'ytd'|'year'|'all'|'custom', offset: 0 now, -1 the one before, …, from, to (custom days) }.
+const isoDay = (y, m, d) => { const t = new Date(y, m, d); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+
+/** The first and last day of a period (the reader's calendar days), or nulls for all time. */
+function periodSpan(p) {
   const now = new Date();
-  const months = Array.from({ length: 24 }, (_, i) => { const t = new Date(now.getFullYear(), now.getMonth() - i, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`; });
-  return [...Object.entries(PERIODS), ...months.map((k) => [`m:${k}`, monthName(k)]), ['custom', 'Custom dates…']];
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const o = p.offset || 0;
+  if (p.unit === 'month') return [isoDay(y, m + o, 1), isoDay(y, m + o + 1, 0)];
+  if (p.unit === 'quarter') { const q = m - (m % 3) + 3 * o; return [isoDay(y, q, 1), isoDay(y, q + 3, 0)]; }
+  if (p.unit === 'year') return [isoDay(y + o, 0, 1), isoDay(y + o, 11, 31)];
+  // Year to date steps back by years to the same day: "2025 to Dec 12".
+  if (p.unit === 'ytd') return [isoDay(y + o, 0, 1), isoDay(y + o, m, now.getDate())];
+  if (p.unit === 'custom') return [p.from || '0000-01-01', p.to || '9999-12-31'];
+  return [null, null];
 }
 
-/** How the chosen period reads on its chip. */
+/** How a period reads in the bar. */
+function periodLabel(p) {
+  const [from, to] = periodSpan(p);
+  if (p.unit === 'all') return 'All time';
+  // Always with the year, so stepping back across January stays clear.
+  if (p.unit === 'month') return new Date(`${from}T12:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  if (p.unit === 'quarter') return `Q${Math.floor(Number(from.slice(5, 7)) / 3) + 1} ${from.slice(0, 4)}`;
+  if (p.unit === 'year') return from.slice(0, 4);
+  if (p.unit === 'ytd') return p.offset ? `${from.slice(0, 4)} to ${day(to).replace(/,? \d{4}$/, '')}` : 'Year to date';
+  const f = p.from && day(p.from); const t = p.to && day(p.to);
+  return f && t ? `${f} – ${t}` : f ? `From ${f}` : t ? `Until ${t}` : 'Custom dates';
+}
+
+/**
+ * The period bar. p is changed in place and onChange() redraws. units are the kinds offered (in order); with a single
+ * unit the kind row is left out and only ‹ date › shows.
+ */
+function periodBar(p, onChange, units = ['month', 'quarter', 'ytd', 'year', 'all']) {
+  const WORDS = { month: 'Month', quarter: 'Quarter', ytd: 'YTD', year: 'Year', all: 'All' };
+  const set = (changes) => { Object.assign(p, changes); onChange(); };
+  const kinds = units.length > 1 && el('div', { class: 'pb-kinds', role: 'group', 'aria-label': 'Range' }, units.map((u) =>
+    el('button', { type: 'button', class: 'pb-kind', 'aria-pressed': String(p.unit === u), onclick: () => set({ unit: u, offset: 0 }) }, WORDS[u])));
+  const stepping = p.unit !== 'all' && p.unit !== 'custom';
+  const arrow = (dir) => iconButton(dir < 0 ? 'left' : 'chevRight', dir < 0 ? 'Earlier' : 'Later', { class: 'pb-arrow', disabled: !stepping || (dir > 0 && (p.offset || 0) >= 0), onclick: () => set({ offset: (p.offset || 0) + dir }) });
+  // Tapping the date opens From–To, starting from the period shown.
+  // A month-only bar (Statement) has no From–To, so its period name is plain text there.
+  const label = units.length === 1 ? el('b', { class: 'pb-label static' }, periodLabel(p)) : p.unit === 'custom'
+    ? el('span', { class: 'pb-custom' },
+      el('label', { class: 'pill rp-date' }, 'From', el('input', { type: 'date', value: p.from, 'aria-label': 'From', onchange: (e) => set({ from: e.target.value }) })),
+      el('label', { class: 'pill rp-date' }, 'To', el('input', { type: 'date', value: p.to, 'aria-label': 'To', onchange: (e) => set({ to: e.target.value }) })))
+    : el('button', { type: 'button', class: 'pb-label', 'aria-label': `${periodLabel(p)}: choose dates`, onclick: () => { const [f, t] = periodSpan(p); set({ unit: 'custom', from: f ?? '', to: t ?? today() }); } }, periodLabel(p));
+  return el('div', { class: 'card pb', role: 'group', 'aria-label': 'Period' }, kinds, el('div', { class: 'pb-step' }, p.unit !== 'custom' && arrow(-1), label, p.unit !== 'custom' && arrow(1)));
+}
+
+
+/** How the chosen period reads (the Reports headings and downloads use it). */
 function periodWords() {
-  if (reportsView.period === 'custom') {
-    const f = reportsView.from && day(reportsView.from);
-    const t = reportsView.to && day(reportsView.to);
-    return f && t ? `${f} – ${t}` : f ? `From ${f}` : t ? `Until ${t}` : 'Custom dates';
-  }
-  return periodOptions().find(([v]) => v === reportsView.period)?.[1] ?? 'This month';
+  return periodLabel(reportsView.period);
 }
 
 /** Loads the rows both screens work from. Money is null for people who may not see it. */
@@ -8530,23 +8564,11 @@ function reportFilters(labels, redraw) {
   return el(
     'div',
     { class: 'rp-filters' },
-    periodPick(redraw),
+    periodBar(reportsView.period, redraw),
     pick('Status', reportsView.status, [['', 'All statuses'], ...byLabel(ofKind(labels, 'group')).map((g) => [g.id, g.label])], (v) => { reportsView.status = v; }),
-    // A custom range shows its two dates right here, each opening its own date picker.
-    reportsView.period === 'custom' && el('label', { class: 'pill rp-date' }, 'From', el('input', { type: 'date', value: reportsView.from, 'aria-label': 'From', onchange: (e) => { reportsView.from = e.target.value; redraw(); } })),
-    reportsView.period === 'custom' && el('label', { class: 'pill rp-date' }, 'To', el('input', { type: 'date', value: reportsView.to, 'aria-label': 'To', onchange: (e) => { reportsView.to = e.target.value; redraw(); } })),
   );
 }
 
-/** The period chip: one list with the usual periods, each of the last 24 months, and Custom dates. */
-function periodPick(redraw) {
-  const select = el('select', { 'aria-label': 'Period', onchange: () => {
-    reportsView.period = select.value;
-    if (select.value === 'custom' && !reportsView.from && !reportsView.to) { const [f, t] = periodRange('month'); reportsView.from = f; reportsView.to = t; }
-    redraw();
-  } }, periodOptions().map(([v, words]) => el('option', { value: v, selected: v === reportsView.period }, words)));
-  return el('span', { class: 'pill pick-over' }, el('span', {}, periodWords()), select);
-}
 
 /** Saves a report as a .csv file, which Excel and Google Sheets open. Made in the browser; nothing is stored. */
 function downloadCsv(title, lines) {
@@ -10090,6 +10112,14 @@ async function statementDeposits(me) {
   );
 }
 
+/** Statement's month as a month-only period bar: reconView.month ("YYYY-MM") <-> months back from now. */
+function statementMonthBar(redraw) {
+  const now = new Date();
+  const [y, m] = reconView.month.split('-').map(Number);
+  const p = { unit: 'month', offset: (y - now.getFullYear()) * 12 + (m - 1 - now.getMonth()) };
+  return periodBar(p, () => { reconView.month = periodSpan(p)[0].slice(0, 7); redraw(); }, ['month']);
+}
+
 /**
  * Money > Statement > Month-end: what is still open for a month (last month first), as a checklist; each line opens its
  * record, and an empty list means the month is done. GET /api/money/month-end (src/services/accounting.js).
@@ -10110,7 +10140,7 @@ async function statementMonthEnd(me, months) {
     el('main', { class: 'main' },
       statementViews(me),
       el('div', { class: 'row' },
-        el('select', { class: 'month-pick', 'aria-label': 'Month', onchange: (e) => { reconView.month = e.target.value; reconcileScreen(me); } }, months.map((x) => el('option', { value: x, selected: x === reconView.month }, monthName(x)))),
+        statementMonthBar(() => reconcileScreen(me)),
         el('span', { class: 'spacer' }),
         el('span', { class: m.done ? 'chip ok' : 'chip warn' }, m.done ? `${monthName(m.month)} is done` : `${m.items.filter((i) => i.count).length} of ${m.items.length} open`)),
       ...m.items.map(item)),
@@ -10334,7 +10364,7 @@ async function reconcileScreen(me) {
       el(
         'div',
         { class: 'row' },
-        el('select', { class: 'month-pick', 'aria-label': 'Month', onchange: (e) => { reconView.month = e.target.value; redraw(); } }, months.map((m) => el('option', { value: m, selected: m === reconView.month }, monthName(m)))),
+        statementMonthBar(redraw),
         el('span', { class: 'spacer' }),
         canEdit && !reconView.adding && iconButton('up', 'Upload a statement', { onclick: () => { reconView.adding = true; redraw(); } }),
       ),

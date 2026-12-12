@@ -2244,3 +2244,7 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { font-size: 16px !important; }
 }
 .inv-note { display: block; margin-top: var(--sp-1); color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+/* The invoice's "Product or service" column keeps its words whole (owner, 2026-12-12: on an iPad a long item note in
+   Description squeezed it to two letters wide); only Description wraps. */
+.inv-lines th:first-child, .inv-lines td:first-child { white-space: nowrap; overflow-wrap: normal; width: 1%; padding-right: var(--sp-3); }
+.inv-lines td[data-label="Description"] { overflow-wrap: break-word; }

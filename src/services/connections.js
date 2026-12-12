@@ -634,6 +634,7 @@ export async function listConnections(tx, ctx, connectors) {
             (SELECT COALESCE(NULLIF(u.full_name, ''), u.email) FROM users u WHERE u.id = c.connected_by) AS "connectedBy"
        FROM connections c`,
   );
+  const plaidBanks = ctx.permissions.includes('connections.manage') ? (await tx.query('SELECT count(*)::int AS n FROM plaid_items')).rows[0].n : 0;
   return Object.entries(PROVIDERS)
     .filter(([provider]) => mayUse(ctx, provider))
     .map(([provider, p]) => {
@@ -644,7 +645,8 @@ export async function listConnections(tx, ctx, connectors) {
         group: p.group,
         personal: p.personal === true,
         available: connectors.app(provider) !== null,
-        connected: Boolean(row?.connectedOn),
+        // The bank feed keeps its banks in plaid_items (src/services/plaid.js), not in a connection row.
+        connected: provider === 'plaid' ? plaidBanks > 0 : Boolean(row?.connectedOn),
         accountLabel: row?.accountLabel ?? null,
         connectedOn: row?.connectedOn ?? null,
         connectedBy: row?.connectedBy ?? null,

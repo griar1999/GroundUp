@@ -27,6 +27,7 @@
 
 import { Hono } from 'hono';
 import { withTenant, withSystem } from './db/tenant.js';
+import * as bankFeed from './services/plaid.js';
 import { HttpError } from './errors.js';
 import { effectivePermissions } from './permissions.js';
 import { getCompany, loadIdentity, signUpCompany, updateCompany, saveLogo, removeLogo, readLogo, MAX_LOGO_BYTES } from './services/companies.js';
@@ -95,7 +96,7 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true }) {
+export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true, plaid = null }) {
   // Text alerts (src/services/sms.js). text() never throws and never holds up what caused it for long:
   // the thing that happened is already saved when it is called.
   const text = (companyId, kind, about) => sms.notify({ db, texter }, companyId, kind, about);
@@ -1487,6 +1488,38 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     if (!ctx.permissions.includes('settings.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     return c.json(await sheets.importChecks({ db, connectors }, ctx.companyId, ctx.userId));
   });
+  // --- Bank feed through Plaid (src/services/plaid.js) ------------------------------------------------
+  // Owners only (connections.manage); the bank sign-in itself happens in Plaid's window, never here.
+  const syncPlaid = async (companyId, itemId) => {
+    try {
+      return await withSystem(db, (sys) => bankFeed.syncItem(sys, companyId, itemId, plaid, connectors));
+    } catch (err) {
+      await withSystem(db, (sys) => sys.query('UPDATE plaid_items SET last_error = $3 WHERE company_id = $1 AND id = $2', [companyId, itemId, String(err.message).slice(0, 300)])).catch(() => {});
+      throw err;
+    }
+  };
+  app.get('/api/plaid', tenant('connections.manage', (c, tx) => bankFeed.listItems(tx, plaid)));
+  app.post('/api/plaid/link-token', tenant('connections.manage', (c, tx, ctx) => bankFeed.linkToken(ctx, plaid)));
+  // Connect, then the first sync in its own transaction (never one inside the other).
+  app.post('/api/plaid/items', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('connections.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const body = await jsonBody(c);
+    const id = await withTenant(db, ctx, (tx) => bankFeed.connectItem(tx, ctx, plaid, connectors, body?.publicToken));
+    const added = await syncPlaid(ctx.companyId, id).catch(() => 0);
+    return c.json({ id, added });
+  });
+  app.post('/api/plaid/items/:id/sync', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('connections.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const id = idParam(c, 'plaid_not_found');
+    // The item must be this company's, seen through the company's own rules first.
+    const mine = await withTenant(db, ctx, async (tx) => (await tx.query('SELECT 1 FROM plaid_items WHERE id = $1', [id])).rows.length > 0);
+    if (!mine) throw new HttpError(404, 'plaid_not_found');
+    return c.json({ added: await syncPlaid(ctx.companyId, id) });
+  });
+  app.delete('/api/plaid/items/:id', tenant('connections.manage', (c, tx, ctx) => bankFeed.removeItem(tx, ctx, plaid, connectors, idParam(c, 'plaid_not_found'))));
+
   app.get('/api/connections', tenant(connectionPeople, (c, tx, ctx) => connections.listConnections(tx, ctx, connectors)));
   app.put('/api/connections/:provider', tenant(connectionPeople, async (c, tx, ctx) => connections.saveSettings(tx, ctx, c.req.param('provider'), await jsonBody(c))));
   app.post('/api/connections/:provider/connect', async (c) => {

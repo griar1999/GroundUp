@@ -60,6 +60,8 @@ import { bidInviteEmail } from './services/email.js';
 import { companyMailer } from './services/companymail.js';
 import { createTexter, runDailyTexts } from './services/sms.js';
 import { syncAll } from './services/quickbooks.js';
+import { createPlaid, syncAll as syncBankFeeds } from './services/plaid.js';
+import { withSystem } from './db/tenant.js';
 import { r2Storage } from './services/storage.js';
 
 export default {
@@ -70,7 +72,7 @@ export default {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const textCodes = createTextCodes(env);
       const auth = createAuth({ db, workos, textCodes });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1' });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1', plaid: createPlaid(env) });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());
@@ -98,6 +100,8 @@ export default {
       // Check registers kept in Google Sheets are read in daily too.
       console.log(`Checks read from Google Sheets: ${await importAll({ db, connectors: createConnectors(env) })}`);
       console.log(`QuickBooks companies synced: ${await syncAll({ db, connectors: createConnectors(env) })}`);
+      // The bank feed (src/services/plaid.js): new bank and card transactions into Reconcile, matched like statements.
+      console.log(`Bank feed lines added: ${await syncBankFeeds({ db, plaid: createPlaid(env), connectors: createConnectors(env), withSystem })}`);
     } finally {
       ctx.waitUntil(db.end());
     }

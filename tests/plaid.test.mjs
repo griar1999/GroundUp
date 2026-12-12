@@ -1,0 +1,110 @@
+// tests/plaid.test.mjs
+// The bank feed (src/services/plaid.js, /api/plaid, db/migrations/0064_plaid.sql) against a fake Plaid: connecting a
+// bank ties its account to the company's Reconcile account and keeps the token sealed; a sync adds only months after
+// the last uploaded statement, skips pending ones, never adds a transaction twice, follows Plaid's changes and removals
+// unless a line was already matched, and only owners may use it. Run with `npm test`.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb, testApp, person } from './helpers.mjs';
+import { createConnectors } from '../src/services/connections.js';
+import { createPlaid } from '../src/services/plaid.js';
+
+const KEY = Buffer.from(new Uint8Array(32).fill(7)).toString('base64');
+
+function fakePlaid() {
+  const seen = [];
+  const state = { pages: [] };
+  const fetchFn = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const path = new URL(url).pathname;
+    seen.push({ path, body });
+    const ok = (data) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (path === '/link/token/create') return ok({ link_token: 'link-sandbox-1' });
+    if (path === '/item/public_token/exchange') return ok({ access_token: 'access-sandbox-secret', item_id: 'item-1' });
+    if (path === '/accounts/get') return ok({ item: { institution_id: 'ins_1' }, accounts: [{ account_id: 'acc-chk', name: 'Checking', mask: '4784', type: 'depository' }] });
+    if (path === '/institutions/get_by_id') return ok({ institution: { name: 'Bank of the Sierra' } });
+    if (path === '/transactions/sync') return ok(state.pages.shift() ?? { added: [], modified: [], removed: [], next_cursor: body.cursor ?? 'c0', has_more: false });
+    if (path === '/item/remove') return ok({});
+    return new Response('{}', { status: 404 });
+  };
+  return { seen, state, plaid: createPlaid({ PLAID_CLIENT_ID: 'cid', PLAID_SECRET: 'sec', PLAID_ENV: 'sandbox' }, fetchFn) };
+}
+
+async function setup() {
+  const db = await freshDb();
+  const fake = fakePlaid();
+  const connectors = createConnectors({ CONNECTIONS_KEY: KEY });
+  const { call } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam') }, { connectors, plaid: fake.plaid });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Elite Construction' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'pam@example.com', role: 'office' })).body;
+  await call('pam', 'POST', '/api/invitations/accept', { token: inv.token });
+  return { db, call, fake };
+}
+
+test('bank feed: connect, sync after the last statement, no doubles, changes and removals, owners only', async () => {
+  const { db, call, fake } = await setup();
+  // The company's bank account with its uploaded November statement.
+  const account = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Bank of the Sierra', kind: 'bank' })).body;
+  await call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-11', fileName: 'nov.pdf', rows: [{ date: '2026-11-20', description: 'HOME DEPOT', amountCents: -12000 }] });
+
+  assert.equal((await call('pam', 'POST', '/api/plaid/link-token')).status, 403, 'office cannot connect the bank');
+  assert.equal((await call('alice', 'POST', '/api/plaid/link-token')).body.linkToken, 'link-sandbox-1');
+
+  fake.state.pages.push({
+    added: [
+      { transaction_id: 't-nov', account_id: 'acc-chk', amount: 120, date: '2026-11-20', name: 'HOME DEPOT', pending: false },
+      { transaction_id: 't-dep', account_id: 'acc-chk', amount: -13275.5, date: '2026-12-02', name: 'Mobile Deposit', pending: false },
+      { transaction_id: 't-chk', account_id: 'acc-chk', amount: 2900, date: '2026-12-03', name: 'CHECK 3346', check_number: '3346', pending: false },
+      { transaction_id: 't-pend', account_id: 'acc-chk', amount: 50, date: '2026-12-04', name: 'Pending gas', pending: true },
+    ],
+    modified: [], removed: [], next_cursor: 'c1', has_more: false,
+  });
+  const made = await call('alice', 'POST', '/api/plaid/items', { publicToken: 'public-sandbox-1234567' });
+  assert.equal(made.status, 200);
+  assert.equal(made.body.added, 2, 'only December, not the uploaded November, and not the pending one');
+
+  const list = (await call('alice', 'GET', '/api/plaid')).body;
+  assert.equal(list.available, true);
+  assert.equal(list.items[0].institution, 'Bank of the Sierra');
+  assert.deepEqual(list.items[0].accounts.map((a) => [a.name, a.mask, a.reconAccount]), [['Checking', '4784', 'Bank of the Sierra']], 'tied to the existing account');
+  assert.equal(JSON.stringify(list).includes('access-sandbox-secret'), false, 'the token never reaches the browser');
+  const stored = (await db.query('SELECT token_cipher, sync_cursor FROM plaid_items')).rows[0];
+  assert.equal(stored.token_cipher.includes('access-sandbox'), false, 'the token is sealed in the database');
+  assert.equal(stored.sync_cursor, 'c1');
+
+  const lines = async () => (await db.query(`SELECT l.description, l.amount_cents::float8 AS a, l.check_number, to_char(s.month, 'YYYY-MM') AS m, s.file_name FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id WHERE l.plaid_txn_id IS NOT NULL ORDER BY l.txn_date`)).rows;
+  assert.deepEqual((await lines()).map((l) => [l.description, l.a, l.check_number, l.m, l.file_name]), [
+    ['Mobile Deposit', 1327550, '', '2026-12', 'Bank feed'],
+    ['CHECK 3346', -290000, '3346', '2026-12', 'Bank feed'],
+  ], 'money in is positive, out is negative, under a Bank feed month');
+
+  // A matched line keeps what it was; an unmatched one follows Plaid; a repeat is not added again.
+  await db.query("UPDATE recon_lines SET category = 'Owner money' WHERE plaid_txn_id = 't-dep'");
+  fake.state.pages.push({
+    added: [{ transaction_id: 't-chk', account_id: 'acc-chk', amount: 2900, date: '2026-12-03', name: 'CHECK 3346', pending: false }],
+    modified: [{ transaction_id: 't-chk', account_id: 'acc-chk', amount: 2950, date: '2026-12-03', name: 'CHECK 3346 FIX', pending: false }, { transaction_id: 't-dep', account_id: 'acc-chk', amount: -1, date: '2026-12-02', name: 'changed', pending: false }],
+    removed: [], next_cursor: 'c2', has_more: false,
+  });
+  const id = list.items[0].id;
+  assert.equal((await call('bob', 'POST', `/api/plaid/items/${id}/sync`)).status, 404, 'another company cannot sync it');
+  assert.equal((await call('alice', 'POST', `/api/plaid/items/${id}/sync`)).body.added, 0);
+  assert.deepEqual((await lines()).map((l) => [l.description, l.a]), [['Mobile Deposit', 1327550], ['CHECK 3346 FIX', -295000]]);
+  fake.state.pages.push({ added: [], modified: [], removed: [{ transaction_id: 't-chk' }, { transaction_id: 't-dep' }], next_cursor: 'c3', has_more: false });
+  await call('alice', 'POST', `/api/plaid/items/${id}/sync`);
+  assert.deepEqual((await lines()).map((l) => l.description), ['Mobile Deposit'], 'a removed line goes unless someone explained it');
+
+  assert.equal((await call('alice', 'DELETE', `/api/plaid/items/${id}`)).status, 204);
+  assert.ok(fake.seen.some((s) => s.path === '/item/remove' && s.body.access_token === 'access-sandbox-secret'), 'Plaid is told to forget the access');
+  assert.equal((await call('alice', 'GET', '/api/plaid')).body.items.length, 0);
+  assert.equal((await lines()).length, 1, 'lines already in Reconcile stay');
+});
+
+test('bank feed: not offered without Plaid keys', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice') }, { connectors: createConnectors({ CONNECTIONS_KEY: KEY }) });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Elite Construction' });
+  assert.equal((await call('alice', 'GET', '/api/plaid')).body.available, false);
+  assert.equal((await call('alice', 'POST', '/api/plaid/link-token')).status, 503);
+});

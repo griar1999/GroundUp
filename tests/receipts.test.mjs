@@ -138,10 +138,11 @@ test('receipt items go on a change order at cost plus the markup; the client see
   assert.deepEqual(rx.lines.map((l) => Boolean(l.paymentId)), [true, true, false]);
   assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Again', changeOrder: true, receiptLineIds: two, markupPercent: 10 })).status, 400, 'an item goes on one change order only');
 
-  // The invoice the client opens lists each item with quantity and rate; nothing on it says what the markup or the cost was.
+  // The invoice the client opens has one line for the change order with its items as a note (quantity and name);
+  // nothing on it says what the markup, the cost or each item's price was.
   const out = (await call('alice', 'POST', `/api/payments/${co.id}/invoice`)).body;
   const page = await (await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).json();
-  assert.deepEqual(page.lines, [{ product: 'Change Order', description: 'Thinset mortar 50 lb', qty: 6, rateCents: 2748, amountCents: 16488 }, { product: 'Change Order', description: 'Grout, charcoal 25 lb', qty: 5, rateCents: 3575, amountCents: 17875 }]);
+  assert.deepEqual(page.lines, [{ product: 'Change Order', description: 'Materials · 2 items', note: '6 Thinset mortar 50 lb · 5 Grout, charcoal 25 lb', amountCents: 34363 }]);
   assert.ok(!/markup|costCents/i.test(JSON.stringify(page)), 'no markup and no cost on the public page');
 });
 

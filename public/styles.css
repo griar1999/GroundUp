@@ -2243,3 +2243,4 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 @media (pointer: coarse) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { font-size: 16px !important; }
 }
+.inv-note { display: block; margin-top: var(--sp-1); color: var(--muted); font-size: 12.5px; line-height: 1.5; }

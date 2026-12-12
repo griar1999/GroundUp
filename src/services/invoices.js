@@ -211,10 +211,12 @@ async function figures(sys, companyId, { projectId, paymentId, jobName }) {
        FROM project_payments WHERE company_id = $1 AND project_id = $2 ORDER BY sort_order, created_at`,
     [companyId, projectId],
   )).rows;
-  // A change order priced from receipt items lists each item with its quantity and the rate the client is charged
-  // (cost plus markup; the markup itself is never sent to the client's page). Any other line is one row.
+  // Every line is one row with one charge. A change order priced from receipt items lists its items underneath as a
+  // note, quantity and name only (owner, 2026-12-12: one row per item made invoices very long). No item prices, and
+  // never the markup or the cost, reach the client's page.
+  const qtyWords = (q) => String(Math.round(Number(q) * 100) / 100);
   const rowsOf = (l, product) => (Array.isArray(l.items) && l.items.length > 0
-    ? l.items.map((i) => ({ product, description: i.description, qty: i.qty, rateCents: i.rateCents, amountCents: Math.round(i.qty * i.rateCents) }))
+    ? [{ product, description: `${l.title} · ${l.items.length === 1 ? '1 item' : `${l.items.length} items`}`, note: l.items.map((i) => `${qtyWords(i.qty)} ${i.description}`).join(' · '), amountCents: l.amountCents }]
     : [{ product, description: l.title, amountCents: l.amountCents }]);
   if (paymentId) {
     const line = lines.find((l) => l.id === paymentId);

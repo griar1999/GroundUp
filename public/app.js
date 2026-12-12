@@ -209,8 +209,11 @@ function header(pageName, me, back = null, tag = '') {
     'header',
     { class: 'header' },
     // Inside a job or a client the logo gives way to the way back, as in a phone app.
-    back ? el('a', { class: 'icon-btn', href: back.href, 'aria-label': back.label, title: back.label }, icon('left')) : brand(),
-    pageName && el('h1', { class: 'page-name' }, pageName),
+    // The arrow and the page name are one link back (owner, 2026-12-12), so the whole title is a big target.
+    back
+      ? el('a', { class: 'head-back', href: back.href, 'aria-label': back.label, title: back.label }, el('span', { class: 'icon-btn', 'aria-hidden': 'true' }, icon('left')), pageName && el('h1', { class: 'page-name' }, pageName))
+      : brand(),
+    !back && pageName && el('h1', { class: 'page-name' }, pageName),
     el('span', { class: 'spacer' }),
     // Several companies: the switcher is always visible, no extra menu.
     many &&
@@ -4336,7 +4339,11 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   // The figures are in the strip below; the contract opens from its own figure there.
   // The plus beside the paper plane records money from the client (owner, 2026-12-11): paymentSheet.
   const addPayment = canEdit && contract !== null && el('button', { type: 'button', class: 'primary pay-rec', onclick: () => paymentSheet(job, payments, baseCents, reload) }, 'Record Payment');
-  const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment]);
+  // With the company's milestones set up and no payment lines yet, one tap splits the contract by them. It sits here
+  // because the Payments section stays hidden until the job has lines or a payment (owner, 2026-12-12).
+  const fromMilestones = canEdit && contract !== null && milestones.length > 0 && !payments.some((p) => !p.isChangeOrder) &&
+    el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Milestone Payments');
+  const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment, fromMilestones]);
   // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };
   // Where the job stands, in one strip (the research: owners want this answer first). Change-order lines raise the
@@ -4413,20 +4420,17 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
         if (confirm(`Remove the payment ${how} of ${dollars(g.total)}? The lines it paid go back to unpaid.`)) act(async () => { for (const x of g.rows) await api('DELETE', `/api/receipts/${x.id}`); });
       } }));
   };
+  const showPayments = shares.length > 0 || paidGroups.length > 0 || (canEdit && owed > 0 && receiving.has(job.id));
   const linesCard = contract !== null && el(
     'section',
     { class: 'card', 'aria-label': 'Payments' },
-    el('div', { class: 'fold-sec' }, foldable('Payments', el(
+    // Payments shows once the job has payment lines (milestones or typed) or money received; until then it is hidden
+    // (owner, 2026-12-12), and Milestone Payments sits on the Amount card instead.
+    showPayments && el('div', { class: 'fold-sec' }, foldable('Payments', el(
       'div',
       { class: 'pay-head' },
       el('small', { class: 'jc-lab' }, 'Payments'),
       paidGroups.length > 0 ? el('span', { class: 'pay-sumup' }, `${paidGroups.length} · ${dollars(paidTotal)}`) : shares.length > 0 && el('span', { class: 'pay-sumup' }, `${shares.length} · ${dollars(shareTotal)}`),
-      // With milestones set up, one tap splits the contract by them. Without,
-      // the same spot leads to where they are set up (Settings).
-      canEdit && shares.length === 0 && milestones.length > 0 &&
-        el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Milestone Payments'),
-      canEdit && shares.length === 0 && milestones.length === 0 && session.current.permissions.includes('settings.manage') &&
-        el('a', { class: 'link', href: '#/settings/milestones' }, 'Setup Milestone Payments'),
     )),
     problem,
     // The payment form opens here, right under Record payment (or a billed line's circle, see onTap above), so it is

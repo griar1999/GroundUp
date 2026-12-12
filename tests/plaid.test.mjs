@@ -49,8 +49,12 @@ test('bank feed: connect, sync after the last statement, no doubles, changes and
   const account = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Bank of the Sierra', kind: 'bank' })).body;
   await call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-11', fileName: 'nov.pdf', rows: [{ date: '2026-11-20', description: 'HOME DEPOT', amountCents: -12000 }] });
 
-  assert.equal((await call('pam', 'POST', '/api/plaid/link-token')).status, 403, 'office cannot connect the bank');
-  assert.equal((await call('alice', 'POST', '/api/plaid/link-token')).body.linkToken, 'link-sandbox-1');
+  assert.equal((await call('pam', 'POST', '/api/plaid/link-token', { consent: true })).status, 403, 'office cannot connect the bank');
+  assert.equal((await call('alice', 'POST', '/api/plaid/link-token', {})).status, 400, 'no link without consent');
+  assert.equal((await call('alice', 'POST', '/api/plaid/link-token', { consent: true })).body.linkToken, 'link-sandbox-1');
+  const agreed = (await db.query("SELECT target FROM audit_log WHERE action = 'plaid.consent'")).rows;
+  assert.equal(agreed.length, 1, 'the consent is recorded');
+  assert.match(agreed[0].target, /authorize Tectura to access and store/);
 
   fake.state.pages.push({
     added: [
@@ -106,7 +110,7 @@ test('bank feed: not offered without Plaid keys', async () => {
   const { call } = testApp(db, { alice: person('alice') }, { connectors: createConnectors({ CONNECTIONS_KEY: KEY }) });
   await call('alice', 'POST', '/api/signup', { companyName: 'Elite Construction' });
   assert.equal((await call('alice', 'GET', '/api/plaid')).body.available, false);
-  assert.equal((await call('alice', 'POST', '/api/plaid/link-token')).status, 503);
+  assert.equal((await call('alice', 'POST', '/api/plaid/link-token', { consent: true })).status, 503);
 });
 
 test('bank feed: a sandbox bank gets its own Sandbox account and is never matched to real books', async () => {

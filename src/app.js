@@ -1499,7 +1499,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     }
   };
   app.get('/api/plaid', tenant('connections.manage', (c, tx) => bankFeed.listItems(tx, plaid)));
-  app.post('/api/plaid/link-token', tenant('connections.manage', (c, tx, ctx) => bankFeed.linkToken(ctx, plaid)));
+  app.post('/api/plaid/link-token', tenant('connections.manage', async (c, tx, ctx) => bankFeed.linkToken(tx, ctx, plaid, (await jsonBody(c).catch(() => ({})))?.consent)));
   // Connect, then the first sync in its own transaction (never one inside the other).
   app.post('/api/plaid/items', async (c) => {
     const ctx = await tenantContext(c);

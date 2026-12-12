@@ -7795,7 +7795,9 @@ function documentFields(job, documents, templates, money, payments) {
   const open = payments.filter((p) => p.isChangeOrder && !p.documentId);
   const openCents = open.reduce((sum, p) => sum + p.amountCents, 0);
   const coTitle = `${(`${job.jobNumber ?? ''} ${job.name}`.match(/\d{3,}/) ?? [job.name])[0]} CO${documents.filter((d) => d.kind === 'change_order' && d.status !== 'void').length + 1}`;
-  const lineText = open.flatMap((p) => (Array.isArray(p.items) && p.items.length > 0 ? p.items.map((i) => `- ${i.qty} × ${i.description}: ${dollars(Math.round(i.qty * i.rateCents))}`) : [`- ${p.title}: ${dollars(p.amountCents)}`])).join('\n');
+  // One line per change order with its price; a change order made from receipt items lists them after it, quantity and
+  // name only, as the invoice does (owner, 2026-12-12).
+  const lineText = open.map((p) => `- ${p.title}: ${dollars(p.amountCents)}${Array.isArray(p.items) && p.items.length > 0 ? `\n  (${p.items.map((i) => `${Math.round(Number(i.qty) * 100) / 100} ${i.description}`).join(' · ')})` : ''}`).join('\n');
   // The lines already raised the contract when they were added, so the contract amount is the new total
   // and the amount before this change order is that less the lines.
   const fromLines = (text) => fillAmounts(fillFields(text, { Description: lineText }), openCents, (money?.contractAmountCents ?? openCents) - openCents);
@@ -8228,7 +8230,7 @@ async function invoiceScreen() {
         'table',
         { class: 'inv-lines' },
         el('thead', {}, el('tr', {}, el('th', {}, 'Product or service'), el('th', {}, 'Description'), el('th', { class: 'num' }, 'Qty'), el('th', { class: 'num' }, 'Rate'), el('th', { class: 'num' }, 'Amount'))),
-        el('tbody', {}, inv.lines.map((l) => el('tr', {}, el('td', { 'data-label': 'Product or service' }, el('b', {}, l.product)), el('td', { 'data-label': 'Description' }, l.description), el('td', { class: 'num', 'data-label': 'Qty' }, String(l.qty ?? 1)), el('td', { class: 'num', 'data-label': 'Rate' }, dollars(l.rateCents ?? l.amountCents)), el('td', { class: 'num', 'data-label': 'Amount' }, dollars(l.amountCents))))),
+        el('tbody', {}, inv.lines.map((l) => el('tr', {}, el('td', { 'data-label': 'Product or service' }, el('b', {}, l.product)), el('td', { 'data-label': 'Description' }, l.description, l.note && el('span', { class: 'inv-note' }, l.note)), el('td', { class: 'num', 'data-label': 'Qty' }, String(l.qty ?? 1)), el('td', { class: 'num', 'data-label': 'Rate' }, dollars(l.rateCents ?? l.amountCents)), el('td', { class: 'num', 'data-label': 'Amount' }, dollars(l.amountCents))))),
       ),
       el(
         'div',

@@ -1270,14 +1270,13 @@ input[type="search"] { border-color: transparent; border-radius: 14px; box-shado
 }
 
 /* --- Exactly as the approved design (phones) --------------------------------------------------
-   Jobs: a plain list of cards under the search box, no group headings, no card footer; the
-   card opens the job. Dashboard: larger step rows. Job: plain quick actions, details without
+   Jobs: cards under the search box, no card footer; the card opens the job. Status headings
+   show again (owner, 2026-12-13: group by status, with a chosen section on top). Dashboard: larger step rows. Job: plain quick actions, details without
    icons, schedule and money as two bars. What left the faces lives on the job's own screen. */
 .header { padding-top: calc(16px + env(safe-area-inset-top)); padding-bottom: var(--sp-3); }
 .page-name { font-size: 19px; }
 input[type="search"] { padding-left: 40px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b95a7' stroke-width='2'%3E%3Ccircle cx='11' cy='11' r='6'/%3E%3Cpath d='M20 20l-4-4'/%3E%3C/svg%3E") 12px center / 18px no-repeat; }
 @media (max-width: 899px) {
-  .main.board .jc-sec { display: none; }
   .card.job.jc .jc-foot, .card.job.jc .jc-picks, .card.job.jc .jc-body, .card.job.jc .jc-grip { display: none !important; }
   .card.job.jc { padding-bottom: var(--sp-3); }
   .main.board .groups { gap: var(--sp-3); }
@@ -2303,3 +2302,16 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
   .card.job-glances > .job-glance + .job-glance { margin-top: 0; }
   .card.job-glances > .job-glance:only-child { grid-column: 1 / -1; }
 }
+
+/* Jobs list section order (2026-12-13): the ↑ on each status heading moves that section to the top; on the top
+   section it shows filled (it is the one on top). "Section order…" opens .sec-order, the full list with ↑ ↓. */
+.jc-sec:has(.sec-top) { justify-content: flex-start; gap: var(--sp-2); min-height: 48px; }
+.jc-sec:has(.sec-top) > span:nth-child(2) { color: var(--action-ink); }
+.sec-top { margin-left: auto; width: 44px; height: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.sec-top.on, .sec-top.on:disabled { background: var(--accent); border-color: var(--accent); color: var(--accent-text); opacity: 1; }
+.jb-title .sec-top { margin-left: 0; }
+.sec-order { list-style: none; margin: 0; padding: 0; display: grid; }
+.sec-order li { display: flex; align-items: center; gap: var(--sp-1); min-height: 52px; border-top: 1px solid var(--border); font-size: 16px; }
+.sec-order li:first-child { font-weight: 700; }
+.sec-order .icon-btn { width: 44px; height: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; }
+.sec-order li > span:first-child { flex: 1 1 auto; min-width: 0; }

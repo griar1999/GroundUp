@@ -2341,3 +2341,13 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .due-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-1); }
 .due-chips .filter { justify-content: center; padding: 0 var(--sp-1); min-height: 44px; white-space: nowrap; font-size: 14px; }
 @media (max-width: 399px) { .due-chips .filter { font-size: 13px; } }
+/* Job costs: a vendor or category line is a button that shows its payments below (2026-12-13). */
+button.mo-pick { width: 100%; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+button.mo-pick:last-child { border-bottom: 0; }
+.mo-only { align-items: center; gap: var(--sp-2); }
+.mo-only:empty { display: none; }
+a.db-tag { text-decoration: none; }
+button.mo-pick { display: grid; justify-items: stretch; align-items: stretch; gap: var(--sp-1); padding: var(--sp-3) 0; color: inherit; font-weight: inherit; }
+button.mo-pick .mo-top { display: flex; justify-content: space-between; gap: var(--sp-2); width: 100%; }
+button.mo-pick .jc-bar { width: 100%; }
+button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr); }

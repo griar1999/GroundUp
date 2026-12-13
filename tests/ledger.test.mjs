@@ -87,6 +87,39 @@ test('each payment is counted once: the labor ledger stands for labor checks, th
   assert.equal(countOnce({ labor: [], cards: [], checks: [{ id: 'k', date: '2026-01-15', checkNumber: '', payee: 'P', category: 'Rent', amountCents: 1, projectId: null }], costs: [], books: [] }).rows[0].inBooks, null);
 });
 
+test('a QuickBooks bill and the check or card that paid it count once; a check paying a labor line counts once', () => {
+  // As on UPS 8157 (owner, 2026-12-13): bills entered in QuickBooks, then paid from the register or the card.
+  const J = 'job-8157';
+  const { rows } = countOnce({
+    labor: [{ id: 'l1', date: '2026-04-27', person: 'Mistesh Mistry', rateCents: 0, days: 0, amountCents: 240000, projectId: J, category: 'Admin Pay' }],
+    cards: [{ id: 'c1', date: '2026-01-29', description: 'PACE SUPPLY CORP RHONERT PARK CA', category: 'Materials', projectText: 'UPS8157', hasReceipt: true, amountCents: 294691, projectId: J }],
+    checks: [
+      { id: 'k1', date: '2026-04-10', checkNumber: '3106', payee: 'California Air Systems Inc', category: 'Equipment Expense', amountCents: 4500000, projectId: J },
+      // One check pays a bill entered as two lines.
+      { id: 'k2', date: '2026-04-16', checkNumber: '3117', payee: 'Nor-Cal Fire Protection', category: 'Fire System', amountCents: 986982, projectId: J },
+      // Filed as payroll, but it pays the labor line above.
+      { id: 'k3', date: '2026-04-28', checkNumber: '3137', payee: 'Mitesh Mistry', category: 'Payroll Expense', amountCents: 240000, projectId: J },
+      // Same amount as a bill but on another job, to another vendor: not the same payment.
+      { id: 'k4', date: '2026-03-20', checkNumber: '3200', payee: 'Other Vendor', category: 'Materials', amountCents: 862000, projectId: 'job-other' },
+    ],
+    costs: [],
+    books: [
+      { id: 'bill:439:1', date: '2026-03-19', kind: 'bill', vendor: 'California Air Systems Inc', category: 'Equipment Expense', amountCents: 4500000, projectId: J },
+      { id: 'bill:616:1', date: '2026-04-06', kind: 'bill', vendor: 'Nor-Cal Fire Protection Inc', category: 'Fire System', amountCents: 247721, projectId: J },
+      { id: 'bill:616:2', date: '2026-04-06', kind: 'bill', vendor: 'Nor-Cal Fire Protection Inc', category: 'Fire System', amountCents: 739261, projectId: J },
+      { id: 'bill:122:1', date: '2026-01-28', kind: 'bill', vendor: 'PACE Supply Corp', category: 'Supplies & Materials', amountCents: 294691, projectId: J },
+      { id: 'bill:641:1', date: '2026-03-18', kind: 'bill', vendor: 'JDS Acoustics', category: 'Materials', amountCents: 862000, projectId: J },
+      // A bill paid long after the window stays counted on its own.
+      { id: 'bill:700:1', date: '2025-10-01', kind: 'bill', vendor: 'California Air Systems Inc', category: 'Equipment Expense', amountCents: 4500000, projectId: J },
+    ],
+  });
+  const ids = rows.map((r) => r.id).sort();
+  assert.deepEqual(ids, ['bill:641:1', 'bill:700:1', 'c1', 'k1', 'k2', 'k4', 'l1']);
+  const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(by.k1.inBooks, true, 'the check is marked as in QuickBooks');
+  assert.equal(by.c1.inBooks, true);
+});
+
 test('the tabs come in with the checks, replace themselves on the next read, and only money people see them', async () => {
   const book = { cards: CARDS, labor: LABOR };
   const fakeGoogle = async (url) => {

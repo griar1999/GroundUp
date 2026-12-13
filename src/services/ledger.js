@@ -24,6 +24,19 @@
 //         (Pairing each line with its check by name and amount was tried on
 //         the real books and failed: one check often pays several people, and
 //         QuickBooks splits a check across jobs. So the rule is by category.)
+//       - A QuickBooks bill (a vendor's invoice entered to pay later) and the
+//         register check or card charge that paid it are the same payment
+//         (owner, 2026-12-13: California Air Systems, Nor-Cal Fire, JDS and
+//         others counted twice on UPS 8157). They match when the check or
+//         charge equals the bill's total (all its lines added up: one check
+//         often pays a bill split over several lines), is dated from 5 days
+//         before the bill to 60 days after it, and is on the same job or to
+//         the same vendor (first word of the name). The check or charge is
+//         counted; the bill's lines are not.
+//       - A register check not filed under labor (for example "Payroll
+//         Expense" or "Trash") that pays a labor-ledger line: same person
+//         (same last name and first letter: "Mitesh"/"Mistesh Mistry"), same
+//         amount, within 14 days. The ledger line is counted, the check not.
 //     Pairs are made one to one, so two equal payments stay two.
 //   * What is left of QuickBooks (bills, lines never written in the sheet) is
 //     real spending too and is counted, marked as QuickBooks only.
@@ -69,22 +82,64 @@ export function countOnce({ labor, cards, checks, costs, books }) {
   const take = (test) => { for (const b of freeBooks) if (test(b)) { freeBooks.delete(b); return b; } return null; };
 
   // Register checks against QuickBooks checks: same job, same amount, within 5 days.
-  for (const k of checks) k.inBooks = Boolean(k.projectId && take((b) => b.kind === 'check' && b.projectId === k.projectId && b.amountCents === k.amountCents && b.date && daysApart(b.date, k.date) <= 5));
+  // qb: the QuickBooks entry a payment was matched to, so the screen can open it there.
+  for (const k of checks) { const m = k.projectId ? take((b) => b.kind === 'check' && b.projectId === k.projectId && b.amountCents === k.amountCents && b.date && daysApart(b.date, k.date) <= 5) : null; k.inBooks = Boolean(m); k.qb = m?.id ?? null; }
+
+  // Bills: a register check or card charge that paid a QuickBooks bill (see the rules at the top).
+  const word = (text) => String(text ?? '').toLowerCase().replace(/^the\s+/, '').match(/[a-z0-9]+/)?.[0] ?? '';
+  const billGroups = new Map();
+  for (const b of freeBooks) {
+    if (b.kind !== 'bill') continue;
+    const key = String(b.id).split(':').slice(0, 2).join(':');
+    const g = billGroups.get(key) ?? { lines: [], total: 0, date: b.date, vendor: b.vendor, jobs: new Set() };
+    g.lines.push(b); g.total += b.amountCents; g.jobs.add(b.projectId);
+    if (b.date && (!g.date || b.date < g.date)) g.date = b.date;
+    billGroups.set(key, g);
+  }
+  const payBill = (p, name) => {
+    let best = null;
+    for (const [key, g] of billGroups) {
+      if (g.total !== p.amountCents || !g.date || !p.date) continue;
+      const after = (Date.parse(`${p.date}T00:00:00Z`) - Date.parse(`${g.date}T00:00:00Z`)) / DAY_MS;
+      if (after < -5 || after > 60) continue;
+      const sameJob = Boolean(p.projectId) && g.jobs.has(p.projectId);
+      if (!sameJob && !(word(name) && word(name) === word(g.vendor))) continue;
+      const score = (sameJob ? 0 : 1000) + Math.abs(after);
+      if (!best || score < best.score) best = { key, g, score };
+    }
+    if (!best) return null;
+    billGroups.delete(best.key);
+    for (const line of best.g.lines) freeBooks.delete(line);
+    return best.g.lines[0].id;
+  };
 
   // Labor: the ledger's lines are what is counted. From its first day on, labor checks in the
   // register and labor check/cash lines in QuickBooks are the payments of those lines.
   const laborStart = labor.reduce((min, l) => (min === null || l.date < min ? l.date : min), null);
   const paysLabor = (category, date) => laborStart !== null && /^labou?r\b/i.test(String(category ?? '').trim()) && Boolean(date) && date >= laborStart;
   const freeChecks = new Set(checks.filter((k) => !paysLabor(k.category, k.date)));
+  // A check filed under another category that pays one labor-ledger line: same person, amount, within 14 days.
+  const person = (name) => { const parts = String(name ?? '').toLowerCase().match(/[a-z]+/g) ?? []; return parts.length >= 2 ? `${parts[0][0]} ${parts.at(-1)}` : ''; };
+  const freeLabor = new Set(labor);
+  for (const k of [...freeChecks]) {
+    const who = person(k.payee);
+    if (!who) continue;
+    const line = [...freeLabor].find((l) => l.amountCents === k.amountCents && person(l.person) === who && l.date && k.date && daysApart(l.date, k.date) <= 14);
+    if (line) { freeLabor.delete(line); freeChecks.delete(k); }
+  }
+  // Checks still counted (not labor) that paid a QuickBooks bill.
+  for (const k of freeChecks) if (!k.inBooks) { const bill = payBill(k, k.payee); if (bill) { k.inBooks = true; k.qb = bill; } }
   for (const b of [...freeBooks]) if ((b.kind === 'check' || b.kind === 'cash') && paysLabor(b.category, b.date)) freeBooks.delete(b);
 
   // Card charges against QuickBooks card lines: same amount within 5 days, the same job first.
   for (const c of cards) {
     const near = (b) => b.kind === 'card' && b.amountCents === c.amountCents && b.date && daysApart(b.date, c.date) <= 5;
-    c.inBooks = Boolean(take((b) => near(b) && b.projectId === c.projectId) ?? take(near));
+    const m = take((b) => near(b) && b.projectId === c.projectId) ?? take(near);
+    c.qb = m?.id ?? payBill(c, merchantOf(c.description));
+    c.inBooks = Boolean(c.qb);
   }
 
-  const row = (source, r, more) => ({ source, id: r.id, date: r.date, projectId: r.projectId ?? null, amountCents: r.amountCents, category: tidyCategory(r.category), ...more, inBooks: hasBooks && !more.noBooksTag ? Boolean(more.inBooks) : null, flags: more.flags.filter(Boolean) });
+  const row = (source, r, more) => ({ source, id: r.id, date: r.date, projectId: r.projectId ?? null, amountCents: r.amountCents, category: tidyCategory(r.category), ...more, inBooks: hasBooks && !more.noBooksTag ? Boolean(more.inBooks) : null, qb: more.qb ?? null, flags: more.flags.filter(Boolean) });
   const rows = [
     ...labor.map((l) => row('labor', l, {
       title: l.person,
@@ -103,6 +158,7 @@ export function countOnce({ labor, cards, checks, costs, books }) {
       detail: 'Card',
       jobText: c.projectId || !/\d/.test(c.projectText ?? '') ? '' : c.projectText,
       inBooks: c.inBooks,
+      qb: c.qb,
       // A bucket written in the Project # cell ("Subscription", "Tools") is overhead on purpose; it also names the category when none is written.
       category: tidyCategory(c.category || (c.projectText && !/\d/.test(c.projectText) ? c.projectText : '')),
       flags: [!c.projectId && (!c.projectText || /\d/.test(c.projectText)) && 'nojob', !c.category && !(c.projectText && !/\d/.test(c.projectText)) && 'nocategory', !c.hasReceipt && c.amountCents > 0 && 'noreceipt'],
@@ -112,11 +168,13 @@ export function countOnce({ labor, cards, checks, costs, books }) {
       title: k.payee,
       who: k.payee,
       detail: k.checkNumber ? `Check ${k.checkNumber}` : 'Check',
+      checkNumber: k.checkNumber ?? '',
       inBooks: k.inBooks,
+      qb: k.qb,
       flags: [!k.projectId && 'nojob', !k.category && 'nocategory'],
     })),
     ...costs.map((c) => row('cost', c, { title: c.title, who: c.paidBy || c.title, detail: c.paidBy ? `Paid by ${c.paidBy}` : 'Typed on the job', category: 'Job costs', inBooks: false, flags: [] })),
-    ...[...freeBooks].map((b) => row('books', b, { title: b.vendor || b.category, who: b.vendor || b.category, detail: 'QuickBooks only', inBooks: true, flags: [!b.category && 'nocategory'] })),
+    ...[...freeBooks].map((b) => row('books', b, { title: b.vendor || b.category, who: b.vendor || b.category, detail: 'QuickBooks only', inBooks: true, qb: b.id, flags: [!b.category && 'nocategory'] })),
   ];
   return { rows, books: hasBooks };
 }

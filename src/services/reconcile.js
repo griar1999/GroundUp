@@ -25,6 +25,10 @@ const MAX_CENTS = 100_000_000_000;
 const MAX_ROWS = 3000;
 // How far a statement date may sit from the date in the books.
 const DAYS = 7;
+// A bank may show a check a few days before the date written in the register (owner, 2026-12-13: #3160 was paid on
+// May 19 and is dated May 20 in the sheet).
+const EARLY_DAYS = 5;
+const dayPlus = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 const invalid = (message) => new HttpError(400, 'invalid_request', message);
 const text = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -69,8 +73,10 @@ export async function autoMatch(tx, companyId) {
   )).rows;
   if (lines.length === 0) return 0;
   const checks = (await tx.query(
-    `SELECT c.id, c.check_number AS "checkNumber", c.amount_cents::float8 AS "amountCents", to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.project_id AS "projectId", c.category
-       FROM checks c WHERE c.company_id = $1 AND c.check_number <> '' AND NOT EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id = c.id)`,
+    `SELECT c.id, c.check_number AS "checkNumber", c.amount_cents::float8 AS "amountCents", to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.project_id AS "projectId", c.category,
+            lower(c.payee) AS payee
+       FROM checks c WHERE c.company_id = $1 AND c.check_number <> '' AND NOT EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id = c.id)
+       ORDER BY c.check_date, c.created_at`,
     [companyId],
   )).rows;
   const payments = (await tx.query(
@@ -84,7 +90,15 @@ export async function autoMatch(tx, companyId) {
   for (const line of lines) {
     const set = {};
     if (!line.checkId && line.checkNumber && line.amountCents < 0) {
-      const fits = checks.filter((c) => !usedChecks.has(c.id) && checkKey(c.checkNumber) === checkKey(line.checkNumber) && c.amountCents === -line.amountCents && c.checkDate <= line.txnDate);
+      const latest = dayPlus(line.txnDate, EARLY_DAYS);
+      const same = checks.filter((c) => !usedChecks.has(c.id) && checkKey(c.checkNumber) === checkKey(line.checkNumber) && c.checkDate <= latest);
+      let fits = same.filter((c) => c.amountCents === -line.amountCents);
+      // One check entered as several lines (same number and payee) that add up to what the bank paid: the bank line is
+      // tied to the first, and the others count as cleared through it (accounting.js SAME_CHECK).
+      if (fits.length === 0 && same.length > 1 && new Set(same.map((c) => c.payee)).size === 1 && same.reduce((t, c) => t + c.amountCents, 0) === -line.amountCents) {
+        same.forEach((c) => usedChecks.add(c.id));
+        fits = [same[0]];
+      }
       if (fits.length === 1) {
         usedChecks.add(fits[0].id);
         set.check_id = fits[0].id;
@@ -144,7 +158,8 @@ export async function overview(tx, month) {
   const outstanding = (await tx.query(
     `SELECT c.id, c.check_number AS "checkNumber", c.payee, to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.amount_cents::float8 AS "amountCents", p.name AS "projectName"
        FROM checks c LEFT JOIN projects p ON p.id = c.project_id
-      WHERE c.check_number ~ '^[0-9]+$' AND c.check_date < ($1::date + interval '1 month') AND NOT EXISTS (SELECT 1 FROM recon_lines l WHERE l.check_id = c.id)
+      WHERE c.check_number ~ '^[0-9]+$' AND c.voided_on IS NULL AND c.check_date < ($1::date + interval '1 month')
+        AND NOT EXISTS (SELECT 1 FROM recon_lines l WHERE l.check_id IN (SELECT s.id FROM checks s WHERE s.id = c.id OR (c.check_number <> '' AND s.company_id = c.company_id AND s.check_number = c.check_number AND lower(s.payee) = lower(c.payee))))
       ORDER BY c.check_date DESC LIMIT 200`,
     [first],
   )).rows;

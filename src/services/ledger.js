@@ -120,10 +120,19 @@ export function countOnce({ labor, cards, checks, costs, books }) {
   // Labor: the ledger's lines are what is counted. From its first day on, labor checks in the
   // register and labor check/cash lines in QuickBooks are the payments of those lines.
   const laborStart = labor.reduce((min, l) => (min === null || l.date < min ? l.date : min), null);
-  const paysLabor = (category, date) => laborStart !== null && /^labou?r\b/i.test(String(category ?? '').trim()) && Boolean(date) && date >= laborStart;
-  const freeChecks = new Set(checks.filter((k) => !paysLabor(k.category, k.date)));
-  // A check filed under another category that pays one labor-ledger line: same person, amount, within 14 days.
+  // Same person on the sheet and on a check: first letter + last name ("Mitesh"/"Mistesh Mistry"); one name alone is too loose.
   const person = (name) => { const parts = String(name ?? '').toLowerCase().match(/[a-z]+/g) ?? []; return parts.length >= 2 ? `${parts[0][0]} ${parts.at(-1)}` : ''; };
+  const crew = new Set(labor.map((l) => person(l.person)).filter(Boolean));
+  // A labor payment: filed under Labor, or a payroll / salary / wage payment to someone on the labor sheet (owner,
+  // 2026-12-13: the UPS 1450 crew checks were filed as "Payroll Expense" and counted again beside the sheet). Payroll
+  // to someone who is not on the sheet (the owner's own pay) is not labor here and is counted.
+  const paysLabor = (category, date, payee) => {
+    if (laborStart === null || !date || date < laborStart) return false;
+    const what = String(category ?? '').trim();
+    return /^labou?r\b/i.test(what) || (/payroll|salar|wage/i.test(what) && crew.has(person(payee)));
+  };
+  const freeChecks = new Set(checks.filter((k) => !paysLabor(k.category, k.date, k.payee)));
+  // A check filed under another category that pays one labor-ledger line: same person, amount, within 14 days.
   const freeLabor = new Set(labor);
   for (const k of [...freeChecks]) {
     const who = person(k.payee);
@@ -142,7 +151,7 @@ export function countOnce({ labor, cards, checks, costs, books }) {
   }
   // Checks still counted (not labor) that paid a QuickBooks bill.
   for (const k of freeChecks) if (!k.inBooks) { const bill = payBill(k, k.payee); if (bill) { k.inBooks = true; k.qb = bill; } }
-  for (const b of [...freeBooks]) if ((b.kind === 'check' || b.kind === 'cash') && paysLabor(b.category, b.date)) freeBooks.delete(b);
+  for (const b of [...freeBooks]) if ((b.kind === 'check' || b.kind === 'cash') && paysLabor(b.category, b.date, b.vendor)) freeBooks.delete(b);
 
   // Card charges against QuickBooks card lines: same amount within 5 days, the same job first.
   for (const c of cards) {

@@ -125,6 +125,17 @@ test('a QuickBooks bill and the check or card that paid it count once; a check p
     ],
   }).rows.map((r) => r.id).sort();
   assert.deepEqual(travel, ['check:1531:2', 't1']);
+  // Crew checks filed as Payroll Expense (UPS 1450) are the labor sheet's pay; the owner's payroll check is not on the sheet and counts.
+  const payroll = countOnce({
+    labor: [{ id: 'p1', date: '2026-07-20', person: 'Luis Gonzalez', rateCents: 24000, days: 10, amountCents: 240000, projectId: J, category: 'Labor' }],
+    cards: [], costs: [],
+    checks: [
+      { id: 'k3224', date: '2026-07-30', checkNumber: '3224', payee: 'Luis Gonzalez', category: 'Payroll Expense', amountCents: 289830, projectId: J },
+      { id: 'kown', date: '2026-07-30', checkNumber: '3300', payee: 'Gurpinder Riar', category: 'Payroll Expense', amountCents: 500000, projectId: null },
+    ],
+    books: [{ id: 'check:900:1', date: '2026-07-31', kind: 'check', vendor: 'Luis Gonzalez', category: 'Salaries & Wages', amountCents: 289830, projectId: J }],
+  }).rows.map((r) => r.id).sort();
+  assert.deepEqual(payroll, ['kown', 'p1']);
   const by = Object.fromEntries(rows.map((r) => [r.id, r]));
   assert.equal(by.k1.inBooks, true, 'the check is marked as in QuickBooks');
   assert.equal(by.c1.inBooks, true);

@@ -2303,15 +2303,13 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
   .card.job-glances > .job-glance:only-child { grid-column: 1 / -1; }
 }
 
-/* Jobs list section order (2026-12-13): the ↑ on each status heading moves that section to the top; on the top
-   section it shows filled (it is the one on top). "Section order…" opens .sec-order, the full list with ↑ ↓. */
-.jc-sec:has(.sec-top) { justify-content: flex-start; gap: var(--sp-2); min-height: 48px; }
-.jc-sec:has(.sec-top) > span:nth-child(2) { color: var(--action-ink); }
-.sec-top { margin-left: auto; width: 44px; height: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
-.sec-top.on, .sec-top.on:disabled { background: var(--accent); border-color: var(--accent); color: var(--accent-text); opacity: 1; }
-.jb-title .sec-top { margin-left: 0; }
+/* Jobs list section order (2026-12-13): "Section order…" in the status menu opens .sec-order, the statuses as rows
+   dragged into order by their grip (a 44px target; touch-action none so the drag does not scroll the page). */
 .sec-order { list-style: none; margin: 0; padding: 0; display: grid; }
-.sec-order li { display: flex; align-items: center; gap: var(--sp-1); min-height: 52px; border-top: 1px solid var(--border); font-size: 16px; }
+.sec-order li { display: flex; align-items: center; gap: var(--sp-2); min-height: 52px; border-top: 1px solid var(--border); font-size: 16px; background: var(--surface); }
 .sec-order li:first-child { font-weight: 700; }
-.sec-order .icon-btn { width: 44px; height: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; }
-.sec-order li > span:first-child { flex: 1 1 auto; min-width: 0; }
+.sec-order li.dragging { box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); border-radius: 10px; position: relative; z-index: 1; }
+.sec-order .sec-n { flex: none; min-width: 1.5em; color: var(--muted); }
+.sec-order .sec-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.sec-grip { flex: none; width: 44px; height: 44px; min-height: 44px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--muted); cursor: grab; touch-action: none; }
+.sec-grip:active { cursor: grabbing; }

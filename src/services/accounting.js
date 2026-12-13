@@ -23,7 +23,10 @@ import { HttpError } from '../errors.js';
 
 const DAY = (col) => `to_char(${col}, 'YYYY-MM-DD')`;
 const OPEN_LINE = `l.check_id IS NULL AND l.qb_payment_id IS NULL AND l.project_id IS NULL AND COALESCE(l.category, '') = '' AND COALESCE(l.note, '') = ''`;
-const CLEARED = `EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id = c.id)`;
+// Cleared: a bank line is tied to this check, or to another line of the same check (one check entered as several
+// register lines, same number and payee; owner, 2026-12-13: #3166 was $3,500 + $792 and the bank paid $4,292).
+const SAME_CHECK = `(SELECT s.id FROM checks s WHERE s.id = c.id OR (c.check_number <> '' AND s.company_id = c.company_id AND s.check_number = c.check_number AND lower(s.payee) = lower(c.payee)))`;
+const CLEARED = `EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id IN ${SAME_CHECK})`;
 const IN_QB = `(c.check_number <> '' AND EXISTS (SELECT 1 FROM qb_payments q WHERE q.doc_number = c.check_number AND q.amount_cents = -c.amount_cents))`;
 
 /** The first and last day the bank's statements cover (bank accounts only, not cards), or nulls before any upload. */
@@ -192,5 +195,5 @@ export async function monthEnd(tx, month) {
 
 /** The bank status columns for the check register: cleared (and when), and whether QuickBooks holds it. */
 // outstanding follows the overview's rule: not cleared, and written on or after the bank's first statement month.
-export const CHECK_STATUS_COLUMNS = `${CLEARED} AS cleared, (SELECT ${DAY('min(x.txn_date)')} FROM recon_lines x WHERE x.check_id = c.id) AS "clearedOn", ${IN_QB} AS "inQuickBooks",
+export const CHECK_STATUS_COLUMNS = `${CLEARED} AS cleared, (SELECT ${DAY('min(x.txn_date)')} FROM recon_lines x WHERE x.check_id IN ${SAME_CHECK}) AS "clearedOn", ${IN_QB} AS "inQuickBooks",
     (c.amount_cents > 0 AND c.voided_on IS NULL AND NOT ${CLEARED} AND c.check_date >= (SELECT min(s.month) FROM recon_statements s JOIN recon_accounts a ON a.id = s.account_id WHERE a.kind = 'bank')) IS TRUE AS outstanding`;

@@ -155,3 +155,25 @@ test('a deposit with no payer printed matches the one payment in the books of th
   assert.equal(of(480000), null, 'two weeks apart: not matched');
   assert.equal(of(99000), null, 'two payments fit: a person decides');
 });
+
+test('a check the bank paid a day early, and one check entered as two register lines, both clear', async () => {
+  // Owner, 2026-12-13: #3160 was paid May 19 but dated May 20 in the sheet; #3166 was $3,500 + $792 in the sheet and the
+  // bank paid $4,292 once. A check far in the future, or two lines that do not add up, stay outstanding.
+  const { call } = await setup();
+  await call('alice', 'POST', '/api/checks', { checkDate: '2026-05-20', checkNumber: '3160', payee: 'Rogelio Ramirez', amountCents: 123357 });
+  await call('alice', 'POST', '/api/checks', { checkDate: '2026-05-20', checkNumber: '3166', payee: 'Rogelio Ramirez', amountCents: 350000, category: 'Flooring' });
+  await call('alice', 'POST', '/api/checks', { checkDate: '2026-05-20', checkNumber: '3166', payee: 'Rogelio Ramirez', amountCents: 79200, category: 'Labor' });
+  await call('alice', 'POST', '/api/checks', { checkDate: '2026-05-30', checkNumber: '3170', payee: 'Late Writer', amountCents: 10000 });
+  await call('alice', 'POST', '/api/checks', { checkDate: '2026-05-20', checkNumber: '3171', payee: 'Split Vendor', amountCents: 10000 });
+  await call('alice', 'POST', '/api/checks', { checkDate: '2026-05-20', checkNumber: '3171', payee: 'Split Vendor', amountCents: 5000 });
+  const account = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Checking 4784', kind: 'bank' })).body;
+  await call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-05', fileName: 'may.pdf', rows: [
+    { date: '2026-05-19', description: 'Check 3160', amountCents: -123357, checkNumber: '3160' },
+    { date: '2026-05-26', description: 'Check 3166', amountCents: -429200, checkNumber: '3166' },
+    { date: '2026-05-20', description: 'Check 3170', amountCents: -10000, checkNumber: '3170' },
+    { date: '2026-05-27', description: 'Check 3171', amountCents: -12000, checkNumber: '3171' },
+  ] });
+  const list = (await call('alice', 'GET', '/api/checks')).body;
+  const state = Object.fromEntries((list.checks ?? list).map((c) => [`${c.checkNumber}:${c.amountCents}`, c.cleared]));
+  assert.deepEqual(state, { '3160:123357': true, '3166:350000': true, '3166:79200': true, '3170:10000': false, '3171:10000': false, '3171:5000': false });
+});

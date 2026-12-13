@@ -1633,6 +1633,10 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.get('/api/projects/:id/recipients', tenant('financials.view', (c, tx) => invoices.recipients((sql, args) => tx.query(sql, args), idParam(c, 'project_not_found'))));
   // The addresses picked on the screen, when the request carries any ({ to: [...] }); an invoice sent with no body goes to the usual address.
   const chosenRecipients = async (c) => { const body = await c.req.json().catch(() => null); return Array.isArray(body?.to) ? body.to.filter((x) => typeof x === 'string').slice(0, 20) : undefined; };
+  // The due date picked in the send panel ({ dueOn: 'YYYY-MM-DD' }); checked in invoices.send. Absent: kept or from terms.
+  const chosenDue = async (c) => { const body = await c.req.json().catch(() => null); return body && 'dueOn' in body ? body.dueOn : undefined; };
+  // What the send panel's due date starts at: the client's terms counted from today (0065).
+  app.get('/api/projects/:id/invoice-due', tenant('financials.view', (c, tx) => invoices.dueDefault((sql, args) => tx.query(sql, args), idParam(c, 'project_not_found'))));
 
   // Sends the invoice for one payment line, raising it first if it has none
   // (change orders and lines not tied to a step are invoiced this way).
@@ -1642,7 +1646,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     // Row-level security decides whether this person can reach the line at all.
     const paymentId = await withTenant(db, ctx, (tx) => invoices.paymentInReach(tx, idParam(c, 'payment_not_found')));
     const invoice = await withSystem(db, (sys) => invoices.raiseForPayment(sys, ctx, paymentId));
-    return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id, await chosenRecipients(c)));
+    return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id, await chosenRecipients(c), await chosenDue(c)));
   }));
 
   // Sends the invoice for the whole job (contract and change orders together), raising it first if the job has none.
@@ -1663,7 +1667,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     // Row-level security decides whether this person can reach the job at all.
     const projectId = await withTenant(db, ctx, (tx) => invoices.projectInReach(tx, idParam(c, 'project_not_found')));
     const invoice = await withSystem(db, (sys) => invoices.raiseForJob(sys, ctx, projectId));
-    return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id, await chosenRecipients(c)));
+    return c.json(await invoices.sendAndEmail(invoiceTools(c), ctx, invoice.id, await chosenRecipients(c), await chosenDue(c)));
   }));
 
   // --- Templates (Settings > Templates; part of the documents module) -----------

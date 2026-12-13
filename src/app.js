@@ -698,6 +698,15 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
 
   // All money out, each payment counted once (src/services/ledger.js): the Money out screen.
   app.get('/api/reports/money-out', tenant('financials.view', (c, tx) => ledger.moneyOut(tx)));
+  // Possible duplicates a person cleared as "not a duplicate" (0066): listed, added from a flagged pair, undone.
+  app.get('/api/money/reviews', tenant('financials.view', (c, tx) => ledger.listReviews(tx)));
+  app.post('/api/money/reviews', tenant('financials.edit', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return ledger.addReview(tx, ctx, { pair: body.pair, note: body.note });
+  }));
+  app.delete('/api/money/reviews/:id', tenant('financials.edit', async (c, tx, ctx) => {
+    await ledger.removeReview(tx, ctx, idParam(c, 'review_not_found'));
+  }));
   // Per job: billed, collected, and the money out by source, counted once (src/services/job-costs.js): Money > Job costs.
   app.get('/api/reports/job-costs', tenant('financials.view', (c, tx) => jobCostsData(tx)));
 
@@ -959,6 +968,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     description: body.description,
     invoice: body.invoice,
     projectId: body.projectId,
+    voided: body.voided,
   });
 
   app.get('/api/checks', tenant('financials.view', (c, tx) => checks.listChecks(tx)));

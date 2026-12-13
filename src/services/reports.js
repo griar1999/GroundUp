@@ -100,7 +100,7 @@ export async function moneyData(tx) {
        UNION ALL
        -- A register check that QuickBooks also holds is counted once, as its QuickBooks line (src/services/checks.js).
        SELECT k.project_id, k.payee, k.amount_cents::float8, ${DAY('k.check_date')}, 'Check', COALESCE(k.category, ''), 'check' FROM checks k
-        WHERE k.id NOT IN (${CHECKS_ALSO_IN_BOOKS})
+        WHERE k.id NOT IN (${CHECKS_ALSO_IN_BOOKS}) AND k.voided_on IS NULL
        UNION ALL
        SELECT b.project_id, COALESCE(NULLIF(b.vendor, ''), b.category), b.amount_cents::float8, ${DAY('b.txn_date')}, 'QuickBooks', b.category, 'books' FROM qb_costs b`,
     ),

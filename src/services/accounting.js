@@ -42,9 +42,19 @@ async function outstandingChecks(tx, start, onOrBefore) {
   return (await tx.query(
     `SELECT c.id, ${DAY('c.check_date')} AS "checkDate", c.check_number AS "checkNumber", c.payee, c.amount_cents::float8 AS "amountCents", p.name AS "projectName"
        FROM checks c LEFT JOIN projects p ON p.id = c.project_id
-      WHERE c.amount_cents > 0 AND c.check_date >= $1::date AND c.check_date <= $2::date AND NOT ${CLEARED}
+      WHERE c.amount_cents > 0 AND c.voided_on IS NULL AND c.check_date >= $1::date AND c.check_date <= $2::date AND NOT ${CLEARED}
       ORDER BY c.check_date`,
     [start, onOrBefore],
+  )).rows;
+}
+
+// A check marked void (0066) that a bank statement line is matched to: the money left anyway.
+async function voidedButCleared(tx) {
+  return (await tx.query(
+    `SELECT c.id, ${DAY('c.check_date')} AS "checkDate", c.check_number AS "checkNumber", c.payee, c.amount_cents::float8 AS "amountCents", p.name AS "projectName"
+       FROM checks c LEFT JOIN projects p ON p.id = c.project_id
+      WHERE c.voided_on IS NOT NULL AND ${CLEARED}
+      ORDER BY c.check_date`,
   )).rows;
 }
 
@@ -52,7 +62,7 @@ async function notInBooks(tx, onOrBefore) {
   return (await tx.query(
     `SELECT c.id, ${DAY('c.check_date')} AS "checkDate", c.check_number AS "checkNumber", c.payee, c.amount_cents::float8 AS "amountCents", p.name AS "projectName"
        FROM checks c LEFT JOIN projects p ON p.id = c.project_id
-      WHERE c.amount_cents > 0 AND c.check_date <= $1::date AND NOT ${IN_QB}
+      WHERE c.amount_cents > 0 AND c.voided_on IS NULL AND c.check_date <= $1::date AND NOT ${IN_QB}
       ORDER BY c.check_date`,
     [onOrBefore],
   )).rows;
@@ -82,6 +92,7 @@ export async function overview(tx) {
   // Covered by statements for at least three weeks and still not cleared.
   const stale = bank.end ? outstanding.filter((c) => c.checkDate <= addDays(bank.end, -21)) : [];
   const missingQb = await notInBooks(tx, now);
+  const voidCleared = await voidedButCleared(tx);
   const deposits = await openLines(tx, 1);
   const withdrawals = await openLines(tx, -1);
   const qb = (await tx.query(`SELECT to_char(synced_at AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD HH24:MI') AS at FROM connections WHERE provider = 'quickbooks' AND user_id IS NULL`)).rows[0]?.at ?? null;
@@ -98,6 +109,7 @@ export async function overview(tx) {
       { key: 'stale', label: 'Checks uncleared after 3 weeks', words: 'Written 21+ days before the last statement and not on it.', cents: sum(stale), rows: stale.map((c) => ({ ...checkRow(c), days: Math.round((Date.parse(now) - Date.parse(c.checkDate)) / 864e5) })) },
       { key: 'deposits', label: 'Deposits not identified', words: 'Money in the bank with no QuickBooks payment, job or note.', cents: sum(deposits), rows: deposits.map(lineRow) },
       { key: 'withdrawals', label: 'Bank withdrawals not explained', words: 'Money out with no check, QuickBooks payment, job or category.', cents: sum(withdrawals), rows: withdrawals.map(lineRow) },
+      { key: 'voided', label: 'Voided checks the bank cleared', words: 'Marked void in the register, but a bank statement shows the check paid.', cents: sum(voidCleared), rows: voidCleared.map(checkRow) },
       { key: 'qb', label: 'Checks not in QuickBooks', words: 'In the check register, with no QuickBooks payment of the same number and amount.', cents: sum(missingQb), rows: missingQb.map(checkRow) },
     ].filter((e) => e.rows.length > 0),
     synced: { quickbooks: qb, bankFeed: feed },
@@ -181,4 +193,4 @@ export async function monthEnd(tx, month) {
 /** The bank status columns for the check register: cleared (and when), and whether QuickBooks holds it. */
 // outstanding follows the overview's rule: not cleared, and written on or after the bank's first statement month.
 export const CHECK_STATUS_COLUMNS = `${CLEARED} AS cleared, (SELECT ${DAY('min(x.txn_date)')} FROM recon_lines x WHERE x.check_id = c.id) AS "clearedOn", ${IN_QB} AS "inQuickBooks",
-  (c.amount_cents > 0 AND NOT ${CLEARED} AND c.check_date >= (SELECT min(s.month) FROM recon_statements s JOIN recon_accounts a ON a.id = s.account_id WHERE a.kind = 'bank')) IS TRUE AS outstanding`;
+    (c.amount_cents > 0 AND c.voided_on IS NULL AND NOT ${CLEARED} AND c.check_date >= (SELECT min(s.month) FROM recon_statements s JOIN recon_accounts a ON a.id = s.account_id WHERE a.kind = 'bank')) IS TRUE AS outstanding`;

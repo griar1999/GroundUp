@@ -2351,3 +2351,9 @@ button.mo-pick { display: grid; justify-items: stretch; align-items: stretch; ga
 button.mo-pick .mo-top { display: flex; justify-content: space-between; gap: var(--sp-2); width: 100%; }
 button.mo-pick .jc-bar { width: 100%; }
 button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr); }
+/* Money out: a possible duplicate (0066) shows the payment it matches under its own line, and the button to clear
+   the pair as "not a duplicate" sits under the row. */
+.mo-words .mo-twin { color: var(--action-ink); }
+.mo-dup { display: grid; gap: var(--sp-1); padding-bottom: var(--sp-2); border-bottom: 1px solid var(--border); }
+.mo-dup > .mo-row { border-bottom: 0; }
+.mo-dup > button.small { justify-self: start; min-height: 44px; }

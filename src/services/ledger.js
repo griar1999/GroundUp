@@ -50,11 +50,17 @@
 //                   carries that name as jobText so the screen can list them.
 //       nocategory  nothing says what it was for
 //       noreceipt   a card charge the sheet marks as having no receipt
+//       duplicate   still alike another payment after counting once (markDuplicates): `twin` names it;
+//                   a person can clear the pair as "not a duplicate" (money_reviews, 0066)
+//   * A voided check (0066) counts nowhere.
 //   * Amounts are whole US cents. A card credit is negative. Days are
 //     calendar days ("2026-01-14"), no time zone.
 //
 // Security: money and pay. The route needs financials.view and row-level
 // security checks it again; nothing here names another company.
+
+import { HttpError } from '../errors.js';
+import { recordAudit } from './audit.js';
 
 const DAY = (column) => `to_char(${column}, 'YYYY-MM-DD')`;
 const DAY_MS = 86400000;
@@ -201,7 +207,105 @@ export function countOnce({ labor, cards, checks, costs, books }) {
   return { rows, books: hasBooks };
 }
 
-/** Every payment the caller may see, counted once. */
+// --- Possible duplicates (owner, 2026-12-13) -------------------------------------------------------------------
+// After counting once, two payments that are still alike are flagged for a person to look at: same job, same amount
+// ($50 or more), within 30 days, and either from two different records (a check and a labor line, a bill and a card
+// charge) or from the same record to the same payee. Same-record card pairs are left out on purpose: several hotel
+// rooms on one night and charge/refund pairs are normal. A pair a person marked "not a duplicate" (money_reviews)
+// never comes back. Flags never change what is counted.
+
+const DUP_MIN_CENTS = 5000;
+const DUP_DAYS = 30;
+const norm = (text) => String(text ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/** A payment's name that survives the sheet re-reading the labor and AMEX tabs (their rows get new ids each read). */
+export const rowKey = (r) => (r.source === 'labor' || r.source === 'card'
+  ? `${r.source}:${r.date}:${norm(r.who)}:${Math.round(r.amountCents)}`
+  : `${r.source}:${r.id}`);
+/** The two payments of a pair, in a fixed order. */
+export const pairKey = (a, b) => [rowKey(a), rowKey(b)].sort().join('|');
+
+/**
+ * Adds the "duplicate" flag, and `twin` (the other payment), to pairs that look like one payment twice. Pure.
+ * One to one, nearest date first, so three alike payments make one pair and leave the third alone.
+ * @param rows rows from countOnce; @param reviewed Set of pair keys a person cleared
+ */
+export function markDuplicates(rows, reviewed = new Set()) {
+  const groups = new Map();
+  for (const r of rows) {
+    if (!r.projectId || !r.date || Math.abs(r.amountCents) < DUP_MIN_CENTS) continue;
+    const k = `${r.projectId}|${Math.round(r.amountCents)}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const pairs = [];
+    for (let i = 0; i < list.length; i += 1) {
+      for (let j = i + 1; j < list.length; j += 1) {
+        const a = list[i]; const b = list[j];
+        const apart = daysApart(a.date, b.date);
+        if (apart > DUP_DAYS) continue;
+        const alike = a.source !== b.source || (a.source !== 'card' && norm(a.who) === norm(b.who));
+        if (alike && !reviewed.has(pairKey(a, b))) pairs.push([apart, a, b]);
+      }
+    }
+    const used = new Set();
+    for (const [, a, b] of pairs.sort((x, y) => x[0] - y[0])) {
+      if (used.has(a) || used.has(b)) continue;
+      used.add(a); used.add(b);
+      const twin = (o) => ({ pair: pairKey(a, b), source: o.source, date: o.date, title: o.title, detail: o.detail, amountCents: o.amountCents });
+      a.flags.push('duplicate'); a.twin = twin(b);
+      b.flags.push('duplicate'); b.twin = twin(a);
+    }
+  }
+  return rows;
+}
+
+// --- Pairs cleared as "not a duplicate" ---------------------------------------------------------------------------
+
+const money = (cents) => `$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const SOURCE_WORDS = { labor: 'Labor Ledger', card: 'AMEX', check: 'Check', cost: 'Typed on job', books: 'QuickBooks' };
+const describe = (r) => `${SOURCE_WORDS[r.source] ?? r.source} ${r.date} ${r.title ?? ''} ${money(r.amountCents)}`.replace(/\s+/g, ' ').trim();
+
+/** Every cleared pair, newest first, with who cleared it. */
+export async function listReviews(tx) {
+  return (await tx.query(
+    `SELECT r.id, r.pair_key AS pair, r.note, r.summary, to_char(r.reviewed_at AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS "reviewedOn",
+            COALESCE(NULLIF(u.full_name, ''), u.email) AS "reviewedBy"
+       FROM money_reviews r LEFT JOIN users u ON u.id = r.reviewed_by ORDER BY r.reviewed_at DESC`,
+  )).rows;
+}
+
+/**
+ * Clears a flagged pair as "not a duplicate", with a short note. Only a pair Money out flags right now can be cleared,
+ * so a typed-in key can never hide payments nobody looked at. The summary keeps what the two payments were.
+ */
+export async function addReview(tx, ctx, { pair, note }) {
+  if (typeof pair !== 'string' || pair.length > 600) throw new HttpError(400, 'invalid_review', 'Choose a flagged pair.');
+  const text = String(note ?? '').replace(/\s+/g, ' ').trim();
+  if (text.length > 500) throw new HttpError(400, 'invalid_review', 'Keep the note under 500 characters.');
+  const { rows } = await moneyOut(tx);
+  const one = rows.find((r) => r.twin?.pair === pair);
+  if (!one) throw new HttpError(404, 'pair_not_found', 'That pair is no longer flagged. Open Money out again.');
+  const summary = `${describe(one)} and ${describe(one.twin)}`.slice(0, 500);
+  const saved = (await tx.query(
+    `INSERT INTO money_reviews (company_id, pair_key, note, summary, reviewed_by) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (company_id, pair_key) DO UPDATE SET note = EXCLUDED.note RETURNING id`,
+    [ctx.companyId, pair, text, summary, ctx.userId],
+  )).rows[0];
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'money.not_duplicate', target: summary.slice(0, 200) });
+  return { id: saved.id, pair, note: text, summary };
+}
+
+/** Undoes a cleared pair, so it is flagged again. */
+export async function removeReview(tx, ctx, id) {
+  const gone = (await tx.query('DELETE FROM money_reviews WHERE id = $1 RETURNING summary', [id])).rows[0];
+  if (!gone) throw new HttpError(404, 'review_not_found');
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'money.duplicate_reopened', target: gone.summary.slice(0, 200) });
+}
+
+/** Every payment the caller may see, counted once, with possible duplicates flagged. Voided checks count nowhere. */
 export async function moneyOut(tx) {
   const rows = async (sql) => (await tx.query(sql)).rows;
   const [labor, cards, checks, costs, books] = await Promise.all([
@@ -212,11 +316,14 @@ export async function moneyOut(tx) {
                  c.amount_cents::float8 AS "amountCents", c.project_id AS "projectId"
             FROM card_charges c ORDER BY c.charge_date, c.created_at`),
     rows(`SELECT k.id, ${DAY('k.check_date')} AS date, k.check_number AS "checkNumber", k.payee, k.category, k.amount_cents::float8 AS "amountCents", k.project_id AS "projectId"
-            FROM checks k ORDER BY k.check_date, k.created_at`),
+            FROM checks k WHERE k.voided_on IS NULL ORDER BY k.check_date, k.created_at`),
     rows(`SELECT c.id, ${DAY('c.cost_date')} AS date, c.description AS title, c.paid_by AS "paidBy", c.amount_cents::float8 AS "amountCents", c.project_id AS "projectId"
             FROM project_costs c ORDER BY c.cost_date`),
     rows(`SELECT b.qb_id AS id, ${DAY('b.txn_date')} AS date, b.kind, b.vendor, b.category, b.amount_cents::float8 AS "amountCents", b.project_id AS "projectId"
             FROM qb_costs b ORDER BY b.txn_date, b.qb_id`),
   ]);
-  return countOnce({ labor, cards, checks, costs, books });
+  const result = countOnce({ labor, cards, checks, costs, books });
+  const reviewed = new Set((await tx.query('SELECT pair_key FROM money_reviews')).rows.map((x) => x.pair_key));
+  markDuplicates(result.rows, reviewed);
+  return result;
 }

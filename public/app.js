@@ -630,6 +630,60 @@ function columnsSheet(redrawBoard) {
  * The sheet that chooses which tabs a job shows (0063): a tick per tab, saved on the job for everyone
  * (PATCH /api/projects/:id { hiddenTabs }). Job is not listed: it always shows.
  */
+// --- Jobs list section order ------------------------------------------------------------------------------------
+// Which status sections come first under Jobs > Active (owner, 2026-12-13): the ↑ on a section heading moves it to
+// the top, and "Section order…" in the status menu sets the whole order. Saved on this device for the company, like
+// the List / Board choice; it never changes the board order in Settings, so everyone else keeps their own view.
+// Stored as status ids ('' = No status). Statuses not in the saved list follow in board order.
+const sectionKey = () => `tectura.jobsOrder.${session?.current?.companyId ?? ''}`;
+function sectionOrder() {
+  try { const ids = JSON.parse(localStorage.getItem(sectionKey()) || '[]'); return Array.isArray(ids) ? ids : []; } catch { return []; }
+}
+function saveSectionOrder(ids) {
+  try { if (ids.length) localStorage.setItem(sectionKey(), JSON.stringify(ids)); else localStorage.removeItem(sectionKey()); } catch { /* private browsing: lasts this visit */ }
+}
+/** Sections ([id, ...rest]) in the person's chosen order; the rest keep the order they came in. */
+function orderSections(list) {
+  const order = sectionOrder();
+  const at = (id, i) => { const k = order.indexOf(id); return k < 0 ? order.length + i : k; };
+  return list.map((x, i) => [at(x[0], i), x]).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+}
+/** Moves one section to the top and keeps the rest in their current order. */
+function sectionToTop(id, ids) { saveSectionOrder([id, ...ids.filter((k) => k !== id)]); }
+/** The ↑ beside a section heading: moves it to the top; on the top section it shows as pressed (it is on top). */
+function sectionTopButton(id, label, isTop, ids, redraw) {
+  return iconButton('up', isTop ? `${label} is on top` : `Move ${label} to top`, {
+    class: `sec-top${isTop ? ' on' : ''}`, 'aria-pressed': String(isTop), disabled: isTop,
+    onclick: (e) => { e.stopPropagation(); sectionToTop(id, ids); redraw(); },
+  });
+}
+/** "Section order…": every status with ↑ and ↓, saved as soon as it changes, plus Reset to the board order. */
+function sectionOrderSheet(sections, redraw) {
+  const list = el('ol', { class: 'sec-order', 'aria-label': 'Section order' });
+  const draw = () => {
+    const now = orderSections(sections);
+    const ids = now.map(([id]) => id);
+    const move = (i, by) => { const next = [...ids]; [next[i], next[i + by]] = [next[i + by], next[i]]; saveSectionOrder(next); draw(); redraw(); };
+    list.replaceChildren(...now.map(([id, label, count], i) => el('li', {},
+      el('span', {}, `${i + 1} · ${label} (${count})`),
+      el('span', { class: 'spacer' }),
+      i > 0 && iconButton('up', `Move ${label} up`, { onclick: () => move(i, -1) }),
+      i < now.length - 1 && iconButton('down', `Move ${label} down`, { onclick: () => move(i, 1) }))));
+  };
+  draw();
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Section order' },
+    el('div', { class: 'form' },
+      el('b', {}, 'Section order'),
+      el('span', { class: 'meta' }, 'Which status shows first under Active. Saved on this device.'),
+      list,
+      el('div', { class: 'row' },
+        el('button', { type: 'button', class: 'primary', onclick: () => sheet.close() }, 'Done'),
+        el('button', { type: 'button', onclick: () => { saveSectionOrder([]); draw(); redraw(); } }, 'Reset to board order'))));
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
 function jobTabsSheet(job, tabs, reload) {
   const hidden = new Set(job.hiddenTabs ?? []);
   const boxes = tabs.map(([key, words]) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', value: key, checked: !hidden.has(key), onchange: (e) => { if (e.target.checked) hidden.delete(key); else hidden.add(key); } }), el('span', {}, el('b', {}, words))));
@@ -2486,10 +2540,10 @@ function jobsTable(title, list, ctx) {
     // A quick tap anywhere on the heading bar folds the section to the heading alone, and opens it again (remembered
     // on this device); only the column chooser on the right keeps its own action. The arrow button stays the
     // keyboard's way in.
-    el('h2', { class: 'jb-title', onclick: (e) => { if (e.target.closest('.jb-cols')) return; setFolded(title, !folded); redraw(); } },
+    el('h2', { class: 'jb-title', onclick: (e) => { if (e.target.closest('.jb-cols, .sec-top')) return; setFolded(title, !folded); redraw(); } },
       el('button', { type: 'button', class: 'fold-btn', 'aria-expanded': String(!folded) },
         icon(folded ? 'chevRight' : 'chevDown'), el('span', {}, title), el('span', { class: 'count' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`)),
-      el('span', { class: 'spacer' }), !folded && iconButton('filter', 'Choose columns', { class: 'jb-cols', onclick: () => columnsSheet(redraw) })),
+      el('span', { class: 'spacer' }), ctx.toTop || null, !folded && iconButton('filter', 'Choose columns', { class: 'jb-cols', onclick: () => columnsSheet(redraw) })),
     !folded && el(
       'table',
       { class: 'jb' },
@@ -2874,7 +2928,14 @@ async function jobsScreen(me, message) {
     const old = jobsView.archived;
     // Each choice carries its count; the icon shows a red dot when anything needs attention.
     const current = entries.find(([key]) => key === jobsView.filter);
-    const pickIcon = filterIcon('Status', [...entries.map(([key, label]) => [key, old ? label : `${label} (${count(key)})`]), ['archived', old ? `Archived (${found.length})` : 'Archived']], old ? 'archived' : jobsView.filter, pickFilter);
+    // The sections Active shows, in the person's order (Section order…, and the ↑ on each heading).
+    const activeSections = orderSections([...boardGroups.filter((g) => !finished.has(g.id)).map((g) => [g.id, g.label, found.filter((j) => j.groupId === g.id).length]), ['', 'No status', loose.length]]);
+    const sectionIds = activeSections.map(([id]) => id);
+    // "Section order…" is a menu choice (the phone's own picker cannot hold buttons) that opens the order panel.
+    const pickOrStatus = (key) => (key === 'order' ? sectionOrderSheet(activeSections.filter(([id, , n]) => id || n > 0), draw) : pickFilter(key));
+    const pickIcon = filterIcon('Status', [...entries.map(([key, label]) => [key, old ? label : `${label} (${count(key)})`]), ['archived', old ? `Archived (${found.length})` : 'Archived'], ...(old ? [] : [['order', 'Section order…']])], old ? 'archived' : jobsView.filter, pickOrStatus);
+    // The picker keeps showing the chosen status after "Section order…" opens its panel.
+    pickIcon.querySelector('select').addEventListener('change', (e) => { if (e.target.value === 'order') e.target.value = jobsView.filter; });
     pickIcon.classList.toggle('flagged', !old && count('attention') > 0);
     filterSlot.replaceChildren(pickIcon);
     search.placeholder = old ? `Search archived jobs · ${found.length}` : jobsView.filter === 'active' ? `Search jobs, clients, cities · ${count('active')}` : `Search ${current?.[1] ?? ''} · ${count(jobsView.filter)}`;
@@ -2903,16 +2964,17 @@ async function jobsScreen(me, message) {
       // Each status section takes jobs dropped from another one (its status changes); `groupId` undefined: a list
       // that is not one status (search results, archived), which takes no drops.
       const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move, jobs, setStatus: canEdit && !old ? setStatus : null };
-      const panels = !q && !old && jobsView.filter === 'active'
-        ? [...boardGroups.filter((g) => !finished.has(g.id)).map((g) => [g.label, shown.filter((j) => j.groupId === g.id), g.id]), ['No status', shown.filter((j) => !inGroup(j)), '']].filter(([, list]) => list.length > 0)
+      const grouped = !q && !old && jobsView.filter === 'active';
+      const panels = grouped
+        ? activeSections.map(([id, label]) => [label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j))), id]).filter(([, list]) => list.length > 0)
         : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', shown, undefined]];
-      board.replaceChildren(...panels.map(([label, list, groupId]) => jobsTable(label, list, { ...tableCtx, groupId })));
+      board.replaceChildren(...panels.map(([label, list, groupId], i) => jobsTable(label, list, { ...tableCtx, groupId, toTop: grouped && panels.length > 1 && sectionTopButton(groupId, label, i === 0, sectionIds, draw) })));
       return;
     }
     // "Active" shows every status at once, so each gets a small heading with its count; one status alone needs none.
     if (!q && !old && jobsView.filter === 'active') {
-      const sections = [...boardGroups.filter((g) => !finished.has(g.id)).map((g) => [g.label, shown.filter((j) => j.groupId === g.id)]), ['No status', shown.filter((j) => !inGroup(j))]].filter(([, list]) => list.length > 0);
-      board.replaceChildren(...sections.flatMap(([label, list]) => [el('h2', { class: 'jc-sec' }, el('span', {}, label), el('span', {}, String(list.length))), ...list.map(card)]));
+      const sections = activeSections.map(([id, label]) => [id, label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j)))]).filter(([, , list]) => list.length > 0);
+      board.replaceChildren(...sections.flatMap(([id, label, list], i) => [el('h2', { class: 'jc-sec' }, el('span', {}, label), el('span', {}, String(list.length)), sections.length > 1 && sectionTopButton(id, label, i === 0, sectionIds, draw)), ...list.map(card)]));
       return;
     }
     board.replaceChildren(...shown.map(card));

@@ -37,6 +37,10 @@
 //         Expense" or "Trash") that pays a labor-ledger line: same person
 //         (same last name and first letter: "Mitesh"/"Mistesh Mistry"), same
 //         amount, within 14 days. The ledger line is counted, the check not.
+//       - The same for a QuickBooks check or cash line not booked to Labor
+//         (owner, 2026-12-13: travel on a paycheck, booked as "Travel", is a
+//         part-day line on the labor sheet): same person, amount, within 14
+//         days. The ledger line is counted, the QuickBooks line not.
 //     Pairs are made one to one, so two equal payments stay two.
 //   * What is left of QuickBooks (bills, lines never written in the sheet) is
 //     real spending too and is counted, marked as QuickBooks only.
@@ -126,6 +130,15 @@ export function countOnce({ labor, cards, checks, costs, books }) {
     if (!who) continue;
     const line = [...freeLabor].find((l) => l.amountCents === k.amountCents && person(l.person) === who && l.date && k.date && daysApart(l.date, k.date) <= 14);
     if (line) { freeLabor.delete(line); freeChecks.delete(k); }
+  }
+  // QuickBooks check or cash lines to a person on the labor sheet that pay one of their lines (Travel on a paycheck).
+  const laborForBooks = new Set(labor);
+  for (const b of [...freeBooks]) {
+    if (b.kind !== 'check' && b.kind !== 'cash') continue;
+    const who = person(b.vendor);
+    if (!who) continue;
+    const line = [...laborForBooks].find((l) => l.amountCents === b.amountCents && person(l.person) === who && l.date && b.date && daysApart(l.date, b.date) <= 14);
+    if (line) { laborForBooks.delete(line); freeBooks.delete(b); }
   }
   // Checks still counted (not labor) that paid a QuickBooks bill.
   for (const k of freeChecks) if (!k.inBooks) { const bill = payBill(k, k.payee); if (bill) { k.inBooks = true; k.qb = bill; } }

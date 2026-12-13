@@ -6871,6 +6871,31 @@ const OUT_SPLITS = [['category', 'Category'], ['job', 'Job'], ['person', 'Person
 const OUT_OPEN = ['nojob', 'nocategory'];
 const OUT_FLAGS = { nojob: 'No job', nocategory: 'No category', noreceipt: 'No receipt' };
 
+// --- Opening a payment's own record (owner, 2026-12-13) ---------------------------------------------------------
+// From Money out and Job costs, a payment opens where it lives: a register check in Checks (found by its number), a
+// QuickBooks bill, check or charge in QuickBooks (a new tab; QuickBooks asks the person to sign in, Tectura holds no
+// link secret). Labor-sheet lines and card charges with no QuickBooks twin have no page of their own.
+
+/** QuickBooks Online's page for a synced line: qb ids are "<kind>:<transaction id>:<line>" (src/services/quickbooks.js). */
+function qbUrl(qb) {
+  const [kind, txn] = String(qb ?? '').split(':');
+  const page = { bill: 'bill', check: 'check', card: 'expense', cash: 'expense' }[kind];
+  return page && /^\d+$/.test(txn ?? '') ? `https://app.qbo.intuit.com/app/${page}?txnId=${txn}` : null;
+}
+
+/** Link attributes for a payment row, or null when it has no page. */
+function paymentHref(r) {
+  if (r.source === 'check') return { href: '#/checks', onclick: () => Object.assign(checksView, { query: r.checkNumber || r.who || '', job: '', status: '', editing: null, adding: false }) };
+  const url = qbUrl(r.qb);
+  return url ? { href: url, target: '_blank', rel: 'noopener' } : null;
+}
+
+/** The "In QuickBooks" tag, as a link to that entry in QuickBooks when the match is known. */
+function inBooksTag(r, cls = 'db-tag ok') {
+  const url = r.source !== 'books' && qbUrl(r.qb);
+  return url ? el('a', { class: cls, href: url, target: '_blank', rel: 'noopener', 'aria-label': `Open ${r.title || 'payment'} in QuickBooks` }, 'In QuickBooks') : el('span', { class: cls }, 'In QuickBooks');
+}
+
 async function moneyOutScreen(me, split, key) {
   const [data, work] = await Promise.all([api('GET', '/api/reports/money-out'), api('GET', '/api/reports/work')]);
   const jobs = new Map(work.jobs.map((j) => [j.id, j]));
@@ -6906,14 +6931,15 @@ async function moneyOutScreen(me, split, key) {
     const flag = OUT_OPEN.find((f) => r.flags.includes(f));
     if (flag) return el('span', { class: 'db-tag late' }, OUT_FLAGS[flag]);
     if (r.inBooks === null) return r.flags.includes('noreceipt') && el('span', { class: 'db-tag' }, 'No receipt');
-    return el('span', { class: r.inBooks ? 'db-tag ok' : 'db-tag' }, r.inBooks ? 'In QuickBooks' : 'Not in QuickBooks');
+    return r.inBooks ? inBooksTag(r) : el('span', { class: 'db-tag' }, 'Not in QuickBooks');
   };
   const payment = (r) => {
     const words = [el('b', {}, r.title), el('small', {}, [day(r.date), r.projectId ? jobName(r.projectId) : r.jobText, r.detail].filter(Boolean).join(' · '))];
     return el(
       'div',
       { class: 'mo-row' },
-      r.projectId ? el('a', { class: 'mo-words', href: `#/jobs/${r.projectId}` }, words) : el('span', { class: 'mo-words' }, words),
+      // The payment opens its own record (check, QuickBooks bill or charge); with none, its job.
+      paymentHref(r) ? el('a', { class: 'mo-words', ...paymentHref(r) }, words) : r.projectId ? el('a', { class: 'mo-words', href: `#/jobs/${r.projectId}` }, words) : el('span', { class: 'mo-words' }, words),
       el('span', { class: 'mo-side' }, el('b', {}, whole(r.amountCents)), tag(r)),
     );
   };
@@ -7057,21 +7083,37 @@ async function jobCostsScreen(me, which) {
     const out = await api('GET', '/api/reports/money-out');
     const ids = new Set(data.jobs.map((j) => j.id));
     const mine = out.rows.filter((r) => (overhead ? !r.projectId || !ids.has(r.projectId) : r.projectId === which)).sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
-    const lines = (list, label) => el('section', { class: 'card mo-list', 'aria-label': label }, list.map((g) => {
+    // Tapping a vendor ("Who was paid") or a category shows only its payments below, each of which opens its own
+    // record (owner, 2026-12-13): a register check in Checks, a QuickBooks bill or charge in QuickBooks.
+    const of = { who: (r) => r.who || 'Not named', category: (r) => r.category || 'No category' };
+    let only = null;
+    const lines = (list, label, key) => el('section', { class: 'card mo-list', 'aria-label': label }, list.map((g) => {
       const b = el('span', { class: 'jc-bar', 'aria-hidden': 'true' }, el('i', {}));
       b.firstChild.style.setProperty('width', `${costs.total > 0 ? Math.max(0, Math.min(100, (g.cents / costs.total) * 100)) : 0}%`);
-      return el('div', { class: 'mo-line' }, el('span', { class: 'mo-top' }, el('b', {}, g.name), el('b', {}, whole(g.cents))), b);
+      return el('button', { type: 'button', class: 'mo-line mo-pick', 'aria-label': `${g.name}, ${whole(g.cents)}: show its payments`, onclick: () => { only = { key, name: g.name }; page(true); box.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
+        el('span', { class: 'mo-top' }, el('b', {}, g.name), el('b', {}, whole(g.cents))), b);
     }));
     const box = el('section', { class: 'card mo-list', 'aria-label': 'Payments' });
+    const count = el('span', {}, String(mine.length));
+    const showing = el('div', { class: 'filters mo-only' });
     let shown = 0;
     const more = el('button', { type: 'button', class: 'mo-more', onclick: () => page() }, 'Show more');
-    const page = () => {
+    const page = (fresh = false) => {
+      const list = only ? mine.filter((r) => of[only.key](r) === only.name) : mine;
+      if (fresh) { box.replaceChildren(); shown = 0; }
+      count.textContent = String(list.length);
+      showing.replaceChildren(...(only ? [el('span', { class: 'meta' }, `Showing ${only.name}`), el('button', { type: 'button', class: 'filter', onclick: () => { only = null; page(true); } }, 'Show all')] : []));
       more.remove();
-      mine.slice(shown, shown + 100).forEach((r) => box.append(el('div', { class: 'mo-row' },
-        el('span', { class: 'mo-words' }, el('b', {}, r.title || r.who || 'Payment'), el('small', {}, [day(r.date), r.category, r.detail].filter(Boolean).join(' · '))),
-        el('span', { class: 'mo-side' }, el('b', {}, whole(r.amountCents))))));
+      if (list.length === 0) box.append(el('p', { class: 'empty' }, 'No payments'));
+      list.slice(shown, shown + 100).forEach((r) => {
+        const words = [el('b', {}, r.title || r.who || 'Payment'), el('small', {}, [day(r.date), r.category, r.detail].filter(Boolean).join(' · '))];
+        const link = paymentHref(r);
+        box.append(el('div', { class: 'mo-row' },
+          link ? el('a', { class: 'mo-words', ...link }, words) : el('span', { class: 'mo-words' }, words),
+          el('span', { class: 'mo-side' }, el('b', {}, whole(r.amountCents)), r.inBooks && inBooksTag(r))));
+      });
       shown += 100;
-      if (shown < mine.length) box.append(more);
+      if (shown < list.length) box.append(more);
     };
     page();
     const heading = (words, count) => el('h2', { class: 'jc-sec' }, el('span', {}, words), el('span', {}, String(count)));
@@ -7086,10 +7128,11 @@ async function jobCostsScreen(me, which) {
         overhead && el('section', { class: 'card jk-card', 'aria-label': 'Overhead' }, el('div', { class: 'jk-figs' }, fig('Spent with no job', costs.total)), el('p', { class: 'meta' }, 'Rent, subscriptions, fuel and other spending not tied to a job.')),
         heading('Where it went', COST_PARTS.filter(([k]) => costs[k]).length),
         el('section', { class: 'card jk-card', 'aria-label': 'Where it went' }, bar(costs, costs.total), legend(costs)),
-        cats.length > 0 && [heading('By category', cats.length), lines(cats, 'By category')],
-        !overhead && job.vendors.length > 0 && [heading('Who was paid', job.vendors.length), lines(job.vendors, 'Who was paid')],
-        heading('Payments', mine.length),
-        mine.length ? box : el('section', { class: 'card' }, el('p', { class: 'empty' }, 'No payments')),
+        cats.length > 0 && [heading('By category', cats.length), lines(cats, 'By category', 'category')],
+        !overhead && job.vendors.length > 0 && [heading('Who was paid', job.vendors.length), lines(job.vendors, 'Who was paid', 'who')],
+        el('h2', { class: 'jc-sec' }, el('span', {}, 'Payments'), count),
+        showing,
+        box,
         through,
       ),
     );

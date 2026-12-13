@@ -631,8 +631,8 @@ function columnsSheet(redrawBoard) {
  * (PATCH /api/projects/:id { hiddenTabs }). Job is not listed: it always shows.
  */
 // --- Jobs list section order ------------------------------------------------------------------------------------
-// Which status sections come first under Jobs > Active (owner, 2026-12-13): "Section order…" in the status menu
-// opens a list of the statuses to drag into order (owner asked for drag and drop there, not arrows on the headings). Saved on this device for the company, like
+// Which status sections come first under Jobs > Active (owner, 2026-12-13): the statuses are dragged into order right
+// in the status menu (statusMenu; the owner asked for drag and drop there, not arrows on the headings). Saved on this device for the company, like
 // the List / Board choice; it never changes the board order in Settings, so everyone else keeps their own view.
 // Stored as status ids ('' = No status). Statuses not in the saved list follow in board order.
 const sectionKey = () => `tectura.jobsOrder.${session?.current?.companyId ?? ''}`;
@@ -649,59 +649,82 @@ function orderSections(list) {
   return list.map((x, i) => [at(x[0], i), x]).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
 }
 /**
- * "Section order…": every status as a row to drag into order by its grip, saved as soon as it is dropped, plus
- * Reset to the board order. Dragging uses pointer events so it works with a finger on iPhone and iPad as well as a
- * mouse; the grip is also a button that the up and down arrow keys move, for keyboards and screen readers.
+ * Makes a row draggable by its grip within its list: by finger or mouse (pointer events, so it works on iPhone and
+ * iPad) and by the up and down arrow keys on the grip (keyboards, screen readers). onDrop runs once it is let go.
  */
-function sectionOrderSheet(sections, redraw) {
-  const list = el('ol', { class: 'sec-order', 'aria-label': 'Section order' });
-  const save = () => { saveSectionOrder([...list.children].map((li) => li.dataset.id)); number(); redraw(); };
-  const number = () => [...list.children].forEach((li, i) => { li.querySelector('.sec-n').textContent = `${i + 1}`; });
-  const row = ([id, label, count]) => {
-    const grip = el('button', { type: 'button', class: 'sec-grip', 'aria-label': `Move ${label}. Drag, or press the up or down arrow key.` }, icon('grip'));
-    const li = el('li', { 'data-id': id }, grip, el('span', { class: 'sec-n' }), el('span', { class: 'sec-name' }, `${label} (${count})`));
-    grip.addEventListener('keydown', (e) => {
-      const to = e.key === 'ArrowUp' ? li.previousElementSibling : e.key === 'ArrowDown' ? li.nextElementSibling : null;
-      if (!to) return;
-      e.preventDefault();
-      if (e.key === 'ArrowUp') to.before(li); else to.after(li);
-      grip.focus();
-      save();
-    });
-    // Finger or mouse: the row follows the pointer and the others make room; it is saved where it is let go.
-    grip.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      grip.setPointerCapture(e.pointerId);
-      li.classList.add('dragging');
-      const move = (ev) => {
-        const others = [...list.children].filter((x) => x !== li);
-        const before = others.find((x) => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
-        if (before) { if (li.nextElementSibling !== before) before.before(li); } else if (list.lastElementChild !== li) list.append(li);
-      };
-      const end = () => {
-        grip.removeEventListener('pointermove', move);
-        li.classList.remove('dragging');
-        save();
-      };
-      grip.addEventListener('pointermove', move);
-      grip.addEventListener('pointerup', end, { once: true });
-      grip.addEventListener('pointercancel', end, { once: true });
-    });
-    return li;
-  };
-  const draw = () => { list.replaceChildren(...orderSections(sections).map(row)); number(); };
-  draw();
-  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Section order' },
-    el('div', { class: 'form' },
-      el('b', {}, 'Section order'),
-      el('span', { class: 'meta' }, 'Drag a status to change which shows first under Active. Saved on this device.'),
-      list,
-      el('div', { class: 'row' },
-        el('button', { type: 'button', class: 'primary', onclick: () => sheet.close() }, 'Done'),
-        el('button', { type: 'button', onclick: () => { saveSectionOrder([]); draw(); redraw(); }, 'aria-label': 'Reset to board order' }, 'Reset'))));
-  sheet.addEventListener('close', () => sheet.remove());
-  document.body.append(sheet);
-  sheet.showModal();
+function dragByGrip(li, grip, onDrop) {
+  grip.addEventListener('keydown', (e) => {
+    const to = e.key === 'ArrowUp' ? li.previousElementSibling : e.key === 'ArrowDown' ? li.nextElementSibling : null;
+    if (!to) return;
+    e.preventDefault();
+    if (e.key === 'ArrowUp') to.before(li); else to.after(li);
+    grip.focus();
+    onDrop();
+  });
+  grip.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    li.classList.add('dragging');
+    const list = li.parentElement;
+    // The row follows the pointer and the others make room. Move and let-go are heard on the whole document, not with
+    // pointer capture on the grip: moving the row in the list drops the capture, and the let-go would then be lost.
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      const others = [...list.children].filter((x) => x !== li);
+      const before = others.find((x) => { const box = x.getBoundingClientRect(); return ev.clientY < box.top + box.height / 2; });
+      if (before) { if (li.nextElementSibling !== before) before.before(li); } else if (list.lastElementChild !== li) list.append(li);
+    };
+    const end = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', end);
+      document.removeEventListener('pointercancel', end);
+      li.classList.remove('dragging');
+      onDrop();
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', end);
+    document.addEventListener('pointercancel', end);
+  });
+}
+
+/**
+ * The Jobs status menu (owner, 2026-12-13). Tectura's own menu in place of the phone's picker, so the statuses can be
+ * dragged into order right in it: tapping a row filters the list; dragging a status by its grip sets the order of the
+ * sections under Active (saved on this device, saveSectionOrder). Active and Mine sit above the statuses, Needs
+ * attention and Archived below; they do not move. Reset puts the statuses back in the board order from Settings.
+ * rows: { top, statuses, bottom }, each [key, words]; statuses add the plain name for their grip's label. A status
+ * key is its id, and '' for No status (filter 'none').
+ */
+function statusMenu(rows, value, onPick, onOrder) {
+  const button = el('button', { type: 'button', class: `icon-btn filter-pick${value !== 'active' ? ' on' : ''}`, 'aria-label': 'Status', 'aria-haspopup': 'dialog', title: 'Status' }, icon('filter'));
+  button.addEventListener('click', () => {
+    const choose = (key) => { sheet.close(); onPick(key); };
+    const pick = (key, words) => el('button', { type: 'button', class: 'sm-pick', 'aria-pressed': String(key === value), onclick: () => choose(key) }, el('span', { class: 'sm-tick' }, key === value && icon('check')), el('span', {}, words));
+    const fixed = (list) => list.map(([key, words]) => el('li', {}, el('span', { class: 'sec-grip none' }), pick(key, words)));
+    const statuses = el('ol', { class: 'sec-order sm-statuses', 'aria-label': 'Statuses, drag to reorder' });
+    const draw = () => statuses.replaceChildren(...orderSections(rows.statuses).map(([id, words, name]) => {
+      const grip = el('button', { type: 'button', class: 'sec-grip', 'aria-label': `Move ${name}. Drag, or press the up or down arrow key.` }, icon('grip'));
+      const li = el('li', { 'data-id': id }, grip, pick(id === '' ? 'none' : id, words));
+      dragByGrip(li, grip, () => { saveSectionOrder([...statuses.children].map((x) => x.dataset.id)); onOrder(); });
+      return li;
+    }));
+    draw();
+    const sheet = el('dialog', { class: 'who-sheet status-menu', 'aria-label': 'Status' },
+      el('div', { class: 'form' },
+        el('ul', { class: 'sec-order' }, fixed(rows.top)),
+        statuses,
+        el('ul', { class: 'sec-order' }, fixed(rows.bottom)),
+        el('div', { class: 'row' },
+          el('span', { class: 'meta' }, 'Drag to reorder'),
+          el('button', { type: 'button', 'aria-label': 'Reset to board order', onclick: () => { saveSectionOrder([]); draw(); onOrder(); } }, 'Reset'),
+          el('button', { type: 'button', class: 'primary', onclick: () => sheet.close() }, 'Done'))));
+    // A tap on the dimmed page around the menu closes it, as a menu would.
+    sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+    sheet.addEventListener('close', () => sheet.remove());
+    document.body.append(sheet);
+    sheet.showModal();
+  });
+  return button;
 }
 
 function jobTabsSheet(job, tabs, reload) {
@@ -2950,11 +2973,14 @@ async function jobsScreen(me, message) {
     const current = entries.find(([key]) => key === jobsView.filter);
     // The sections Active shows, in the person's order (Section order…, and the ↑ on each heading).
     const activeSections = orderSections([...boardGroups.filter((g) => !finished.has(g.id)).map((g) => [g.id, g.label, found.filter((j) => j.groupId === g.id).length]), ['', 'No status', loose.length]]);
-    // "Section order…" is a menu choice (the phone's own picker cannot hold buttons) that opens the order panel.
-    const pickOrStatus = (key) => (key === 'order' ? sectionOrderSheet(activeSections.filter(([id, , n]) => id || n > 0), draw) : pickFilter(key));
-    const pickIcon = filterIcon('Status', [...entries.map(([key, label]) => [key, old ? label : `${label} (${count(key)})`]), ['archived', old ? `Archived (${found.length})` : 'Archived'], ...(old ? [] : [['order', 'Section order…']])], old ? 'archived' : jobsView.filter, pickOrStatus);
-    // The picker keeps showing the chosen status after "Section order…" opens its panel.
-    pickIcon.querySelector('select').addEventListener('change', (e) => { if (e.target.value === 'order') e.target.value = jobsView.filter; });
+    // The status menu: tap to filter, drag a status to reorder the sections. In the archive the statuses carry no
+    // counts and do not reorder anything that is shown, but the menu stays the same.
+    const words = (key, label) => (old ? label : `${label} (${count(key)})`);
+    const pickIcon = statusMenu({
+      top: [['active', words('active', 'Active')], ...(anyMine ? [['mine', words('mine', 'Mine')]] : [])],
+      statuses: [...boardGroups.map((g) => [g.id, words(g.id, g.label), g.label]), ...(loose.length ? [['', words('none', 'No status'), 'No status']] : [])],
+      bottom: [['attention', words('attention', 'Needs attention')], ['archived', old ? `Archived (${found.length})` : 'Archived']],
+    }, old ? 'archived' : jobsView.filter, pickFilter, draw);
     pickIcon.classList.toggle('flagged', !old && count('attention') > 0);
     filterSlot.replaceChildren(pickIcon);
     search.placeholder = old ? `Search archived jobs · ${found.length}` : jobsView.filter === 'active' ? `Search jobs, clients, cities · ${count('active')}` : `Search ${current?.[1] ?? ''} · ${count(jobsView.filter)}`;

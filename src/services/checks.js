@@ -25,7 +25,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const COLUMNS = `c.id, to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.check_number AS "checkNumber", c.payee,
   c.amount_cents::float8 AS "amountCents", c.category, c.description, c.invoice,
-  c.project_id AS "projectId", p.name AS "projectName", p.job_number AS "jobNumber"`;
+  c.project_id AS "projectId", p.name AS "projectName", p.job_number AS "jobNumber",
+  c.voided_on IS NOT NULL AS voided, to_char(c.voided_on, 'YYYY-MM-DD') AS "voidedOn"`;
 // For a job's own list: whether QuickBooks holds the same check, so the screen counts it once.
 const IN_BOOKS = () => `c.id IN (${CHECKS_ALSO_IN_BOOKS}) AS "inBooks"`;
 const FROM = 'FROM checks c LEFT JOIN projects p ON p.id = c.project_id';
@@ -44,7 +45,7 @@ const FROM = 'FROM checks c LEFT JOIN projects p ON p.id = c.project_id';
 export const CHECKS_ALSO_IN_BOOKS = `
   SELECT k.id
     FROM (SELECT id, project_id, amount_cents, check_date, row_number() OVER (PARTITION BY project_id, amount_cents ORDER BY check_date, id) AS rn
-            FROM checks WHERE project_id IS NOT NULL) k
+            FROM checks WHERE project_id IS NOT NULL AND voided_on IS NULL) k
     JOIN (SELECT project_id, amount_cents, txn_date, row_number() OVER (PARTITION BY project_id, amount_cents ORDER BY txn_date, qb_id) AS rn
             FROM qb_costs WHERE kind = 'check') b
       ON b.project_id = k.project_id AND b.amount_cents = k.amount_cents AND b.rn = k.rn AND abs(b.txn_date - k.check_date) <= 5`;
@@ -71,6 +72,12 @@ async function clean(tx, input) {
     if (value.length > max) throw invalid('One of the check details is too long. Shorten it and try again.');
     if (key === 'payee' && !value) throw invalid('Enter who the check was paid to.');
     out[column] = value;
+  }
+  // Void (0066): true marks the check void today (Pacific day), false makes it live again. A voided check stays in
+  // the register for the record and counts nowhere.
+  if (input.voided !== undefined) {
+    if (typeof input.voided !== 'boolean') throw invalid('Void must be yes or no.');
+    out.voided_on = input.voided ? new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }) : null;
   }
   if (input.checkDate !== undefined) {
     const d = input.checkDate;

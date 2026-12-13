@@ -4908,7 +4908,7 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
   });
   const fromReceipt = canEdit && iconButton('camera', 'Add a cost from a receipt', { onclick: () => receiptPicker.click() });
   // Costs typed in here plus the job's checks from the register.
-  const total = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.reduce((sum, c) => sum + c.amountCents, 0);
+  const total = costs.reduce((sum, c) => sum + c.amountCents, 0) + checks.filter((c) => !c.voided).reduce((sum, c) => sum + c.amountCents, 0);
   const problem = el('div', {});
   const clips = { job, files, reload, fail: (err) => problem.replaceChildren(notice(err.message, 'error')), receipts: jobRx.receipts, canRead: canEdit, markupPercent: jobRx.markupPercent ?? 10 };
   const row = (c) => {
@@ -4981,7 +4981,7 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
       el(
         'a',
         { class: 'line', href: '#/checks' },
-        el('div', { class: 'what' }, el('b', {}, checkTitle(c)), el('span', {}, ['Check', c.category, day(c.checkDate), c.inBooks && 'also in QuickBooks'].filter(Boolean).join(' · '))),
+        el('div', { class: 'what' }, el('b', {}, checkTitle(c)), el('span', {}, [c.voided ? 'Void check, not counted' : 'Check', c.category, day(c.checkDate), c.inBooks && 'also in QuickBooks'].filter(Boolean).join(' · '))),
         el('span', { class: 'when' }, dollars(c.amountCents)),
       ),
     );
@@ -5153,7 +5153,7 @@ async function jobScreen(me, id, message, only = null) {
   const canEditMoney = me.current.permissions.includes('financials.edit');
   // Costs so far, for the money strip's profit. A register check that QuickBooks also holds (inBooks) is the same
   // payment, so it is counted once, in the QuickBooks figure.
-  const spentCents = money ? (costs ?? []).reduce((sum, c) => sum + c.amountCents, 0) + (checks ?? []).filter((c) => !c.inBooks).reduce((sum, c) => sum + c.amountCents, 0) + (books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0) : 0;
+  const spentCents = money ? (costs ?? []).reduce((sum, c) => sum + c.amountCents, 0) + (checks ?? []).filter((c) => !c.inBooks && !c.voided).reduce((sum, c) => sum + c.amountCents, 0) + (books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0) : 0;
 
   // Four tabs instead of one long page. Crew and outside collaborators come
   // here to see and tick their steps, so the page opens on Schedule for them;
@@ -6873,8 +6873,10 @@ const outView = { period: { unit: 'month', offset: 0, from: '', to: '' }, by: 'c
 // The splits, in the order of the chips.
 const OUT_SPLITS = [['category', 'Category'], ['job', 'Job'], ['person', 'Person'], ['merchant', 'Merchant'], ['month', 'Month']];
 // What makes a payment "not explained" (the red figure). A missing receipt is listed too, but is not counted in it.
-const OUT_OPEN = ['nojob', 'nocategory'];
-const OUT_FLAGS = { nojob: 'No job', nocategory: 'No category', noreceipt: 'No receipt' };
+const OUT_OPEN = ['nojob', 'nocategory', 'duplicate'];
+const OUT_FLAGS = { nojob: 'No job', nocategory: 'No category', noreceipt: 'No receipt', duplicate: 'Possible duplicate' };
+// Where a payment came from, in the words of the "same as" line under a possible duplicate.
+const OUT_SOURCES = { labor: 'Labor Ledger', card: 'AMEX', check: 'Check', cost: 'Typed on job', books: 'QuickBooks' };
 
 // --- Opening a payment's own record (owner, 2026-12-13) ---------------------------------------------------------
 // From Money out and Job costs, a payment opens where it lives: a register check in Checks (found by its number), a
@@ -6938,15 +6940,26 @@ async function moneyOutScreen(me, split, key) {
     if (r.inBooks === null) return r.flags.includes('noreceipt') && el('span', { class: 'db-tag' }, 'No receipt');
     return r.inBooks ? inBooksTag(r) : el('span', { class: 'db-tag' }, 'Not in QuickBooks');
   };
+  const canClear = me.current.permissions.includes('financials.edit');
+  // "Not a duplicate": stored with an optional note (POST /api/money/reviews), so the pair is never flagged again.
+  const clearPair = async (r) => {
+    const note = prompt(`Not a duplicate: ${r.title} and ${r.twin.title}. Why? (optional)`, '');
+    if (note === null) return;
+    try { await api('POST', '/api/money/reviews', { pair: r.twin.pair, note }); toast('Marked not a duplicate'); redraw(); } catch (err) { toast(err.message); }
+  };
   const payment = (r) => {
     const words = [el('b', {}, r.title), el('small', {}, [day(r.date), r.projectId ? jobName(r.projectId) : r.jobText, r.detail].filter(Boolean).join(' · '))];
-    return el(
+    if (r.twin) {
+      words.push(el('small', { class: 'mo-twin' }, `Same amount as ${OUT_SOURCES[r.twin.source] ?? r.twin.source} · ${day(r.twin.date)} · ${r.twin.title}`));
+    }
+    const row = el(
       'div',
       { class: 'mo-row' },
       // The payment opens its own record (check, QuickBooks bill or charge); with none, its job.
       paymentHref(r) ? el('a', { class: 'mo-words', ...paymentHref(r) }, words) : r.projectId ? el('a', { class: 'mo-words', href: `#/jobs/${r.projectId}` }, words) : el('span', { class: 'mo-words' }, words),
       el('span', { class: 'mo-side' }, el('b', {}, whole(r.amountCents)), tag(r)),
     );
+    return r.twin && canClear ? el('div', { class: 'mo-dup' }, row, el('button', { type: 'button', class: 'small', onclick: () => clearPair(r) }, 'Not a duplicate')) : row;
   };
   const heading = (words, count) => el('h2', { class: 'jc-sec' }, el('span', {}, words), el('span', {}, String(count)));
   const newest = (list) => [...list].sort((a, b) => b.date.localeCompare(a.date));
@@ -6963,8 +6976,22 @@ async function moneyOutScreen(me, split, key) {
   // --- To look at ----------------------------------------------------------------
   if (split === 'look') {
     const open = rows.filter((r) => r.flags.length > 0);
-    const kinds = [['all', 'All', open.filter((r) => OUT_OPEN.some((f) => r.flags.includes(f)))], ...Object.entries(OUT_FLAGS).map(([f, words]) => [f, words, open.filter((r) => r.flags.includes(f))])].filter(([k, , list]) => k === 'all' || list.length > 0);
+    // Pairs cleared as "not a duplicate" (0066), whatever the period: who cleared them, when and why, with Undo.
+    const reviews = await api('GET', '/api/money/reviews').catch(() => []);
+    const kinds = [['all', 'All', open.filter((r) => OUT_OPEN.some((f) => r.flags.includes(f)))], ...Object.entries(OUT_FLAGS).map(([f, words]) => [f, words, open.filter((r) => r.flags.includes(f))]), ['explained', 'Explained', reviews]].filter(([k, , list]) => k === 'all' || list.length > 0);
     if (!kinds.some(([k]) => k === outView.look)) outView.look = 'all';
+    if (outView.look === 'explained') {
+      const undo = async (v) => { try { await api('DELETE', `/api/money/reviews/${v.id}`); toast('Flagged again'); redraw(); } catch (err) { toast(err.message); } };
+      return show(
+        header('To look at', me, { href: '#/money-out', label: 'Money out' }, periodWords),
+        nav('money'),
+        el('main', { class: 'main' },
+          el('div', { class: 'mo-chips', role: 'group', 'aria-label': 'Show' }, kinds.map(([k, words, l]) => chip(`${words} ${l.length}`, outView.look === k, () => { outView.look = k; redraw(); }))),
+          el('section', { class: 'card mo-list', 'aria-label': 'Explained' }, reviews.map((v) => el('div', { class: 'mo-row' },
+            el('span', { class: 'mo-words' }, el('b', {}, v.note || 'Not a duplicate'), el('small', {}, v.summary), el('small', {}, [v.reviewedBy, day(v.reviewedOn)].filter(Boolean).join(' · '))),
+            canClear && el('button', { type: 'button', class: 'small', onclick: () => undo(v) }, 'Undo'))))),
+      );
+    }
     const list = newest(kinds.find(([k]) => k === outView.look)[2]);
     // Jobs the spreadsheet names that Tectura does not have: adding the job (or fixing its number) ties these payments to it on the next read.
     const unknown = [...sumBy(list.filter((r) => r.jobText), (r) => r.jobText)];
@@ -9086,6 +9113,13 @@ function checkForm(check, jobs, onDone) {
       { class: 'actions' },
       el('button', { type: 'submit', class: 'primary' }, 'Save'),
       el('button', { type: 'button', onclick: () => onDone() }, 'Cancel'),
+      check.id && el('button', {
+        type: 'button',
+        onclick: async () => {
+          if (!check.voided && !confirm(`Void check ${checkTitle(check)}? It stays in the register but counts nowhere.`)) return;
+          try { await api('PATCH', `/api/checks/${check.id}`, { voided: !check.voided }); toast(check.voided ? 'Check is live again' : 'Check voided'); await onDone(); } catch (err) { toast(err.message); }
+        },
+      }, check.voided ? 'Undo void' : 'Void'),
     ),
   );
   return form;
@@ -9110,7 +9144,8 @@ async function checksScreen(me, message) {
       if (checksView.job === 'none' ? c.projectId : checksView.job && c.projectId !== checksView.job) return false;
       if (checksView.status === 'outstanding' && !c.outstanding) return false;
       if (checksView.status === 'cleared' && !c.cleared) return false;
-      if (checksView.status === 'noqb' && c.inQuickBooks) return false;
+      if (checksView.status === 'noqb' && (c.inQuickBooks || c.voided)) return false;
+      if (checksView.status === 'voided' && !c.voided) return false;
       return !q || [c.payee, c.checkNumber, c.invoice, c.description, c.category, c.projectName, c.jobNumber].some((v) => (v ?? '').toLowerCase().includes(q));
     });
   };
@@ -9145,8 +9180,10 @@ async function checksScreen(me, message) {
         c.projectId ? el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName) : el('span', { class: 'chip off' }, 'No job'),
         c.category && el('span', { class: 'chip tint' }, c.category),
         // Where the check stands with the bank and QuickBooks (src/services/accounting.js).
-        c.cleared ? el('span', { class: 'chip ok' }, `Cleared ${day(c.clearedOn)}`) : c.outstanding && el('span', { class: 'chip warn' }, 'Outstanding'),
-        c.inQuickBooks === false && el('span', { class: 'chip warn' }, 'Not in QuickBooks'),
+        // A voided check (0066) counts nowhere; one the bank cleared anyway is a problem.
+        c.voided && el('span', { class: c.cleared ? 'chip off' : 'chip' }, c.cleared ? 'Void, but cleared' : `Void ${day(c.voidedOn)}`),
+        !c.voided && (c.cleared ? el('span', { class: 'chip ok' }, `Cleared ${day(c.clearedOn)}`) : c.outstanding && el('span', { class: 'chip warn' }, 'Outstanding')),
+        !c.voided && c.inQuickBooks === false && el('span', { class: 'chip warn' }, 'Not in QuickBooks'),
       ),
       el('span', { class: 'meta' }, [day(c.checkDate), c.description, c.invoice && `Inv ${c.invoice}`].filter(Boolean).join(' · ')),
       filed.list,
@@ -9171,13 +9208,13 @@ async function checksScreen(me, message) {
     return months.flatMap((ym) => {
       const inMonth = rows.filter((c) => c.checkDate.startsWith(ym));
       return [
-        el('div', { class: 'card sum total' }, el('span', {}, `${monthName(ym)} · ${inMonth.length === 1 ? '1 check' : `${inMonth.length} checks`}`), el('b', {}, dollars(inMonth.reduce((sum, c) => sum + c.amountCents, 0)))),
+        el('div', { class: 'card sum total' }, el('span', {}, `${monthName(ym)} · ${inMonth.length === 1 ? '1 check' : `${inMonth.length} checks`}`), el('b', {}, dollars(inMonth.filter((c) => !c.voided).reduce((sum, c) => sum + c.amountCents, 0)))),
         ...inMonth.map(card),
       ];
     });
   };
   const list = el('div', { class: 'stack' }, groups());
-  const redrawChips = () => document.querySelectorAll('[aria-label="Check status"] .chip-btn').forEach((b, i) => b.setAttribute('aria-pressed', String(['', 'outstanding', 'cleared', 'noqb'][i] === checksView.status)));
+  const redrawChips = () => document.querySelectorAll('[aria-label="Check status"] .chip-btn').forEach((b, i) => b.setAttribute('aria-pressed', String(['', 'outstanding', 'cleared', 'noqb', 'voided'][i] === checksView.status)));
 
   show(
     header('Checks', me),
@@ -9188,7 +9225,7 @@ async function checksScreen(me, message) {
       { class: 'main' },
       message,
       // Bank status chips, with counts (Tobi's Payments filters): every check, outstanding, cleared, not in QuickBooks.
-      el('div', { class: 'chips', role: 'group', 'aria-label': 'Check status' }, [['', 'All', checks.length], ['outstanding', 'Outstanding', checks.filter((c) => c.outstanding).length], ['cleared', 'Cleared', checks.filter((c) => c.cleared).length], ['noqb', 'Not in QuickBooks', checks.filter((c) => !c.inQuickBooks).length]].map(([k, label, n]) =>
+      el('div', { class: 'chips', role: 'group', 'aria-label': 'Check status' }, [['', 'All', checks.length], ['outstanding', 'Outstanding', checks.filter((c) => c.outstanding).length], ['cleared', 'Cleared', checks.filter((c) => c.cleared).length], ['noqb', 'Not in QuickBooks', checks.filter((c) => !c.inQuickBooks && !c.voided).length], ...(checks.some((c) => c.voided) ? [['voided', 'Voided', checks.filter((c) => c.voided).length]] : [])].map(([k, label, n]) =>
         el('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(checksView.status === k), onclick: () => { checksView.status = k; list.replaceChildren(...groups()); redrawChips(); } }, `${label} · ${n}`))),
       el('div', { class: 'toolbar' }, el('span', { class: 'search-wrap' }, search, jobPick), canEdit && iconButton('plus', 'Add a check', { class: 'primary', 'aria-pressed': String(checksView.adding), onclick: () => { checksView.adding = !checksView.adding; checksView.editing = null; redraw(); } })),
       canEdit && checksView.adding && el('section', { class: 'card', 'aria-label': 'Add a check' }, checkForm({ projectId: checksView.job && checksView.job !== 'none' ? checksView.job : null }, jobs, done)),

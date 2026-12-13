@@ -3306,39 +3306,36 @@ function jobSummary(job, labels, canEdit, reload, glance) {
   const street = cityAt > 0 ? job.address.slice(0, cityAt).replace(/[\s,]+$/, '') : job.address;
   const town = cityAt > 0 ? job.address.slice(cityAt) : cityLine;
   const place = [street, town].filter(Boolean).join(', ');
-  // Every detail is a small heading over its value, with its icons on the right.
-  const fact = (heading, value, ...icons) => el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), value), ...icons);
-  // A person on the job: the name opens the client's profile when there is one (the profile is
-  // where a client's details are kept), with the phone and e-mail written under it.
-  const person = (name, phone, email, label, profile) => (name || phone || email) && fact(
-    label,
-    [
-      profile ? el('a', { class: 'js-name', href: profile }, name || label) : words(name || label, `Edit ${label.toLowerCase()}`),
-      (phone || email) && el('small', { class: 'js-sub' }, [phone, email].filter(Boolean).join(' · ')),
-    ],
-    phone && iconButton('phone', `Call ${name || label}`, { href: telHref(phone) }),
-    email && iconButton('mail', `E-mail ${name || label}`, { href: `mailto:${email}` }),
-  );
   const tags = [['Job number', job.jobNumber], ['Type', labelById(labels, job.typeId)?.label], ['Signature', labelById(labels, job.signatureStatusId)?.label], ['Ends', job.endDate && day(job.endDate)]].filter((t) => t[1]);
-  // The details, as designed: when construction starts, where, the client and the coordinator. The
-  // quick actions above already call, e-mail and give directions, so these rows carry no icons.
-  const who = (heading, name, sub, href, editLabel) => fact(heading, [
+  // Job details as compact rows (owner's Option B, 2026-12-13): the label on the left, the value in
+  // the middle, and one-tap actions on the right (directions beside the address, call and e-mail
+  // beside each person), so nobody has to scroll back up to the quick actions. A missing phone or
+  // e-mail simply leaves its button out. Tapping the written words still opens the edit form.
+  const line = (heading, value, ...icons) => el('div', { class: 'js-row js-line' },
+    el('small', { class: 'jc-lab' }, heading),
+    el('div', { class: 'js-val' }, value),
+    icons.some(Boolean) && el('span', { class: 'js-icons' }, icons));
+  // org: the person's company, written under the name (coordinators come from a client's head office).
+  const who = (heading, name, phone, email, href, editLabel, org) => line(heading, [
     href ? el('a', { class: 'js-name', href }, name) : words(el('b', {}, name), editLabel),
-    sub && el('small', { class: 'js-sub' }, sub),
-  ]);
+    org && el('small', { class: 'js-sub' }, org),
+    (phone || email) && el('small', { class: 'js-sub js-contact' }, phone && el('span', {}, phone), email && el('span', {}, email)),
+  ],
+  phone && iconButton('phone', `Call ${name}`, { href: telHref(phone) }),
+  email && iconButton('mail', `E-mail ${name}`, { href: `mailto:${email}` }));
   const details = el(
     'section',
-    { class: 'card job-sum job-facts', 'aria-label': 'Job details' },
-    (job.startDate || canEdit) && el(
-      'div',
-      { class: 'js-row' },
-      el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, job.startDate && job.startDate <= today() ? 'Construction started' : 'Construction starts'), dateEdit(job, canEdit, reload)),
+    { class: 'card job-sum job-facts job-lines', 'aria-label': 'Job details' },
+    (job.startDate || canEdit) && line(
+      job.startDate && job.startDate <= today() ? 'Started' : 'Starts',
+      dateEdit(job, canEdit, reload),
       job.startDate && el('span', { class: 'jc-chip small' }, el('span', {}, awayWords(job.startDate))),
     ),
-    (place || canEdit) && fact('Address', words(place ? [el('span', {}, street || town), street && town && el('span', {}, town)] : 'Add', 'Edit address')),
-    job.clientName ? who('Client', job.clientName, job.clientPhone, job.clientId && `#/clients/${job.clientId}`, 'Edit client') : canEdit && fact('Client', words('Add', 'Edit client')),
-    job.coordinatorId && job.coordinatorName && who('Coordinator', job.coordinatorName, job.coordinatorOrganization, `#/coordinators/${job.coordinatorId}`),
-    job.clientPm && who('Client PM', job.clientPm, job.clientPmPhone, null, 'Edit client PM'),
+    (place || canEdit) && line('Address', words(place || 'Add', 'Edit address'),
+      place && iconButton('pin', 'Directions', { href: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener' })),
+    job.clientName ? who('Client', job.clientName, job.clientPhone, job.clientEmail, job.clientId && `#/clients/${job.clientId}`, 'Edit client') : canEdit && line('Client', words('Add', 'Edit client')),
+    job.coordinatorId && job.coordinatorName && who('Coordinator', job.coordinatorName, job.coordinatorPhone, job.coordinatorEmail, `#/coordinators/${job.coordinatorId}`, null, job.coordinatorOrganization),
+    job.clientPm && who('Client PM', job.clientPm, job.clientPmPhone, job.clientPmEmail, null, 'Edit client PM'),
   );
 
   // Schedule and money at a glance, each opening its tab.
@@ -3351,7 +3348,7 @@ function jobSummary(job, labels, canEdit, reload, glance) {
   const jump = (key, title, right, body) => el('button', { type: 'button', class: 'job-glance', 'aria-label': `${title}: open`, onclick: () => glance.openTab(key) }, el('span', { class: 'row' }, el('b', {}, title), el('span', { class: 'spacer' }), el('small', {}, right)), body);
   const glanceCard = el(
     'section',
-    { class: 'card', 'aria-label': 'At a glance' },
+    { class: 'card job-glances', 'aria-label': 'At a glance' },
     jump('schedule', 'To Do', tasks.length === 0 ? 'No steps yet' : `${done} of ${tasks.length} steps`, [
       tasks.length > 0 && bar('', [['', (done / tasks.length) * 100]]),
       next && el('small', {}, `Next: ${next.title}${next.dueDate ? `, ${day(next.dueDate)}` : ''}`),

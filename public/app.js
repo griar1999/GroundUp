@@ -4253,6 +4253,37 @@ const receiving = new Map();
 // invoices: the job's invoices, or null when the Invoicing module is off.
 // documents: the job's contracts and change orders, to show where each change order stands (sent, signed).
 // spentCents: the job's costs so far (costs, checks not in QuickBooks, QuickBooks spending), for the profit line.
+/**
+ * Milestone Payments on a job that already has payment lines (owner, 2026-12-13): shows the milestone lines to be added
+ * (split from the contract as signed, baseCents, the same running-total rounding the server uses) and the job's
+ * unbilled lines, ticked, that they take the place of (a "Balance" line usually covers the same money). Lines billed or
+ * paid are listed as kept and cannot be ticked. Add sends the ticked ones as replaceIds (POST .../from-milestones).
+ */
+function milestoneSheet(missing, ownLines, baseCents, msTitle, fill) {
+  let running = 0;
+  let soFar = 0;
+  const adds = missing.map((m) => { running += Math.round(m.percent * 100); const upTo = Math.round((baseCents * running) / 10000); const cents = upTo - soFar; soFar = upTo; return [msTitle(m), cents]; });
+  const open = ownLines.filter((p) => !p.billedOn && !p.receivedOn && !p.paidCents);
+  const kept = ownLines.filter((p) => !open.includes(p));
+  const ticks = open.map((p) => el('input', { type: 'checkbox', value: p.id, checked: true }));
+  const line = (words, cents, extra) => el('li', {}, el('span', {}, words), el('span', { class: 'spacer' }), extra, el('b', {}, dollars(cents)));
+  const sheet = el('dialog', { class: 'who-sheet ms-sheet', 'aria-label': 'Milestone Payments' },
+    el('div', { class: 'form' },
+      el('b', {}, 'Milestone Payments'),
+      el('small', { class: 'jc-lab' }, 'Adds'),
+      el('ul', { class: 'ms-list' }, adds.map(([words, cents]) => line(words, cents))),
+      open.length > 0 && el('small', { class: 'jc-lab' }, 'Replaces (not billed yet)'),
+      open.length > 0 && el('ul', { class: 'ms-list' }, open.map((p, i) => el('li', {}, el('label', { class: 'check' }, ticks[i], el('span', {}, p.title)), el('span', { class: 'spacer' }), el('b', {}, dollars(p.amountCents))))),
+      kept.length > 0 && el('small', { class: 'jc-lab' }, 'Keeps (billed or paid)'),
+      kept.length > 0 && el('ul', { class: 'ms-list kept' }, kept.map((p) => line(p.title, p.amountCents))),
+      el('div', { class: 'row' },
+        el('button', { type: 'button', class: 'primary', onclick: () => { sheet.close(); fill(ticks.filter((t) => t.checked).map((t) => t.value)); } }, `Add ${adds.length}`),
+        el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel'))));
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
 function paymentsCard(job, money, payments, canEdit, reload, files, milestones, receipts, invoices, booksReceived = 0, jobRx = { lines: [], markupPercent: 10 }, { documents = [], spentCents = 0, docTemplates = [] } = {}) {
   const key = `${job.id}:payments`;
   const contract = money.contractAmountCents;
@@ -4508,10 +4539,26 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   // The figures are in the strip below; the contract opens from its own figure there.
   // The plus beside the paper plane records money from the client (owner, 2026-12-11): paymentSheet.
   const addPayment = canEdit && contract !== null && el('button', { type: 'button', class: 'primary pay-rec', onclick: () => paymentSheet(job, payments, baseCents, reload) }, 'Record Payment');
-  // With the company's milestones set up and no payment lines yet, one tap splits the contract by them. It sits here
-  // because the Payments section stays hidden until the job has lines or a payment (owner, 2026-12-12).
-  const fromMilestones = canEdit && contract !== null && milestones.length > 0 && !payments.some((p) => !p.isChangeOrder) &&
-    el('button', { type: 'button', class: 'link', onclick: () => act(() => api('POST', `/api/projects/${job.id}/payments/from-milestones`)) }, 'Milestone Payments');
+  // Milestone Payments, on every job (owner, 2026-12-13). With no milestones in Settings it leads there. With no
+  // payment lines of the job's own yet, one tap splits the contract by the milestones. When the job has lines, it opens
+  // milestoneSheet to show what is added and which unbilled lines (such as a "Balance") the milestones replace. It
+  // hides once every milestone is on the job. Refusals show as a toast: the card's message spot sits in the Payments
+  // section, which is hidden until the job has lines, so an error there went unseen.
+  const ownLines = payments.filter((p) => !p.isChangeOrder);
+  const msTitle = (m) => `${m.label} (${m.percent}%)`;
+  const missing = milestones.filter((m) => !ownLines.some((p) => p.title.trim().toLowerCase() === msTitle(m).toLowerCase()));
+  const fillMilestones = async (replaceIds) => {
+    try {
+      const before = new Set(payments.map((p) => p.id));
+      const lines = await api('POST', `/api/projects/${job.id}/payments/from-milestones`, replaceIds ? { replaceIds } : undefined);
+      const n = lines.filter((p) => !before.has(p.id)).length;
+      toast(`${n} milestone payment${n === 1 ? '' : 's'} added`);
+      await reload();
+    } catch (err) { toast(err.message); }
+  };
+  const fromMilestones = canEdit && contract !== null && (milestones.length === 0
+    ? el('a', { class: 'link', href: '#/settings/milestones' }, 'Set up Milestone Payments')
+    : missing.length > 0 && el('button', { type: 'button', class: 'link', onclick: () => (ownLines.length === 0 ? fillMilestones() : milestoneSheet(missing, ownLines, baseCents, msTitle, fillMilestones)) }, 'Milestone Payments'));
   const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment]);
   // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };

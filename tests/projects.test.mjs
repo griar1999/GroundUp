@@ -330,6 +330,34 @@ test('payment milestones are each company\'s own, and fill in a job\'s payments 
   assert.equal(payments[0].title, 'On award (15%)');
   assert.equal((await fill()).status, 409, 'never filled in twice');
 
+  // A job that already has change orders (owner, 2026-12-13): the milestones still fill in, split the contract as
+  // signed (not the change orders, which bill on their own lines), and list above the change orders.
+  const coJob = (await call('alice', 'POST', '/api/projects', { name: 'UPS 7000' })).body;
+  await call('alice', 'PUT', `/api/projects/${coJob.id}/money`, { contractAmountCents: 1000000 });
+  await call('alice', 'POST', `/api/projects/${coJob.id}/costs`, { description: 'Extra outlet', amountCents: 40000, changeOrder: { name: 'CO 1 - Extra outlet' } });
+  const withCo = await call('alice', 'POST', `/api/projects/${coJob.id}/payments/from-milestones`);
+  assert.equal(withCo.status, 200, JSON.stringify(withCo.body));
+  const own = withCo.body.filter((p) => !p.isChangeOrder);
+  assert.deepEqual(own.map((p) => p.amountCents), [150000, 350000, 400000, 100000], 'split from the $10,000 contract, not $10,400');
+  assert.deepEqual(withCo.body.map((p) => p.isChangeOrder), [false, false, false, false, true], 'milestones first, then the change order');
+  assert.equal((await call('alice', 'POST', `/api/projects/${coJob.id}/payments/from-milestones`)).status, 409, 'still never twice');
+
+  // A job that already has lines (as UPS 6626: a paid deposit and an unbilled "Balance"): the person chooses which
+  // unbilled lines the milestones replace; paid lines stay; a milestone already on the job is not added again.
+  const mid = (await call('alice', 'POST', '/api/projects', { name: 'UPS 7100' })).body;
+  const to = `/api/projects/${mid.id}/payments`;
+  await call('alice', 'PUT', `/api/projects/${mid.id}/money`, { contractAmountCents: 1000000 });
+  const dep = (await call('alice', 'POST', to, { title: 'On award (15%)', amountCents: 150000 })).body;
+  await call('alice', 'PATCH', `/api/payments/${dep.id}`, { receivedOn: '2026-08-31' });
+  const bal = (await call('alice', 'POST', to, { title: 'Balance', amountCents: 850000 })).body;
+  const again = (body) => call('alice', 'POST', `${to}/from-milestones`, body);
+  assert.equal((await again()).status, 409, 'with lines, it asks what to replace');
+  assert.equal((await again({ replaceIds: [dep.id] })).body.error, 'payment_in_use', 'a paid line is never removed');
+  const filled = await again({ replaceIds: [bal.id] });
+  assert.equal(filled.status, 200, JSON.stringify(filled.body));
+  assert.deepEqual(filled.body.map((p) => [p.title, p.amountCents]), [['On award (15%)', 150000], ['Midway (35%)', 350000], ['Substantial completion (40%)', 400000], ['Final (10%)', 100000]], 'Balance replaced, deposit kept and not added twice');
+  assert.equal((await again({ replaceIds: [] })).body.error, 'milestones_present');
+
   // Thirds: rounding must not lose or invent a cent.
   const bobJob = (await call('bob', 'POST', '/api/projects', { name: 'Beta job' })).body;
   await call('bob', 'PUT', `/api/projects/${bobJob.id}/money`, { contractAmountCents: 10000 });

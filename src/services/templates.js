@@ -20,7 +20,7 @@ export const DOCUMENT_FIELDS = ['Client', 'Client PM', 'Job name', 'Job number',
 // Which fields each email occasion can use. Mirrored by MESSAGE_FIELDS in public/app.js.
 export const MESSAGE_FIELDS = {
   signature_request: ['Client', 'Company', 'Document'],
-  invoice: ['Client', 'Company', 'Job name', 'Invoice number', 'Payment', 'Amount'],
+  invoice: ['Client', 'Company', 'Job name', 'Invoice number', 'Payment', 'Amount', 'Due date'],
   milestone_reminder: ['Client', 'Company', 'Job name', 'Step', 'Date', 'Payment', 'Amount'],
   // Drafted six weeks before a job's construction date (src/services/schedulemail.js). "Start +N" is N days after that date, any N.
   construction_schedule: ['Job name', 'Job number', 'Client', 'Coordinator', 'Company', 'Start', 'Start date', 'Start +1', 'Start +7', 'Floor delivery', 'Fixture delivery'],

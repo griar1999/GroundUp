@@ -239,7 +239,9 @@ export function changesEmail({ to, title, jobName, message: words, link }) {
  * wording is the company's Invoice template, already filled in; the link and
  * the privacy line are always added here.
  */
-export function invoiceEmail({ to, replyTo, companyName, number, jobName, clientName, title, amountDue, link, wording }) {
+const withDue = (paragraphs, dueWords) => (!dueWords || paragraphs.join(' ').includes(dueWords.replace(/^Due /, '')) ? paragraphs : [...paragraphs, `${dueWords}.`]);
+
+export function invoiceEmail({ to, replyTo, companyName, number, jobName, clientName, title, amountDue, link, wording, dueWords }) {
   const hello = oneLine(clientName) ? `Hello ${oneLine(clientName)},` : 'Hello,';
   return {
     to,
@@ -247,7 +249,9 @@ export function invoiceEmail({ to, replyTo, companyName, number, jobName, client
     fromName: companyName,
     ...message(
       wording?.subject || `Invoice ${number} for ${oneLine(jobName)}: ${amountDue}`,
-      wording?.paragraphs?.length ? wording.paragraphs : [hello, `${oneLine(companyName)} sent you invoice ${number} for ${oneLine(jobName)}: ${oneLine(title)}, ${amountDue}.`],
+      // The due date is always said, also under the company's own wording (dueWords: "Due Jan 12, 2027" or "Due on receipt"),
+      // unless that wording already gives it with {{Due date}}.
+      withDue(wording?.paragraphs?.length ? wording.paragraphs : [hello, `${oneLine(companyName)} sent you invoice ${number} for ${oneLine(jobName)}: ${oneLine(title)}, ${amountDue}.`], dueWords),
       link,
       'View invoice',
       'This private link is for you. Please do not forward it.',

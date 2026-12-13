@@ -42,7 +42,28 @@ const dollars = (cents) => `$${(cents / 100).toLocaleString('en-US', { minimumFr
 // A stored date has no time zone; format it as the day it names.
 const longDay = (ymd) => new Date(`${ymd}T00:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 
-const INVOICE_COLUMNS = `id, payment_id AS "paymentId", number, status, to_char(issued_on, 'YYYY-MM-DD') AS "issuedOn", sent_to AS "sentTo"`;
+const INVOICE_COLUMNS = `id, payment_id AS "paymentId", number, status, to_char(issued_on, 'YYYY-MM-DD') AS "issuedOn", sent_to AS "sentTo",
+  to_char(due_on, 'YYYY-MM-DD') AS "dueOn"`;
+
+// --- Due date (0065; owner, 2026-12-13) --------------------------------------------
+// Chosen in the send panel each time an invoice goes out. The panel is prefilled from the client's payment terms.
+
+/** Days to pay in a client's written terms: "Net 30" = 30, "Due on receipt" = 0; null when they say neither. */
+export function termsDays(terms) {
+  const words = String(terms ?? '').toLowerCase();
+  const net = words.match(/net\s*(\d{1,3})/);
+  if (net) return Number(net[1]);
+  return /receipt|on delivery|immediate/.test(words) ? 0 : null;
+}
+
+/** YYYY-MM-DD plus some days (calendar days; no time zone involved). */
+const addDays = (ymd, days) => new Date(Date.parse(`${ymd}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+
+/** The due date a new send starts from: the client's terms counted from today (Pacific), or today when it has none. */
+export async function dueDefault(query, projectId, today = pacificToday()) {
+  const terms = (await query('SELECT cl.payment_terms AS terms FROM projects pr LEFT JOIN clients cl ON cl.id = pr.client_id WHERE pr.id = $1', [projectId])).rows[0]?.terms ?? '';
+  return { dueOn: addDays(today, termsDays(terms) ?? 0), terms };
+}
 
 // --- Settings (inside the company's transaction) -----------------------------------
 
@@ -258,7 +279,7 @@ export async function raiseForJob(sys, ctx, projectId) {
  *   the job's own recipients (see recipients above), so an invoice can never be sent to a typed-in stranger
  * @returns what the email and the screen need; `token` is the link's secret; `toList` is every address to e-mail
  */
-export async function send(sys, ctx, invoiceId, { emailing, chosen }) {
+export async function send(sys, ctx, invoiceId, { emailing, chosen, dueOn }) {
   const found = (await sys.query(
     `SELECT i.id, i.number, i.status, i.payment_id AS "paymentId", i.project_id AS "projectId", COALESCE(p.title, 'Full invoice') AS title,
             pr.name AS "jobName", pr.client_name AS "clientName", -- The client's billing email when it has one (0024), else the job's contact.
@@ -275,6 +296,13 @@ export async function send(sys, ctx, invoiceId, { emailing, chosen }) {
   const { totalCents, paidCents } = await figures(sys, ctx.companyId, found);
   const token = randomToken();
   const today = pacificToday();
+  // The due date picked in the send panel: today or later, within a year. Sent without one (older screens), the
+  // invoice keeps the date it had, or takes the client's terms.
+  if (dueOn !== undefined && (typeof dueOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dueOn) || Number.isNaN(Date.parse(dueOn)) || dueOn < today || dueOn > addDays(today, 366))) {
+    throw new HttpError(400, 'invalid_due_date', 'Pick a due date from today to a year ahead.');
+  }
+  const due = dueOn ?? (await sys.query('SELECT to_char(due_on, \'YYYY-MM-DD\') AS d FROM invoices WHERE id = $1', [invoiceId])).rows[0]?.d
+    ?? (await dueDefault((sql, args) => sys.query(sql, args), found.projectId, today)).dueOn;
   let toList = found.clientEmail ? [found.clientEmail] : [];
   if (Array.isArray(chosen) && chosen.length > 0) {
     const allowed = new Set((await recipients((sql, args) => sys.query(sql, args), found.projectId)).map((r) => r.email));
@@ -286,9 +314,9 @@ export async function send(sys, ctx, invoiceId, { emailing, chosen }) {
   const to = toList.join(', ').slice(0, 320);
   const { rows } = await sys.query(
     `UPDATE invoices SET status = 'sent', issued_on = CASE WHEN status = 'pending' THEN $3::date ELSE issued_on END,
-            sent_at = now(), sent_to = $4, token_hash = $5
+            sent_at = now(), sent_to = $4, token_hash = $5, due_on = $6::date
       WHERE company_id = $1 AND id = $2 RETURNING ${INVOICE_COLUMNS}`,
-    [ctx.companyId, invoiceId, today, to, await sha256Hex(token)],
+    [ctx.companyId, invoiceId, today, to, await sha256Hex(token), due],
   );
   // The line is billed the day its invoice first goes out; a whole-job invoice bills every line of the job not billed yet.
   if (found.paymentId) await sys.query('UPDATE project_payments SET billed_on = COALESCE(billed_on, $3::date) WHERE company_id = $1 AND id = $2', [ctx.companyId, found.paymentId, today]);
@@ -306,8 +334,10 @@ export async function send(sys, ctx, invoiceId, { emailing, chosen }) {
     amountDue: dollars(totalCents - paidCents),
     wording: wording && fillMessage(wording, {
       Client: found.clientName, Company: found.companyName, 'Job name': found.jobName,
-      'Invoice number': String(found.number), Payment: found.title, Amount: dollars(totalCents - paidCents),
+      'Invoice number': String(found.number), Payment: found.title, Amount: dollars(totalCents - paidCents), 'Due date': longDay(due),
     }),
+    // For the e-mail's own wording: "Due on receipt" when due the day it is sent, else the date.
+    dueWords: due === today ? 'Due on receipt' : `Due ${longDay(due)}`,
     jobName: found.jobName,
     clientName: found.clientName,
     title: found.title,
@@ -315,10 +345,10 @@ export async function send(sys, ctx, invoiceId, { emailing, chosen }) {
 }
 
 /** Sends one invoice and emails it. @returns {{ invoice, emailed: boolean, link: string }} */
-export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent }, ctx, invoiceId, chosen) {
+export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent }, ctx, invoiceId, chosen, dueOn) {
   // Whether this company can e-mail at all: its own mailbox (src/services/companymail.js) or the fallback mailer.
   const emailing = mailer.ready ? await mailer.ready(ctx.companyId) : mailer.configured;
-  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing, chosen }));
+  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing, chosen, dueOn }));
   const link = `${origin}/invoice#${sent.token}`;
   // One e-mail per person, each with the same private link.
   let emailed = false;
@@ -382,7 +412,7 @@ export async function publicView(db, token) {
   return db.transaction(async (sys) => {
     const row = (await sys.query(
       `SELECT i.company_id AS "companyId", i.project_id AS "projectId", i.payment_id AS "paymentId",
-              i.number, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", COALESCE(p.title, 'Full invoice') AS title,
+              i.number, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", to_char(i.due_on, 'YYYY-MM-DD') AS "dueOn", COALESCE(p.title, 'Full invoice') AS title,
               pr.name AS "jobName", pr.client_name AS "clientName", pr.address, pr.city, pr.state, pr.zip,
               -- Bill to: the client's own address when the job is tied to a client record that has one (0024).
               cl.address_line AS "clientAddress", cl.city AS "clientCity", cl.region AS "clientRegion", cl.postal_code AS "clientPostalCode",

@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, testApp, person } from './helpers.mjs';
 import { createMailer } from '../src/services/email.js';
-import { runReminders, pacificToday } from '../src/services/invoices.js';
+import { runReminders, pacificToday, termsDays } from '../src/services/invoices.js';
 
 async function setup({ mode = 'auto' } = {}) {
   const db = await freshDb();
@@ -246,4 +246,30 @@ test('a payment confirmation goes to the people picked, only from the job\'s own
   assert.match(sent[0].subject, /Payment received for .*: \$1,000\.00/);
   assert.match(sent[0].text, /received your payment of \$1,000\.00 .* on Dec 11, 2026 \(Check #1030\)/);
   assert.match(sent[0].text, /Remaining balance on this job: \$|paid in full/);
+});
+
+test('the due date: chosen when sending, from the client\'s terms by default, on the page and in the e-mail', async () => {
+  const { call, app, job, sent } = await setup({ mode: 'approval' });
+  assert.deepEqual(['Net 30', 'net15', 'Due on receipt', 'COD', ''].map(termsDays), [30, 15, 0, null, null]);
+  const today = pacificToday();
+  const plus = (n) => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+  // A client with no terms: the panel starts at today ("Due on receipt").
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/invoice-due`)).body.dueOn, today);
+  // A client with Net 30 terms: the panel starts 30 days out.
+  const clientId = (await call('alice', 'GET', `/api/projects/${job.id}`)).body.clientId;
+  assert.equal((await call('alice', 'PATCH', `/api/clients/${clientId}`, { paymentTerms: 'Net 30' })).status, 200);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/invoice-due`)).body.dueOn, plus(30));
+  // Out of range or not a date: refused, nothing sent.
+  for (const dueOn of [plus(-1), plus(400), 'soon', 5]) {
+    assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/invoice`, { dueOn })).body.error, 'invalid_due_date', String(dueOn));
+  }
+  // Sent with a date picked: kept, on the page and in the e-mail.
+  const out = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`, { dueOn: plus(15) })).body;
+  assert.equal(out.invoice.dueOn, plus(15));
+  const page = await (await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).json();
+  assert.equal(page.dueOn, plus(15));
+  const words = new Date(`${plus(15)}T00:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+  assert.ok(JSON.stringify(sent.at(-1)).includes(`Due ${words}`), 'the e-mail says when it is due');
+  // Sent again without a date: it keeps the one it had.
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body.invoice.dueOn, plus(15));
 });

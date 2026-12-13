@@ -4380,7 +4380,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       ? `Paid ${day(p.receivedOn)}${how}`
       : inBooks ? 'Paid · QuickBooks'
       : invoice
-        ? (invoice.status === 'sent' ? `Sent ${day(invoice.issuedOn)}` : 'Ready to send')
+        ? (invoice.status === 'sent' ? `Sent ${day(invoice.issuedOn)}${invoice.dueOn && invoice.dueOn !== invoice.issuedOn ? ` · due ${day(invoice.dueOn)}` : ''}` : 'Ready to send')
         : p.billedOn
           ? `Billed ${day(p.billedOn)}`
           : invoices && p.invoiceStep ? `Invoice when ${p.invoiceStep}` : 'Not billed';
@@ -4394,9 +4394,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       iconButton('send', invoice?.status === 'sent' ? `Send invoice ${invoice.number} again` : `Send the invoice for ${p.title}`, {
         onclick: () => {
           act(async () => {
-            const to = await whoToSend(job, `Send the invoice for "${p.title}" to the client?`);
+            const to = await whoToSend(job, `Send the invoice for "${p.title}"`, invoice?.dueOn);
             if (!to) return;
-            const out = await api('POST', `/api/payments/${p.id}/invoice`, { to: to.picked });
+            const out = await api('POST', `/api/payments/${p.id}/invoice`, { to: to.picked, dueOn: to.dueOn });
             if (out.emailed) return toast(`Invoice ${out.invoice.number} sent`);
             // No email went out (no client email, or email is not set up):
             // hand the private link to the sender to share.
@@ -4526,9 +4526,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const sendAll = canEdit && invoices && contract > 0 && received < contract && iconButton('send', jobInvoice?.status === 'sent' ? `Send invoice ${jobInvoice.number} again` : 'Send the full invoice', {
     onclick: () => {
       act(async () => {
-        const to = await whoToSend(job, 'Send the full invoice to the client?');
+        const to = await whoToSend(job, 'Send the full invoice', jobInvoice?.dueOn);
         if (!to) return;
-        const out = await api('POST', `/api/projects/${job.id}/invoice`, { to: to.picked });
+        const out = await api('POST', `/api/projects/${job.id}/invoice`, { to: to.picked, dueOn: to.dueOn });
         if (out.emailed) return toast(`Invoice ${out.invoice.number} sent`);
         // No e-mail went out (no client e-mail, or e-mail is not set up): the private link is handed to the sender to share.
         const copied = await navigator.clipboard?.writeText(out.link).then(() => true, () => false);
@@ -4777,32 +4777,46 @@ function showReceive() {
 const costDraft = new Map();
 
 /**
- * Before an invoice goes out: who at the client gets it. A client with one address (or none) is only
- * asked to confirm, as before. With several people (GET /api/projects/:id/recipients: billing address,
- * the client's contacts, the addresses on the job) the sender ticks who gets it; the first, the billing
- * address, comes ticked. Resolves to { picked } (the ticked addresses, or [] to use the usual one), or
- * null when the sender backs out.
+ * The send panel for an invoice (the paper plane on the Amount card and on each payment line). Asks who gets it (when
+ * the client has more than one person on file) and the due date (0065; owner, 2026-12-13). The date starts at the
+ * invoice's own due date when it is being sent again, else the client's payment terms counted from today
+ * (GET /api/projects/:id/invoice-due; "Net 30" = 30 days, none = today, "Due on receipt"). Quick chips set the usual
+ * terms in one tap. Resolves { picked, dueOn } or null when cancelled.
  */
-async function whoToSend(job, question) {
-  const people = await api('GET', `/api/projects/${job.id}/recipients`).catch(() => []);
-  if (people.length < 2) return confirm(question) ? { picked: [] } : null;
+async function whoToSend(job, question, currentDue) {
+  const [people, start] = await Promise.all([
+    api('GET', `/api/projects/${job.id}/recipients`).catch(() => []),
+    currentDue ? { dueOn: currentDue } : api('GET', `/api/projects/${job.id}/invoice-due`).catch(() => ({ dueOn: today() })),
+  ]);
+  const now = today();
+  const plus = (days) => { const [y, m, d] = now.split('-').map(Number); const t = new Date(y, m - 1, d + days); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
   return new Promise((resolve) => {
-    const boxes = people.map((r, i) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', value: r.email, checked: i === 0 }), el('span', {}, el('b', {}, r.name), el('small', {}, `${r.what} · ${r.email}`))));
+    const boxes = people.length > 1 ? people.map((r, i) => el('label', { class: 'who-row' }, el('input', { type: 'checkbox', value: r.email, checked: i === 0 }), el('span', {}, el('b', {}, r.name), el('small', {}, `${r.what} · ${r.email}`)))) : [];
+    const due = el('input', { type: 'date', name: 'dueOn', required: true, min: now, value: start.dueOn < now ? now : start.dueOn, 'aria-label': 'Due date' });
+    const chip = (words, days) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String(due.value === plus(days)), onclick: () => { due.value = plus(days); paint(); } }, words);
+    const chips = el('div', { class: 'filters due-chips', role: 'group', 'aria-label': 'Usual terms' });
+    const paint = () => chips.replaceChildren(chip('On receipt', 0), chip('Net 15', 15), chip('Net 30', 30), chip('Net 45', 45));
+    due.addEventListener('input', paint);
+    paint();
     const sheet = el(
       'dialog',
-      { class: 'who-sheet', 'aria-label': 'Send to' },
+      { class: 'who-sheet', 'aria-label': 'Send invoice' },
       el('form', { method: 'dialog', class: 'form' },
-        el('b', {}, 'Send to'),
+        el('b', {}, question),
+        boxes.length > 0 && el('small', { class: 'jc-lab' }, 'Send to'),
         boxes,
-        el('div', { class: 'row' }, el('button', { type: 'submit', value: 'send', class: 'primary' }, 'Send'), el('button', { type: 'submit', value: 'cancel' }, 'Cancel')),
+        people.length === 1 && el('span', { class: 'meta' }, `To ${people[0].name} · ${people[0].email}`),
+        el('label', {}, 'Due date', due),
+        chips,
+        el('div', { class: 'row' }, el('button', { type: 'submit', value: 'send', class: 'primary' }, 'Send'), el('button', { type: 'submit', value: 'cancel', formnovalidate: true }, 'Cancel')),
       ),
     );
     sheet.addEventListener('close', () => {
       const picked = boxes.map((b) => b.querySelector('input')).filter((b) => b.checked).map((b) => b.value);
       sheet.remove();
       if (sheet.returnValue !== 'send') return resolve(null);
-      if (picked.length === 0) { toast('Tick at least one person'); return resolve(null); }
-      resolve({ picked });
+      if (boxes.length > 0 && picked.length === 0) { toast('Tick at least one person'); return resolve(null); }
+      resolve({ picked, dueOn: due.value });
     });
     document.body.append(sheet);
     sheet.showModal();
@@ -8356,6 +8370,12 @@ async function invoiceScreen() {
   const due = inv.totalCents - inv.paidCents;
   const [y, m, d] = inv.issuedOn.split('-').map(Number);
   const issued = new Date(y, m - 1, d).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+  // Due date and terms (0065): chosen when it was sent; the terms are the days between the two ("Net 30"). Invoices
+  // sent before there was a due date say "Due on receipt", as they did then.
+  const [dy, dm, dd] = (inv.dueOn ?? inv.issuedOn).split('-').map(Number);
+  const dueDate = new Date(dy, dm - 1, dd).toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+  const netDays = Math.round((new Date(dy, dm - 1, dd) - new Date(y, m - 1, d)) / 86400000);
+  const termsWords = netDays > 0 ? `Net ${netDays}` : 'Due on receipt';
   const town = (city, region, zip) => [city, [region, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   const stack = (...lines) => lines.filter(Boolean).map((text) => el('span', {}, text));
   // Bill to: the client's own address when Tectura has one, else where the job is.
@@ -8378,7 +8398,7 @@ async function invoiceScreen() {
         el('span', { class: 'inv-job' }, [inv.clientName, inv.jobName].filter(Boolean).join(': ')),
         el('div', { class: 'inv-cols' },
           el('div', { class: 'inv-from' }, el('b', {}, 'Bill to'), stack(inv.clientName, ...billTo)),
-          el('div', { class: 'inv-from' }, el('b', {}, 'Invoice details'), stack(`Invoice no.: ${inv.number}`, 'Terms: Due on receipt', `Invoice date: ${issued}`)),
+          el('div', { class: 'inv-from' }, el('b', {}, 'Invoice details'), stack(`Invoice no.: ${inv.number}`, `Terms: ${termsWords}`, `Invoice date: ${issued}`, `Due date: ${dueDate}`)),
         ),
       ),
       el(

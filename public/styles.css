@@ -2337,3 +2337,7 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .ms-list.kept { color: var(--muted); }
 .ms-list li > b { flex: none; margin-left: auto; white-space: nowrap; }
 .ms-list li > span:first-child, .ms-list li > label { flex: 1 1 auto; }
+/* Send panel: the usual terms as one row of four quick chips under the due date (0065). */
+.due-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-1); }
+.due-chips .filter { justify-content: center; padding: 0 var(--sp-1); min-height: 44px; white-space: nowrap; font-size: 14px; }
+@media (max-width: 399px) { .due-chips .filter { font-size: 13px; } }

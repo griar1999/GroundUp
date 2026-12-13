@@ -4179,9 +4179,12 @@ const checkTitle = (c) => (c.checkNumber ? `#${c.checkNumber} · ${c.payee}` : c
  * A job's numbers as QuickBooks holds them (read-only, GET /api/projects/:id/quickbooks):
  * its invoices with what is still owed, and cost lines by the account they were booked to.
  */
-function quickbooksCards(books) {
+function quickbooksCards(books, paidHere = false) {
   const mark = () => el('span', { class: 'service-mark quickbooks small', 'aria-hidden': 'true' }, 'Q');
-  const state = (inv) => (inv.balanceCents <= 0 ? ['Paid', 'chip ok'] : inv.dueDate && inv.dueDate < today() ? ['Overdue', 'chip off'] : inv.balanceCents < inv.totalCents ? ['Part paid', 'chip'] : ['Open', 'chip tint']);
+  // paidHere: the job's own payment lines are all received in Tectura. An invoice QuickBooks still shows open is then a
+  // payment not yet applied there (owner, 2026-12-13: 8166's Apr 30 payment went into QuickBooks as a plain deposit, so
+  // #1008 kept $12,911.81 open), not money owed: it says so instead of "Overdue".
+  const state = (inv) => (inv.balanceCents <= 0 ? ['Paid', 'chip ok'] : paidHere ? ['Paid in Tectura', 'chip ok'] : inv.dueDate && inv.dueDate < today() ? ['Overdue', 'chip off'] : inv.balanceCents < inv.totalCents ? ['Part paid', 'chip'] : ['Open', 'chip tint']);
   const billed = books.invoices.reduce((sum, i) => sum + i.totalCents, 0);
   const owed = books.invoices.reduce((sum, i) => sum + i.balanceCents, 0);
   return [
@@ -4189,7 +4192,8 @@ function quickbooksCards(books) {
       'section',
       { class: 'card', 'aria-label': 'QuickBooks invoices' },
       el('div', { class: 'row' }, mark(), el('h2', {}, 'Invoices'), el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(billed))),
-      books.invoices.length > 0 && el('span', { class: 'pay' }, el('span', {}, `Paid ${dollars(billed - owed)}`), bar(billed - owed, billed)),
+      books.invoices.length > 0 && el('span', { class: 'pay' }, el('span', {}, `Paid ${dollars(paidHere ? billed : billed - owed)}`), bar(paidHere ? billed : billed - owed, billed)),
+      paidHere && owed > 0 && el('p', { class: 'meta' }, `This job is paid in full in Tectura. QuickBooks still shows ${dollars(owed)} open: receive that payment against the invoice in QuickBooks, then sync.`),
       books.invoices.length === 0
         ? el('span', { class: 'meta' }, 'None')
         : el('ul', { class: 'lines' }, books.invoices.map((inv) => {
@@ -5184,7 +5188,8 @@ async function jobScreen(me, id, message, only = null) {
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? [], jobRx),
       estimate?.estimate?.approvedOn && budgetCard(job, canEditMoney),
-      ...(books ? quickbooksCards(books) : []),
+      // Paid in Tectura: every one of the job's own payment lines received.
+      ...(books ? quickbooksCards(books, (payments ?? []).length > 0 && (payments ?? []).every((p) => p.receivedOn || p.paidCents >= p.amountCents)) : []),
     ]],
     // The Bid tab (owner, 2026-12-09): the estimate with its proposal, and the trades out to subs. It stays after the
     // job is won and keeps the approved bid.

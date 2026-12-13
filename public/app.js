@@ -3311,21 +3311,18 @@ function jobSummary(job, labels, canEdit, reload, glance) {
   // the middle, and one-tap actions on the right (directions beside the address, call and e-mail
   // beside each person), so nobody has to scroll back up to the quick actions. A missing phone or
   // e-mail simply leaves its button out. Tapping the written words still opens the edit form.
-  const line = (heading, value, ...icons) => el('div', { class: 'js-row js-line' },
-    el('small', { class: 'jc-lab' }, heading),
-    el('div', { class: 'js-val' }, value),
-    icons.some(Boolean) && el('span', { class: 'js-icons' }, icons));
+  const line = detailLine;
   // org: the person's company, written under the name (coordinators come from a client's head office).
   const who = (heading, name, phone, email, href, editLabel, org) => line(heading, [
     href ? el('a', { class: 'js-name', href }, name) : words(el('b', {}, name), editLabel),
     org && el('small', { class: 'js-sub' }, org),
-    (phone || email) && el('small', { class: 'js-sub js-contact' }, phone && el('span', {}, phone), email && el('span', {}, email)),
+    contactWords(phone, email),
   ],
   phone && iconButton('phone', `Call ${name}`, { href: telHref(phone) }),
   email && iconButton('mail', `E-mail ${name}`, { href: `mailto:${email}` }));
   const details = el(
     'section',
-    { class: 'card job-sum job-facts job-lines', 'aria-label': 'Job details' },
+    { class: 'card job-sum job-facts detail-lines', 'aria-label': 'Job details' },
     (job.startDate || canEdit) && line(
       job.startDate && job.startDate <= today() ? 'Started' : 'Starts',
       dateEdit(job, canEdit, reload),
@@ -3733,6 +3730,24 @@ function slideLi(li, label) {
  * to the right uncovers the red delete button, the same way as a step on a
  * job card. People who may not change money get the plain face.
  */
+/**
+ * One compact detail row (owner's Option B, 2026-12-13), shared by the Job tab and the client profile
+ * so both read the same: the label on the left, the value in the middle, one-tap actions (call,
+ * e-mail, directions) on the right. Falsy icons are left out, so a missing phone or e-mail simply has
+ * no button. Rows sit in a container with class "detail-lines" (styles.css lays them out as a grid).
+ */
+function detailLine(heading, value, ...icons) {
+  return el('div', { class: 'js-row js-line' },
+    el('small', { class: 'jc-lab' }, heading),
+    el('div', { class: 'js-val' }, value),
+    icons.some(Boolean) && el('span', { class: 'js-icons' }, icons.filter(Boolean)));
+}
+
+/** A person's phone and e-mail under their name: one line on wide screens, stacked on phones. */
+function contactWords(phone, email) {
+  return (phone || email) ? el('small', { class: 'js-sub js-contact' }, phone && el('span', {}, phone), email && el('span', {}, email)) : null;
+}
+
 function lineSwipe(canEdit, name, parts, onDelete, cls = 'line face') {
   const face = el('div', { class: cls }, parts);
   return canEdit ? swipeToDelete(face, `Delete ${name}`, onDelete) : face;
@@ -11118,7 +11133,8 @@ async function clientScreen(me, id, isEditing) {
   };
   const key = `client:${id}`;
   const where = [client.addressLine, [client.city, [client.region, client.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
-  const reach = (phone, email) => [phone && iconButton('phone', `Call ${phone}`, { href: telHref(phone) }), email && iconButton('mail', `Email ${email}`, { href: `mailto:${email}` })];
+  // Call and e-mail buttons for a contact, named for the person so a screen reader says who.
+  const reach = (name, phone, email) => [phone && iconButton('phone', `Call ${name}`, { href: telHref(phone) }), email && iconButton('mail', `E-mail ${name}`, { href: `mailto:${email}` })].filter(Boolean);
 
   // A contact's own small form: used to add one and, with the pencil on, to change one.
   const contactForm = (contact) => {
@@ -11145,10 +11161,6 @@ async function clientScreen(me, id, isEditing) {
     return f;
   };
 
-  const town = [client.city, [client.region, client.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
-  const fact = (heading, value, ...icons) => el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), value), ...icons);
-  // Tax ID is on the client only for people allowed to see it (the server leaves it out otherwise).
-  const shorts = [['Mobile', client.mobile], ['Text alerts', client.smsOk ? 'On' : ''], ['Billing e-mail', client.billingEmail], ['Terms', client.paymentTerms], ['Tax ID', client.taxId]].filter((t) => t[1]);
   const details = el(
     'section',
     { class: 'card', 'aria-label': 'Client details' },
@@ -11160,19 +11172,20 @@ async function clientScreen(me, id, isEditing) {
       iconButton(client.archived ? 'restore' : 'archive', client.archived ? 'Restore client' : 'Archive client', { onclick: () => act(async () => { await api('PATCH', `/api/clients/${id}`, { archived: !client.archived }); toast(client.archived ? 'Restored' : 'Archived'); }) }),
     ]),
     problem,
-    // The detail-card standard (AGENTS.md): a small heading over each value, icons on the right.
+    // Compact rows, the same as the Job tab (detailLine): label left, value middle, actions right.
     el(
       'div',
-      { class: 'job-sum' },
-      client.phone && fact('Phone', el('span', { class: 'js-val' }, client.phone), iconButton('phone', `Call ${client.phone}`, { href: telHref(client.phone) })),
-      client.email && fact('E-mail', el('span', { class: 'js-val' }, client.email), iconButton('mail', `Email ${client.email}`, { href: `mailto:${client.email}` })),
-      where && fact(
-        'Address',
-        el('span', { class: 'js-val' }, el('span', {}, client.addressLine || town), client.addressLine && town && el('span', {}, town)),
-        iconButton('pin', 'Open the address in maps', { href: `https://maps.apple.com/?q=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener' }),
-      ),
-      shorts.length > 0 && el('div', { class: 'js-row js-facts' }, shorts.map(([heading, value]) => el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, heading), el('span', { class: 'js-val' }, value)))),
-      client.notes && fact('Notes', el('span', { class: 'js-val notes' }, client.notes)),
+      { class: 'job-sum detail-lines' },
+      client.phone && detailLine('Phone', client.phone, iconButton('phone', `Call ${client.name}`, { href: telHref(client.phone) })),
+      client.mobile && detailLine('Mobile', [client.mobile, client.smsOk && el('small', { class: 'js-sub' }, 'Text alerts on')], iconButton('phone', `Call ${client.name} mobile`, { href: telHref(client.mobile) })),
+      client.email && detailLine('E-mail', client.email, iconButton('mail', `E-mail ${client.name}`, { href: `mailto:${client.email}` })),
+      client.billingEmail && detailLine('Billing', client.billingEmail, iconButton('mail', `E-mail ${client.name} billing`, { href: `mailto:${client.billingEmail}` })),
+      where && detailLine('Address', where,
+        iconButton('pin', 'Open the address in maps', { href: `https://maps.apple.com/?q=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener' })),
+      client.paymentTerms && detailLine('Terms', client.paymentTerms),
+      // Tax ID is on the client only for people allowed to see it (the server leaves it out otherwise).
+      client.taxId && detailLine('Tax ID', client.taxId),
+      client.notes && detailLine('Notes', el('span', { class: 'notes' }, client.notes)),
     ),
   );
 
@@ -11180,7 +11193,12 @@ async function clientScreen(me, id, isEditing) {
   const contactRow = (k) => {
     const rowKey = `contact:${k.id}`;
     if (editing.has(rowKey)) return el('li', {}, contactForm(k));
-    const node = el('li', {}, lineSwipe(true, k.name, [el('div', { class: 'what' }, el('b', {}, k.name), el('span', { class: 'wrap' }, [k.title, k.phone, k.email].filter(Boolean).join(' · '))), ...reach(k.phone, k.email)], () => confirm(`Remove the contact "${k.name}"?`) && act(() => api('DELETE', `/api/client-contacts/${k.id}`))));
+    const node = el('li', {}, lineSwipe(true, k.name, [
+      // The same compact row as the details: role on the left, name with phone and e-mail, buttons on the right.
+      el('small', { class: 'jc-lab' }, k.title || 'Contact'),
+      el('div', { class: 'js-val' }, el('b', { class: 'js-name' }, k.name), contactWords(k.phone, k.email)),
+      reach(k.name, k.phone, k.email).length > 0 && el('span', { class: 'js-icons' }, reach(k.name, k.phone, k.email)),
+    ], () => confirm(`Remove the contact "${k.name}"?`) && act(() => api('DELETE', `/api/client-contacts/${k.id}`)), 'line face js-line'));
     editOnHold(node, () => { editing.add(rowKey); reload(); }, LINE_HOLD);
     return node;
   };
@@ -11196,7 +11214,7 @@ async function clientScreen(me, id, isEditing) {
     ),
     adding.has(key) && contactForm(null),
     client.contacts.length > 0 &&
-      el('ul', { class: 'lines', 'aria-label': 'Contacts' }, client.contacts.map((k) =>
+      el('ul', { class: 'lines detail-lines', 'aria-label': 'Contacts' }, client.contacts.map((k) =>
         contactRow(k))),
   );
 

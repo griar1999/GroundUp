@@ -115,6 +115,16 @@ test('a QuickBooks bill and the check or card that paid it count once; a check p
   });
   const ids = rows.map((r) => r.id).sort();
   assert.deepEqual(ids, ['bill:641:1', 'bill:700:1', 'c1', 'k1', 'k2', 'k4', 'l1']);
+  // Travel on a QuickBooks paycheck that is a part-day line on the labor sheet counts once; another person's does not pair.
+  const travel = countOnce({
+    labor: [{ id: 't1', date: '2026-10-26', person: 'Jose Pacheco', rateCents: 25000, days: 0.5, amountCents: 12500, projectId: J, category: 'Labor' }],
+    cards: [], checks: [], costs: [],
+    books: [
+      { id: 'check:1526:2', date: '2026-11-06', kind: 'check', vendor: 'Jose Pacheco', category: 'Travel', amountCents: 12500, projectId: J },
+      { id: 'check:1531:2', date: '2026-11-06', kind: 'check', vendor: 'Luis Gonzalez', category: 'Travel', amountCents: 12500, projectId: J },
+    ],
+  }).rows.map((r) => r.id).sort();
+  assert.deepEqual(travel, ['check:1531:2', 't1']);
   const by = Object.fromEntries(rows.map((r) => [r.id, r]));
   assert.equal(by.k1.inBooks, true, 'the check is marked as in QuickBooks');
   assert.equal(by.c1.inBooks, true);

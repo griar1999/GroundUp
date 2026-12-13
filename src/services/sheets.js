@@ -218,18 +218,32 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
       let added = 0;
       let duplicates = 0;
       let linked = 0;
+      let renumbered = 0;
+      // First every sheet row that is already held under its number; then the rest. A row left over that has the same
+      // day, payee and amount as a held check nothing in the sheet claimed is that check with a new number (owner,
+      // 2026-12-13: the sheet renumbered nine checks by 7 on Dec 10 and each was added a second time). Its number is
+      // updated instead of adding the check again.
+      const pending = [];
       for (const c of checks) {
-        const key = sameKey(c);
-        const existing = have.get(key)?.shift();
+        const existing = have.get(sameKey(c))?.shift();
+        if (!existing) { pending.push(c); continue; }
+        duplicates += 1;
+        // A check that came in before its job existed gets the job now. One a
+        // person already assigned is never moved.
+        const job = existing.projectId ? null : jobFor(c.project);
+        if (job) {
+          await tx.query('UPDATE checks SET project_id = $1 WHERE id = $2 AND company_id = $3 AND project_id IS NULL', [job, existing.id, companyId]);
+          linked += 1;
+        }
+      }
+      const loose = (c) => `${c.date}|${String(c.payee ?? '').trim().toLowerCase()}|${c.cents}`;
+      const unclaimed = new Map();
+      for (const list of have.values()) for (const c of list) { const k = loose(c); if (!unclaimed.has(k)) unclaimed.set(k, []); unclaimed.get(k).push(c); }
+      for (const c of pending) {
+        const existing = c.number ? unclaimed.get(loose(c))?.shift() : null;
         if (existing) {
-          duplicates += 1;
-          // A check that came in before its job existed gets the job now. One a
-          // person already assigned is never moved.
-          const job = existing.projectId ? null : jobFor(c.project);
-          if (job) {
-            await tx.query('UPDATE checks SET project_id = $1 WHERE id = $2 AND company_id = $3 AND project_id IS NULL', [job, existing.id, companyId]);
-            linked += 1;
-          }
+          await tx.query('UPDATE checks SET check_number = $1 WHERE id = $2 AND company_id = $3', [c.number, existing.id, companyId]);
+          renumbered += 1;
           continue;
         }
         await tx.query(
@@ -249,7 +263,7 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
       }
       await tx.query('UPDATE connections SET synced_at = now(), sync_error = NULL WHERE id = $1', [row.id]);
       if (added > 0) await recordAudit(tx, { companyId, actorUserId, action: 'checks.imported', target: `${added} from Google Sheets` });
-      return { added, duplicates, skipped, linked, cardCharges: cards?.charges.length ?? null, laborLines: labor?.lines.length ?? null };
+      return { added, duplicates, renumbered, skipped, linked, cardCharges: cards?.charges.length ?? null, laborLines: labor?.lines.length ?? null };
     });
     return done;
   } catch (err) {

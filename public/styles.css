@@ -2328,3 +2328,12 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .sm-pick { justify-content: flex-start; }
 .status-menu .row > button { flex: none; white-space: nowrap; min-width: 88px; }
 .status-menu .row > .meta { flex: 1 1 auto; min-width: 0; }
+/* Milestone Payments panel on a job that already has lines (milestoneSheet): what is added, which unbilled lines it
+   replaces (ticked), and what stays. */
+.ms-sheet .form { gap: var(--sp-2); }
+.ms-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.ms-list li { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; border-top: 1px solid var(--border); font-size: 15px; }
+.ms-list li > span:first-child, .ms-list label { min-width: 0; overflow-wrap: anywhere; }
+.ms-list.kept { color: var(--muted); }
+.ms-list li > b { flex: none; margin-left: auto; white-space: nowrap; }
+.ms-list li > span:first-child, .ms-list li > label { flex: 1 1 auto; }

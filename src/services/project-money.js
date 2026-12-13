@@ -286,20 +286,43 @@ export async function addPayment(tx, ctx, projectId, { title, amountCents, chang
 }
 
 /**
- * Fills in a job's payments from its contract amount and the company's
- * milestones. Only for a job with no payments yet, so it can never double up.
+ * Adds the company's milestones to a job as payment lines, split from the contract as signed (the stored amount less
+ * the change-order lines, which bill on their own lines). Every job can use it (owner, 2026-12-13):
+ *  - a job with no payment lines of its own gets every milestone;
+ *  - a job that has some is sent here with replaceIds: its unbilled lines the milestones take the place of (such as a
+ *    "Balance" line covering the same money), which are removed first. Lines that are billed, paid, invoiced or carry a
+ *    file are never removed. A milestone whose line is already on the job is not added again, so it never doubles up.
+ * Change-order lines never block it. New lines go after the job's own lines and before the change orders.
  */
-export async function addMilestonePayments(tx, ctx, projectId) {
+export async function addMilestonePayments(tx, ctx, projectId, { replaceIds } = {}) {
   const name = await jobName(tx, projectId);
   const contract = (await tx.query('SELECT contract_amount_cents::float8 AS cents FROM project_money WHERE project_id = $1', [projectId])).rows[0]?.cents;
   if (contract == null) throw new HttpError(400, 'contract_required', 'Enter the contract amount first.');
-  // One at a time per job, so two taps cannot both pass the "no payments yet" check and fill the milestones twice.
+  // One at a time per job, so two taps cannot both pass the checks below and fill the milestones twice.
   await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`job-money:${projectId}`]);
-  if ((await tx.query('SELECT 1 FROM project_payments WHERE project_id = $1 LIMIT 1', [projectId])).rows.length > 0) {
-    throw new HttpError(409, 'payments_exist', 'This job already has payments.');
-  }
   const milestones = await listMilestones(tx);
   if (milestones.length === 0) throw new HttpError(400, 'no_milestones', 'Add your payment milestones in Settings first.');
+  const own = (await tx.query(
+    `SELECT id, title, (billed_on IS NULL AND received_on IS NULL AND paid_cents = 0
+              AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.payment_id = p.id)
+              AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.payment_id = p.id)) AS removable
+       FROM project_payments p WHERE project_id = $1 AND NOT is_change_order`, [projectId])).rows;
+  // Without replaceIds, a job that already has lines of its own is refused: the person has to see what is replaced.
+  if (own.length > 0 && !Array.isArray(replaceIds)) throw new HttpError(409, 'payments_exist', 'This job already has payment lines.');
+  const replace = [...new Set(replaceIds ?? [])];
+  if (replace.length > 50 || replace.some((id) => typeof id !== 'string')) throw new HttpError(400, 'invalid_payment');
+  for (const id of replace) {
+    const line = own.find((l) => l.id === id);
+    if (!line) throw new HttpError(400, 'invalid_payment', 'One of those lines is not on this job. Open the job again.');
+    if (!line.removable) throw new HttpError(409, 'payment_in_use', `"${line.title}" is billed, paid or has a file, so it stays.`);
+  }
+  if (replace.length) await tx.query('DELETE FROM project_payments WHERE id = ANY($1::uuid[]) AND project_id = $2', [replace, projectId]);
+  const kept = new Set(own.filter((l) => !replace.includes(l.id)).map((l) => l.title.trim().toLowerCase()));
+  const title = (m) => `${m.label} (${m.percent}%)`.slice(0, 120);
+  const adding = milestones.filter((m) => !kept.has(title(m).toLowerCase()));
+  if (adding.length === 0) throw new HttpError(409, 'milestones_present', 'This job already has every milestone.');
+  const changeOrders = (await tx.query('SELECT COALESCE(sum(amount_cents), 0)::float8 AS cents FROM project_payments WHERE project_id = $1 AND is_change_order', [projectId])).rows[0];
+  const base = contract - changeOrders.cents;
 
   // Work in hundredths of a percent and in running totals: each bill is the
   // difference between two rounded running totals, so the bills always add up
@@ -307,16 +330,22 @@ export async function addMilestonePayments(tx, ctx, projectId) {
   // contract when they total 100%), with no cent lost to rounding.
   let runningHundredths = 0;
   let billedSoFar = 0;
-  for (const [index, m] of milestones.entries()) {
+  const added = [];
+  for (const m of adding) {
     runningHundredths += Math.round(m.percent * 100);
-    const upTo = Math.round((contract * runningHundredths) / 10000);
-    await tx.query(
-      // invoice_step: the step that raises this line's invoice when checked off (0022).
-      'INSERT INTO project_payments (company_id, project_id, title, amount_cents, sort_order, invoice_step) VALUES ($1, $2, $3, $4, $5, $6)',
-      [ctx.companyId, projectId, `${m.label} (${m.percent}%)`.slice(0, 120), upTo - billedSoFar, index, m.stepLabel ?? ''],
+    const upTo = Math.round((base * runningHundredths) / 10000);
+    const made = await tx.query(
+      // invoice_step: the step that raises this line's invoice when checked off (0022). Sort order is set just below.
+      'INSERT INTO project_payments (company_id, project_id, title, amount_cents, sort_order, invoice_step) VALUES ($1, $2, $3, $4, 0, $5) RETURNING id',
+      [ctx.companyId, projectId, title(m), upTo - billedSoFar, m.stepLabel ?? ''],
     );
+    added.push(made.rows[0].id);
     billedSoFar = upTo;
   }
+  // The job's own lines first (those kept, in their order, then the milestones in Settings order), change orders after.
+  const rest = (await tx.query('SELECT id, is_change_order AS co FROM project_payments WHERE project_id = $1 AND NOT (id = ANY($2::uuid[])) ORDER BY sort_order, created_at', [projectId, added])).rows;
+  const order = [...rest.filter((l) => !l.co).map((l) => l.id), ...added, ...rest.filter((l) => l.co).map((l) => l.id)];
+  await tx.query('UPDATE project_payments p SET sort_order = o.n - 1 FROM unnest($1::uuid[]) WITH ORDINALITY AS o(id, n) WHERE p.id = o.id', [order]);
   await audit(tx, ctx, 'project.payments_filled', name);
   return listPayments(tx, projectId);
 }

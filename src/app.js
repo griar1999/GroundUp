@@ -853,9 +853,16 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     await money.deleteReceipt(tx, ctx, idParam(c, 'receipt_not_found'));
   }));
 
-  // Fills in the job's payments from its contract and the company's milestones.
-  app.post('/api/projects/:id/payments/from-milestones', tenant('financials.edit', (c, tx, ctx) =>
-    money.addMilestonePayments(tx, ctx, idParam(c, 'project_not_found'))));
+  // Fills in the job's payments from its contract and the company's milestones. The body is optional: a job that
+  // already has lines sends { replaceIds } (its unbilled lines the milestones take the place of; may be empty).
+  app.post('/api/projects/:id/payments/from-milestones', tenant('financials.edit', async (c, tx, ctx) => {
+    // An empty body is allowed (a job with no lines of its own); anything else must be a JSON object.
+    const text = await c.req.text();
+    let body = {};
+    if (text.trim()) { try { body = JSON.parse(text); } catch { body = null; } }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'invalid_json', 'Request body must be a JSON object.');
+    return money.addMilestonePayments(tx, ctx, idParam(c, 'project_not_found'), { replaceIds: body.replaceIds });
+  }));
 
   app.patch('/api/payments/:id', tenant('financials.edit', async (c, tx, ctx) => {
     const body = await jsonBody(c);

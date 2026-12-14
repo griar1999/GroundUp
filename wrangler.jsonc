@@ -16,5 +16,7 @@
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "groundup-files" }],
   "triggers": { "crons": ["0 16 * * *"] },
   "observability": { "enabled": true },
-  "vars": { "WORKOS_CLIENT_ID": "client_01M8Z3N4J2DEPGYFK3KFH29CPG", "QUICKBOOKS_ENV": "production", "APP_ORIGIN": "https://app.tecturainc.com" }
+  // PLAID_ENV: the bank feed (src/services/plaid.js) uses Plaid production (owner, 2026-12-14: production secret is live).
+  // PLAID_CLIENT_ID and PLAID_SECRET are Worker secrets, set in the Cloudflare dashboard, never here.
+  "vars": { "WORKOS_CLIENT_ID": "client_01M8Z3N4J2DEPGYFK3KFH29CPG", "QUICKBOOKS_ENV": "production", "APP_ORIGIN": "https://app.tecturainc.com", "PLAID_ENV": "production" }
 }

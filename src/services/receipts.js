@@ -479,8 +479,10 @@ const keyOf = (text) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]/g, '
 /** The Items directory and the Suppliers list (see the rules at the top). */
 export async function directory(tx) {
   const lines = (await tx.query(
-    `SELECT l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents", r.supplier, to_char(r.receipt_date, 'YYYY-MM-DD') AS date
-       FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id ORDER BY r.receipt_date, r.created_at, l.sort_order`,
+    `SELECT l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents", r.supplier, to_char(r.receipt_date, 'YYYY-MM-DD') AS date,
+            r.project_id AS "projectId", p.name AS "jobName"
+       FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id LEFT JOIN projects p ON p.id = r.project_id
+      ORDER BY r.receipt_date, r.created_at, l.sort_order`,
   )).rows;
   const items = new Map();
   const suppliers = new Map();
@@ -488,8 +490,11 @@ export async function directory(tx) {
   for (const l of lines) {
     // Lines come oldest first, so the last one seen for an item is its latest price.
     const k = keyOf(l.description);
-    const item = items.get(k) ?? { name: l.description, times: 0 };
-    items.set(k, { ...item, name: l.description, times: item.times + 1, lastCents: l.unitCents, lastSupplier: l.supplier, lastDate: l.date });
+    const item = items.get(k) ?? { name: l.description, times: 0, purchases: [] };
+    // Every time it was bought (owner, 2026-12-14: tap an item bought more than once to see when, for which job and at
+    // what price). Newest first.
+    const purchase = { date: l.date, supplier: l.supplier, projectId: l.projectId, jobName: l.jobName ?? '', qty: l.qty, unitCents: l.unitCents };
+    items.set(k, { ...item, name: l.description, times: item.times + 1, lastCents: l.unitCents, lastSupplier: l.supplier, lastDate: l.date, purchases: [purchase, ...item.purchases] });
     const s = supplier(l.supplier);
     s.items.add(k);
     s.spentCents += Math.round(l.qty * l.unitCents);

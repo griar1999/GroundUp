@@ -2376,3 +2376,13 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
   .split-row { grid-template-columns: minmax(0, 1fr) 40px; }
   .split-row select { grid-column: 1 / -1; }
 }
+
+/* Items: an item bought more than once opens in place to show each purchase (itemsScreen). */
+.item-open { cursor: pointer; }
+.item-open:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; border-radius: 8px; }
+.item-open > .icon { flex: 0 0 auto; align-self: center; color: var(--muted); }
+.item-buys { list-style: none; margin: 0 0 var(--sp-2); padding: 0 0 0 var(--sp-3); border-left: 2px solid var(--border); display: grid; gap: var(--sp-1); }
+.item-buys li { display: flex; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-1) 0; font-size: 14px; }
+.item-group:not(:last-child) { border-bottom: 1px solid var(--border); }
+.item-group > .mo-row { border-bottom: 0; }
+.item-buys a { color: var(--text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }

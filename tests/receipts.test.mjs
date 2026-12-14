@@ -85,6 +85,10 @@ test('a checked receipt is saved with its lines; items and suppliers build from 
   const dir = (await call('alice', 'GET', '/api/items')).body;
   assert.deepEqual(dir.items.map((i) => [i.name, i.times, i.lastCents, i.lastSupplier]), [['Grout, charcoal 25 lb', 1, 3250, 'Home Depot'], ['thinset mortar 50lb', 2, 2700, 'Floor & Decor']]);
   assert.deepEqual(dir.suppliers.map((s) => [s.name, s.receipts, s.items]), [['Home Depot', 1, 2], ['Floor & Decor', 1, 1]]);
+  // Each purchase of an item bought twice: newest first, with its job, supplier and price.
+  const thinset = dir.items.find((i) => i.name === 'thinset mortar 50lb');
+  assert.deepEqual(thinset.purchases.map((p) => [p.date, p.supplier, p.jobName, p.unitCents]), [['2026-12-06', 'Floor & Decor', 'Little Caesars - 0004', 2700], [thinset.purchases[1].date, 'Home Depot', 'Little Caesars - 0004', thinset.purchases[1].unitCents]]);
+  assert.equal(thinset.purchases[1].projectId, job.id);
   const mine = (await call('alice', 'GET', `/api/projects/${job.id}/receipt-items`)).body;
   assert.deepEqual([mine.receipts.length, mine.lines.length, mine.lines.every((l) => l.paymentId === null)], [2, 3, true]);
 

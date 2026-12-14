@@ -7522,10 +7522,27 @@ async function itemsScreen(me) {
   const rx = me.current.permissions.includes('financials.edit') && receiptsFromJobs(jobs, me, () => itemsScreen(me));
   const list = el('div', { class: 'groups' });
   const whole = (centsValue) => `$${Math.round(centsValue / 100).toLocaleString()}`;
+  // An item bought more than once opens in place (owner, 2026-12-14): each purchase with its day, job, supplier,
+  // quantity and price, newest first; the job opens its page. Bought once, the row already says all of it.
+  const itemRow = (i) => {
+    const words = el('span', { class: 'mo-words' }, el('b', {}, i.name), el('small', {}, [i.lastSupplier, `last bought ${day(i.lastDate)}`, i.times === 1 ? '1 time' : `${i.times} times`].join(' · ')));
+    const price = el('span', { class: 'mo-side' }, el('b', {}, dollars(i.lastCents)));
+    if (i.purchases.length < 2) return el('div', { class: 'mo-row' }, words, price);
+    const open = itemsView.open === i.name;
+    const toggle = () => { itemsView.open = open ? null : i.name; draw(); };
+    const row = el('div', { class: 'mo-row item-open', role: 'button', tabindex: '0', 'aria-expanded': String(open), 'aria-label': `${i.name}: ${i.times} purchases`, onclick: toggle, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } }, words, price, icon(open ? 'chevUp' : 'chevDown'));
+    if (!open) return row;
+    const history = el('ul', { class: 'item-buys', 'aria-label': `When ${i.name} was bought` }, i.purchases.map((b) => el('li', {},
+      el('span', { class: 'mo-words' },
+        el('b', {}, day(b.date)),
+        el('small', {}, [b.projectId ? el('a', { href: `#/jobs/${b.projectId}` }, b.jobName) : 'No job', ' · ', b.supplier, b.qty && b.qty !== 1 ? ` · ${b.qty} × ${dollars(b.unitCents)}` : ''])),
+      el('span', { class: 'mo-side' }, el('b', {}, dollars(b.unitCents))))));
+    return el('div', { class: 'item-group' }, row, history);
+  };
   const draw = () => {
     const q = itemsView.query.trim().toLowerCase();
     const rows = itemsView.tab === 'items'
-      ? data.items.filter((i) => !q || `${i.name} ${i.lastSupplier}`.toLowerCase().includes(q)).map((i) => el('div', { class: 'mo-row' }, el('span', { class: 'mo-words' }, el('b', {}, i.name), el('small', {}, [i.lastSupplier, `last bought ${day(i.lastDate)}`, i.times === 1 ? '1 time' : `${i.times} times`].join(' · '))), el('span', { class: 'mo-side' }, el('b', {}, dollars(i.lastCents)))))
+      ? data.items.filter((i) => !q || `${i.name} ${i.lastSupplier}`.toLowerCase().includes(q)).map(itemRow)
       : data.suppliers.filter((x) => !q || x.name.toLowerCase().includes(q)).map((x) => el('div', { class: 'mo-row' }, el('span', { class: 'mo-words' }, el('b', {}, x.name), el('small', {}, [x.receipts > 0 && (x.receipts === 1 ? '1 receipt' : `${x.receipts} receipts`), x.items > 0 && (x.items === 1 ? '1 item' : `${x.items} items`), x.cardCharges > 0 && (x.cardCharges === 1 ? '1 card charge' : `${x.cardCharges} card charges`), x.lastDate && `last ${day(x.lastDate)}`].filter(Boolean).join(' · '))), el('span', { class: 'mo-side' }, el('b', {}, whole(x.spentCents)))));
     list.replaceChildren(rows.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': itemsView.tab === 'items' ? 'Items' : 'Suppliers' }, rows) : el('p', { class: 'meta' }, itemsView.tab === 'items' ? 'No items yet.' : 'No suppliers yet.'));
   };

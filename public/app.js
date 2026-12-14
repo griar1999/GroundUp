@@ -10696,7 +10696,7 @@ async function statementScreen(me, id) {
       window.scrollTo(0, 0);
     }
   };
-  const settled = (l) => l.checkId || l.qbPaymentId || l.projectId || l.category || l.note;
+  const settled = (l) => l.checkId || l.qbPaymentId || l.projectId || l.splits.length > 0 || l.category || l.note;
   const shown = { all: s.lines, open: s.lines.filter((l) => !settled(l)), matched: s.lines.filter((l) => l.checkId || l.qbPaymentId) };
   const may = canEdit && !s.closed;
   // The company's QuickBooks categories and earlier answers come with the statement (GET /api/reconcile/statements/:id).
@@ -10711,9 +10711,42 @@ async function statementScreen(me, id) {
       l.checkId && el('span', { class: 'src ok' }, `Check #${l.registerNumber}`),
       el('span', { class: l.qbPaymentId ? 'src ok' : 'src no' }, l.qbPaymentId ? 'QuickBooks' : 'Not in QuickBooks'),
       (job || what) && el('span', { class: 'src job' }, [job, what].filter(Boolean).join(' · ')),
+      // Split across jobs (0067): each job and its share.
+      ...l.splits.map((p) => el('span', { class: 'src job' }, `${p.jobName} ${dollars(p.cents)}`)),
       l.note && el('span', { class: 'src' }, l.note),
     );
     const editing = may && (reconView.editing === l.id || !settled(l));
+    // Split across jobs (owner, 2026-12-14): "Split" turns the one job into rows of job + amount that must add up to
+    // the line; "One job" turns it back. Amounts are typed in dollars and sent in cents (PUT { splits }).
+    const jobOptions = (selected) => [el('option', { value: '' }, 'Choose a job'), ...jobs.map((j) => el('option', { value: j.id, selected: j.id === selected }, j.name))];
+    const left = el('span', { class: 'meta split-left', role: 'status' });
+    const rows = el('div', { class: 'split-rows' });
+    const cents = (text) => Math.round(Number(String(text ?? '').replace(/[$,\s]/g, '')) * 100);
+    const recount = () => {
+      const used = [...rows.querySelectorAll('input[name="share"]')].reduce((t, i) => t + (Number.isFinite(cents(i.value)) ? cents(i.value) : 0), 0);
+      const rest = Math.abs(l.amountCents) - used;
+      left.textContent = rest === 0 ? 'Adds up to the deposit' : `${dollars(Math.abs(rest))} ${rest > 0 ? 'left to assign' : 'too much'}`;
+      left.classList.toggle('flag', rest !== 0);
+    };
+    const addRow = (projectId = '', amount = '') => {
+      const row = el('div', { class: 'split-row' },
+        el('select', { name: 'shareJob', 'aria-label': 'Job for this part' }, jobOptions(projectId)),
+        el('input', { name: 'share', 'aria-label': 'Amount for this job', inputmode: 'decimal', placeholder: '$0.00', value: amount, autocomplete: 'off', oninput: recount }),
+        iconButton('x', 'Remove this job', { onclick: () => { row.remove(); recount(); } }));
+      rows.append(row);
+      recount();
+    };
+    const splitting = { on: l.splits.length > 0 };
+    const splitBox = el('div', { class: 'split-box', hidden: !splitting.on }, rows, el('div', { class: 'row' }, el('button', { type: 'button', class: 'link', onclick: () => addRow() }, 'Add a job'), el('span', { class: 'spacer' }), left));
+    const oneJob = el('select', { name: 'job', 'aria-label': 'Job', hidden: splitting.on }, el('option', { value: '' }, 'No job'), jobs.map((j) => el('option', { value: j.id, selected: j.id === l.projectId }, j.name)));
+    const toggleSplit = el('button', { type: 'button', class: 'link', onclick: () => {
+      splitting.on = !splitting.on;
+      if (splitting.on && rows.childElementCount === 0) { addRow(oneJob.value); addRow(); }
+      splitBox.hidden = !splitting.on; oneJob.hidden = splitting.on;
+      toggleSplit.textContent = splitting.on ? 'One job' : 'Split';
+      if (splitting.on) rows.querySelector('select')?.focus();
+    } }, splitting.on ? 'One job' : 'Split');
+    for (const p of l.splits) addRow(p.projectId, (Math.abs(p.cents) / 100).toFixed(2));
     const editor = editing && el(
       'form',
       {
@@ -10723,7 +10756,15 @@ async function statementScreen(me, id) {
           e.preventDefault();
           attempt(async () => {
             const f = e.target.elements;
-            await api('PUT', `/api/reconcile/lines/${l.id}`, { qbPaymentId: f.qb ? f.qb.value || null : undefined, projectId: f.job.value || null, category: f.category.value, note: f.note.value });
+            const sign = Math.sign(l.amountCents);
+            const parts = splitting.on ? [...rows.querySelectorAll('.split-row')].map((r) => ({ projectId: r.querySelector('select').value, amountCents: sign * cents(r.querySelector('input').value) })) : null;
+            if (parts && parts.some((p) => !p.projectId || !Number.isFinite(p.amountCents) || p.amountCents === 0)) throw new Error('Choose a job and an amount for each part.');
+            await api('PUT', `/api/reconcile/lines/${l.id}`, {
+              qbPaymentId: f.qb ? f.qb.value || null : undefined,
+              ...(parts ? { splits: parts } : { projectId: f.job.value || null, ...(l.splits.length > 0 ? { splits: [] } : {}) }),
+              category: f.category.value,
+              note: f.note.value,
+            });
             reconView.editing = null;
           });
         },
@@ -10735,8 +10776,9 @@ async function statementScreen(me, id) {
         l.qbPaymentId && el('option', { value: l.qbPaymentId, selected: true }, [l.qbPayee || l.qbCategory, 'matched'].filter(Boolean).join(' · ')),
         l.candidates.map((c) => el('option', { value: c.id }, [c.payee || c.category, day(c.txnDate), c.docNumber && `#${c.docNumber}`].filter(Boolean).join(' · '))),
       ),
-      el('select', { name: 'job', 'aria-label': 'Job' }, el('option', { value: '' }, 'No job'), jobs.map((j) => el('option', { value: j.id, selected: j.id === l.projectId }, j.name))),
+      el('div', { class: 'split-job' }, oneJob, toggleSplit),
       el('input', { name: 'category', 'aria-label': 'Category', placeholder: 'Category', maxlength: 80, list: 'recon-categories', value: l.category, autocomplete: 'off' }),
+      splitBox,
       el('input', { name: 'note', 'aria-label': 'Note', placeholder: 'Note', maxlength: 200, value: l.note, autocomplete: 'off' }),
       el('button', { type: 'submit', class: 'primary' }, 'Save'),
     );

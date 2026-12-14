@@ -183,13 +183,15 @@ export async function syncItem(sys, companyId, itemUuid, plaid, connectors) {
         if (t.pending) continue;
         await sys.query(
           `UPDATE recon_lines SET txn_date = $3, description = $4, amount_cents = $5
-            WHERE company_id = $1 AND plaid_txn_id = $2 AND check_id IS NULL AND qb_payment_id IS NULL AND project_id IS NULL AND category = '' AND note = ''`,
+            WHERE company_id = $1 AND plaid_txn_id = $2 AND check_id IS NULL AND qb_payment_id IS NULL AND project_id IS NULL AND category = '' AND note = ''
+              AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = recon_lines.id)`,
           [companyId, t.transaction_id, t.date, String(t.name || t.merchant_name || 'Bank transaction').slice(0, 300), cents(t.amount)],
         );
       }
       for (const t of data.removed ?? []) {
         await sys.query(
-          `DELETE FROM recon_lines WHERE company_id = $1 AND plaid_txn_id = $2 AND check_id IS NULL AND qb_payment_id IS NULL AND project_id IS NULL AND category = '' AND note = ''`,
+          `DELETE FROM recon_lines l WHERE company_id = $1 AND plaid_txn_id = $2 AND check_id IS NULL AND qb_payment_id IS NULL AND project_id IS NULL AND category = '' AND note = ''
+             AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id)`,
           [companyId, t.transaction_id],
         );
       }

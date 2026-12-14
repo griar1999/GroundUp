@@ -22,14 +22,14 @@
 import { HttpError } from '../errors.js';
 
 const DAY = (col) => `to_char(${col}, 'YYYY-MM-DD')`;
-const OPEN_LINE = `l.check_id IS NULL AND l.qb_payment_id IS NULL AND l.project_id IS NULL AND COALESCE(l.category, '') = '' AND COALESCE(l.note, '') = ''`;
+const OPEN_LINE = `l.check_id IS NULL AND l.qb_payment_id IS NULL AND l.project_id IS NULL AND COALESCE(l.category, '') = '' AND COALESCE(l.note, '') = '' AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id)`;
 // Cleared: a bank line is tied to this check, or to another line of the same check (one check entered as several
 // register lines, same number and payee; owner, 2026-12-13: #3166 was $3,500 + $792 and the bank paid $4,292).
 const SAME_CHECK = `(SELECT s.id FROM checks s WHERE s.id = c.id OR (c.check_number <> '' AND s.company_id = c.company_id AND s.check_number = c.check_number AND lower(s.payee) = lower(c.payee)))`;
 // Written as two EXISTS, not one with an OR inside: with the OR, Postgres could not use the recon_lines check_id
 // index and took 27 seconds on the real register (owner, 2026-12-14: "Money button is not working"); this form
-// gives the same answer for every check in about 0.1 s.
-const CLEARED = `(EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id = c.id) OR (c.check_number <> '' AND EXISTS (
+// gives the same answer for every check in about 0.1 s. Also used by reconcile.js (the Statement list).
+export const CLEARED = `(EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id = c.id) OR (c.check_number <> '' AND EXISTS (
   SELECT 1 FROM checks s JOIN recon_lines x ON x.check_id = s.id
    WHERE s.company_id = c.company_id AND s.check_number = c.check_number AND lower(s.payee) = lower(c.payee))))`;
 const IN_QB = `(c.check_number <> '' AND EXISTS (SELECT 1 FROM qb_payments q WHERE q.doc_number = c.check_number AND q.amount_cents = -c.amount_cents))`;
@@ -124,6 +124,21 @@ export async function overview(tx) {
   };
 }
 
+/** Each line's split across jobs (0067), by line id: [{ projectId, jobName, cents }]. Lines with none are absent. */
+export async function lineSplits(tx, lineIds) {
+  const out = new Map();
+  if (lineIds.length === 0) return out;
+  const rows = (await tx.query(
+    `SELECT sp.line_id AS "lineId", sp.project_id AS "projectId", p.name AS "jobName", sp.amount_cents::float8 AS cents
+       FROM recon_line_splits sp JOIN projects p ON p.id = sp.project_id
+      WHERE sp.line_id = ANY($1::uuid[]) ORDER BY sp.line_id, sp.position`,
+    [lineIds],
+  )).rows;
+  for (const r of rows) out.set(r.lineId, [...(out.get(r.lineId) ?? []), { projectId: r.projectId, jobName: r.jobName, cents: r.cents }]);
+  return out;
+}
+const splitWords = (parts) => (parts ? parts.map((p) => `${p.jobName} $${(p.cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`).join(' + ') : '');
+
 /** Every dollar in: each deposit on a bank statement and what explains it, unidentified ones first. */
 export async function deposits(tx) {
   const rows = (await tx.query(
@@ -136,10 +151,12 @@ export async function deposits(tx) {
       WHERE l.amount_cents > 0
       ORDER BY (${OPEN_LINE}) DESC, l.txn_date DESC`,
   )).rows;
+  const splits = await lineSplits(tx, rows.map((r) => r.id));
   return {
     rows: rows.map((r) => ({
       ...r,
-      matched: r.open ? null : [r.qbKind && `QuickBooks ${r.qbKind === 'deposit' ? 'deposit' : 'payment'}${r.qbPayee ? ` · ${r.qbPayee}` : ''}`, r.jobName, r.category, r.note].filter(Boolean).join(' · ') || 'Explained',
+      // A deposit split across jobs (0067) reads as each job and its share.
+      matched: r.open ? null : [r.qbKind && `QuickBooks ${r.qbKind === 'deposit' ? 'deposit' : 'payment'}${r.qbPayee ? ` · ${r.qbPayee}` : ''}`, r.jobName, splitWords(splits.get(r.id)), r.category, r.note].filter(Boolean).join(' · ') || 'Explained',
     })),
     total: sum(rows),
     unidentified: { count: rows.filter((r) => r.open).length, cents: sum(rows.filter((r) => r.open)) },

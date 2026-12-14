@@ -177,3 +177,30 @@ test('a check the bank paid a day early, and one check entered as two register l
   const state = Object.fromEntries((list.checks ?? list).map((c) => [`${c.checkNumber}:${c.amountCents}`, c.cleared]));
   assert.deepEqual(state, { '3160:123357': true, '3166:350000': true, '3166:79200': true, '3170:10000': false, '3171:10000': false, '3171:5000': false });
 });
+
+test('a deposit can be split between jobs; the parts must add up; it then counts as explained everywhere', async () => {
+  const { call, job } = await setup();
+  const other = (await call('alice', 'POST', '/api/projects', { name: 'UPS 8166' })).body;
+  const acct = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Checking Acct', kind: 'bank' })).body;
+  const st = (await call('alice', 'POST', '/api/reconcile/statements', { accountId: acct.id, month: '2026-10', fileName: 'oct.pdf', rows: [
+    { date: '2026-10-02', description: 'Business Deposit', amountCents: 1190000 }] })).body;
+  const line = (await call('alice', 'GET', `/api/reconcile/statements/${st.id}`)).body.lines[0];
+  const put = (who, body) => call(who, 'PUT', `/api/reconcile/lines/${line.id}`, body);
+  assert.equal((await put('alice', { splits: [{ projectId: job.id, amountCents: 1000000 }, { projectId: other.id, amountCents: 100000 }] })).status, 400, 'must add up');
+  assert.equal((await put('alice', { splits: [{ projectId: job.id, amountCents: 1190000 }] })).status, 400, 'two or more jobs');
+  assert.equal((await put('alice', { splits: [{ projectId: job.id, amountCents: 1290000 }, { projectId: other.id, amountCents: -100000 }] })).status, 400, 'no negative share on a deposit');
+  assert.equal((await put('pam', { splits: [{ projectId: job.id, amountCents: 700000 }, { projectId: other.id, amountCents: 490000 }] })).status, 403, 'money people only');
+  assert.equal((await put('alice', { splits: [{ projectId: job.id, amountCents: 700000 }, { projectId: other.id, amountCents: 490000 }] })).status, 204);
+  let got = (await call('alice', 'GET', `/api/reconcile/statements/${st.id}`)).body.lines[0];
+  assert.deepEqual(got.splits.map((p) => [p.jobName, p.cents]), [['2318', 700000], ['UPS 8166', 490000]]);
+  const dep = (await call('alice', 'GET', '/api/money/deposits')).body;
+  assert.equal(dep.unidentified.count, 0);
+  assert.match(dep.rows[0].matched, /2318 \$7,000\.00 \+ UPS 8166 \$4,900\.00/);
+  assert.equal((await call('alice', 'GET', '/api/money/overview')).body.tiles.unidentifiedDeposits.count, 0);
+  // Back to one job: the split goes, the job stays.
+  assert.equal((await put('alice', { projectId: other.id, splits: [] })).status, 204);
+  got = (await call('alice', 'GET', `/api/reconcile/statements/${st.id}`)).body.lines[0];
+  assert.deepEqual([got.projectId, got.splits.length], [other.id, 0]);
+  // Another company cannot see or change it.
+  assert.ok((await put('bob', { projectId: null })).status >= 400);
+});

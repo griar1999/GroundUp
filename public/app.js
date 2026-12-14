@@ -10463,17 +10463,25 @@ async function plaidScreen(me, c, back) {
     button.disabled = true;
     try {
       const [{ linkToken }, Plaid] = await Promise.all([api('POST', '/api/plaid/link-token', { consent: agree.checked }), linkScript()]);
-      Plaid.create({
+      // Plaid sizes its window with inline styles, which this site's content security policy blocks (style-src
+      // 'self'), so the window showed as a small box (owner, 2026-12-14). styles.css places it full screen instead,
+      // only while <html> has .plaid-open; when Link ends, its window is taken away (destroy) so none stays behind.
+      let handler = null;
+      const finish = () => { document.documentElement.classList.remove('plaid-open'); handler?.destroy(); handler = null; };
+      handler = Plaid.create({
         token: linkToken,
         onSuccess: async (publicToken) => {
+          finish();
           try {
             const made = await api('POST', '/api/plaid/items', { publicToken });
             toast(made.added ? `Bank connected · ${made.added} transactions added to Statement` : 'Bank connected');
           } catch (err) { toast(err.message); }
           redraw();
         },
-        onExit: () => { button.disabled = !agree.checked; },
-      }).open();
+        onExit: () => { finish(); button.disabled = !agree.checked; },
+      });
+      document.documentElement.classList.add('plaid-open');
+      handler.open();
     } catch (err) {
       button.disabled = false;
       problem.replaceChildren(notice(err.message, 'error'));

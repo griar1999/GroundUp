@@ -4245,7 +4245,7 @@ const receiving = new Map();
 
 // invoices: the job's invoices, or null when the Invoicing module is off.
 // documents: the job's contracts and change orders, to show where each change order stands (sent, signed).
-// spentCents: the job's costs so far (costs, checks not in QuickBooks, QuickBooks spending), for the profit line.
+// spentCents: the job's costs so far, as Money > Job costs counts them (jobScreen), for the profit line.
 /**
  * Milestone Payments on a job that already has payment lines (owner, 2026-12-13): shows the milestone lines to be added
  * (split from the contract as signed, baseCents, the same running-total rounding the server uses) and the job's
@@ -5145,9 +5145,12 @@ async function jobScreen(me, id, message, only = null) {
       // items are not on a change order yet). Asked for alongside the rest rather than after it.
       boardMoney: canSeeMoney && has('payments') ? api('GET', '/api/project-money').then((rows) => rows.find((m) => m.projectId === id) ?? null, () => null) : null,
       jobRx: canSeeMoney && has('payments') ? api('GET', `/api/projects/${id}/receipt-items`).catch(() => ({ receipts: [], lines: [] })) : { receipts: [], lines: [] },
+      // The job's cost as Money > Job costs counts it (src/services/job-costs.js): every payment once, from the labor
+      // sheet, the AMEX ledger, the check register and QuickBooks. Shared with that screen by the data layer.
+      jobCost: canSeeMoney ? api('GET', '/api/reports/job-costs').then((r) => r.jobs.find((j) => j.id === id)?.costs.total ?? null, () => null) : null,
     }).map(async ([k, call]) => [k, await call])));
   jobLoaded = { id, data };
-  const { job, statuses, crew, files, folderFiles, fileLabels, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books, boardMoney, jobRx, bidPackages } = data;
+  const { job, statuses, crew, files, folderFiles, fileLabels, money, payments, costs, documents, milestones, checks, templates, receipts, invoices, estimate, books, boardMoney, jobRx, bidPackages, jobCost } = data;
   // Redrawing after a change keeps the reader where they were. reloadSteps: after a change to the steps only.
   const reload = async () => {
     const y = window.scrollY;
@@ -5160,9 +5163,12 @@ async function jobScreen(me, id, message, only = null) {
     window.scrollTo(0, y);
   };
   const canEditMoney = me.current.permissions.includes('financials.edit');
-  // Costs so far, for the money strip's profit. A register check that QuickBooks also holds (inBooks) is the same
-  // payment, so it is counted once, in the QuickBooks figure.
-  const spentCents = money ? (costs ?? []).reduce((sum, c) => sum + c.amountCents, 0) + (checks ?? []).filter((c) => !c.inBooks && !c.voided).reduce((sum, c) => sum + c.amountCents, 0) + (books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0) : 0;
+  // Costs so far, for the money strip's profit: the same figure as Money > Job costs (owner, 2026-12-14: UPS 8157
+  // showed $287,788 here against $187,500 there). Adding this page's own lists counted a check twice whenever
+  // QuickBooks holds it under another number or amount, and missed the labor sheet and the AMEX ledger. The lists
+  // are the fallback only if that report cannot be read.
+  const ownSum = money ? (costs ?? []).reduce((sum, c) => sum + c.amountCents, 0) + (checks ?? []).filter((c) => !c.inBooks && !c.voided).reduce((sum, c) => sum + c.amountCents, 0) + (books ? books.costs.reduce((sum, c) => sum + c.amountCents, 0) : 0) : 0;
+  const spentCents = money ? (jobCost ?? ownSum) : 0;
 
   // Four tabs instead of one long page. Crew and outside collaborators come
   // here to see and tick their steps, so the page opens on Schedule for them;

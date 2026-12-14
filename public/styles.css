@@ -2102,8 +2102,6 @@ body.pv-open { overflow: hidden; }
 /* The whole section heading bar folds and opens the section (jobsTable). */
 .jb-title { cursor: pointer; user-select: none; }
 /* Money > Job costs (jobCostsScreen): one compact card per job, Staff style. */
-.jk-bar-row { display: flex; align-items: center; gap: var(--sp-2); }
-.jk-bar-row .mo-chips { flex: 1 1 auto; min-width: 0; margin: 0; padding: var(--sp-1) 0; }
 .jk-tiles .db-tile.warn b { color: var(--action-ink); }
 .jk-list { display: grid; gap: var(--sp-2); }
 @media (min-width: 900px) { .jk-list { grid-template-columns: 1fr 1fr; } .jk-tiles { grid-template-columns: repeat(5, 1fr); } }
@@ -2130,7 +2128,6 @@ a.jk-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; 
 .jk-bills { background: #f47722; }
 .jk-typed { background: #8a6bbf; }
 .jk-note { margin: var(--sp-1) var(--sp-1) var(--sp-3); }
-.jk-bar-row .mo-chips { flex-wrap: nowrap; }
 /* Signing page (signScreen / docSheet): the document as a letter-size page on a desktop, a full-width
    reflowing page on a phone or tablet. 816 x 1056 px is 8.5 x 11 in at 96 px per inch. */
 .main.narrow:has(.sheet) { max-width: 880px; }
@@ -2342,15 +2339,13 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .due-chips .filter { justify-content: center; padding: 0 var(--sp-1); min-height: 44px; white-space: nowrap; font-size: 14px; }
 @media (max-width: 399px) { .due-chips .filter { font-size: 13px; } }
 /* Job costs: a vendor or category line is a button that shows its payments below (2026-12-13). */
-button.mo-pick { width: 100%; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
-button.mo-pick:last-child { border-bottom: 0; }
-.mo-only { align-items: center; gap: var(--sp-2); }
-.mo-only:empty { display: none; }
+a.mo-line.row-link { width: 100%; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+a.mo-line.row-link:last-child { border-bottom: 0; }
 a.db-tag { text-decoration: none; }
-button.mo-pick { display: grid; justify-items: stretch; align-items: stretch; gap: var(--sp-1); padding: var(--sp-3) 0; color: inherit; font-weight: inherit; }
-button.mo-pick .mo-top { display: flex; justify-content: space-between; gap: var(--sp-2); width: 100%; }
-button.mo-pick .jc-bar { width: 100%; }
-button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr); }
+a.mo-line.row-link { display: grid; justify-items: stretch; align-items: stretch; gap: var(--sp-1); padding: var(--sp-3) 0; color: inherit; font-weight: inherit; }
+a.mo-line.row-link .mo-top { display: flex; justify-content: space-between; gap: var(--sp-2); width: 100%; }
+a.mo-line.row-link .jc-bar { width: 100%; }
+a.mo-line.row-link { justify-content: stretch; grid-template-columns: minmax(0, 1fr); }
 /* Money out: a possible duplicate (0066) shows the payment it matches under its own line, and the button to clear
    the pair as "not a duplicate" sits under the row. */
 .mo-words .mo-twin { color: var(--action-ink); }
@@ -2419,3 +2414,6 @@ a.line:active, a.card:active, a.row-link:active, a.mo-row:active { scale: 0.99; 
   button:not(:disabled):active, .button:active, .icon-btn:active, .chip-btn:active, .filter:active, .tick:active, .pick-over:active, [role="button"]:active, summary:active, a.line:active, a.card:active, a.row-link:active, a.mo-row:active { scale: none; }
 }
 .sup-end > .mo-side, .sup-row > .mo-side { max-width: none; }
+/* Two filter icons in one search box (Checks: Status, then Job): the first sits left of the second. */
+.search-wrap.two-filters > .filter-pick:not(:last-child) { right: 46px; }
+.search-wrap.two-filters > input[type="search"] { padding-right: 96px; }

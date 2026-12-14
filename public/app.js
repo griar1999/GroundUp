@@ -1234,10 +1234,11 @@ async function route() {
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'money') return await moneyScreen(me);
     if (section === 'money-out') return await moneyOutScreen(me, id, action);
-    if (section === 'job-costs') return await jobCostsScreen(me, id);
+    if (section === 'job-costs') return await jobCostsScreen(me, id, action, sub && decodeURIComponent(sub));
     if (section === 'items' && id === 'supplier' && action) return await supplierPage(me, decodeURIComponent(action));
     if (section === 'items' && id === 'item' && action) return await itemPage(me, decodeURIComponent(action));
     if (section === 'items') return await itemsScreen(me);
+    if (section === 'checks' && id) return await checkPage(me, id);
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'reconcile' && id) return await statementScreen(me, id);
     if (section === 'reconcile') return await reconcileScreen(me);
@@ -1532,9 +1533,10 @@ function iconButton(name, label, attrs = {}) {
  * select lies invisibly over the icon), so the choices take no room on screen. It turns green when a choice other
  * than the first is picked. `options`: [[value, label], ...].
  */
-function filterIcon(label, options, value, onPick) {
+// `glyph` tells two filters in one search box apart (Checks: Status is a tick, Job a briefcase; Job costs: Sort is a list).
+function filterIcon(label, options, value, onPick, glyph = 'filter') {
   const pick = el('select', { 'aria-label': label, onchange: () => onPick(pick.value) }, options.map(([v, words]) => el('option', { value: v, selected: v === value }, words)));
-  return el('span', { class: `icon-btn pick-over filter-pick${value !== options[0]?.[0] ? ' on' : ''}`, title: label }, icon('filter'), pick);
+  return el('span', { class: `icon-btn pick-over filter-pick${value !== options[0]?.[0] ? ' on' : ''}`, title: label }, icon(glyph), pick);
 }
 
 /** A thin bar: how much of something is done. Text beside it says the same,
@@ -7102,12 +7104,12 @@ async function moneyOutScreen(me, split, key) {
 //   #/job-costs/overhead   spending with no job
 // Only people with financials.view get here (the menu and the server both check).
 // Amounts are cents; the screen shows whole dollars.
-const costView = { show: 'open', sort: 'cost' };
+const costView = { show: 'open', sort: 'cost', query: '' };
 // The money-out sources, in the order of the bar, with the colour class of each.
 const COST_PARTS = [['labor', 'Labor'], ['amex', 'AMEX'], ['checks', 'Checks'], ['bills', 'Bills & other'], ['typed', 'Typed on job']];
 const COST_SORTS = [['cost', 'Biggest cost'], ['profit', 'Lowest profit'], ['owed', 'Most owed'], ['name', 'Name']];
 
-async function jobCostsScreen(me, which) {
+async function jobCostsScreen(me, which, by = null, name = null) {
   // The job list and the status/phase labels are the ones the Jobs screens already loaded (kept by the data layer),
   // so showing each job's status and phase costs no extra request.
   const [data, projects, labels] = await Promise.all([api('GET', '/api/reports/job-costs'), api('GET', '/api/projects').catch(() => []), api('GET', '/api/settings/statuses').catch(() => [])]);
@@ -7121,7 +7123,7 @@ async function jobCostsScreen(me, which) {
   };
   const whole = (cents) => `${cents < 0 ? '-' : ''}$${Math.abs(Math.round(cents / 100)).toLocaleString()}`;
   const pct = (n) => `${Math.round(n * 100)}%`;
-  const redraw = () => jobCostsScreen(me, which);
+  const redraw = () => jobCostsScreen(me, which, by, name);
   // A bar split by source; each part's width is its share of `of` (the billed amount, or the cost when nothing was billed).
   const bar = (costs, of) => el('span', { class: 'jk-bar', 'aria-hidden': 'true' }, COST_PARTS.map(([k]) => {
     const i = el('i', { class: `jk-${k}` });
@@ -7145,29 +7147,25 @@ async function jobCostsScreen(me, which) {
     const out = await api('GET', '/api/reports/money-out');
     const ids = new Set(data.jobs.map((j) => j.id));
     const mine = out.rows.filter((r) => (overhead ? !r.projectId || !ids.has(r.projectId) : r.projectId === which)).sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
-    // Tapping a vendor ("Who was paid") or a category shows only its payments below, each of which opens its own
-    // record (owner, 2026-12-13): a register check in Checks, a QuickBooks bill or charge in QuickBooks.
+    // A category ("By category") or a payee ("Who was paid") opens its own page of payments (owner, 2026-12-14: "take
+    // it to another page"): #/job-costs/<job or overhead>/category|who/<name>. Each payment opens its own record (a
+    // register check in Checks, a QuickBooks bill or charge in QuickBooks).
     const of = { who: (r) => r.who || 'Not named', category: (r) => r.category || 'No category' };
-    let only = null;
     const lines = (list, label, key) => el('section', { class: 'card mo-list', 'aria-label': label }, list.map((g) => {
       const b = el('span', { class: 'jc-bar', 'aria-hidden': 'true' }, el('i', {}));
       b.firstChild.style.setProperty('width', `${costs.total > 0 ? Math.max(0, Math.min(100, (g.cents / costs.total) * 100)) : 0}%`);
-      return el('button', { type: 'button', class: 'mo-line mo-pick', 'aria-label': `${g.name}, ${whole(g.cents)}: show its payments`, onclick: () => { only = { key, name: g.name }; page(true); box.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
+      return el('a', { class: 'mo-line row-link', href: `#/job-costs/${which}/${key}/${encodeURIComponent(g.name)}`, 'aria-label': `${g.name}, ${whole(g.cents)}: its payments` },
         el('span', { class: 'mo-top' }, el('b', {}, g.name), el('b', {}, whole(g.cents))), b);
     }));
+    const shownRows = by && of[by] ? mine.filter((r) => of[by](r) === name) : mine;
     const box = el('section', { class: 'card mo-list', 'aria-label': 'Payments' });
-    const count = el('span', {}, String(mine.length));
-    const showing = el('div', { class: 'filters mo-only' });
+    const count = el('span', {}, String(shownRows.length));
     let shown = 0;
     const more = el('button', { type: 'button', class: 'mo-more', onclick: () => page() }, 'Show more');
-    const page = (fresh = false) => {
-      const list = only ? mine.filter((r) => of[only.key](r) === only.name) : mine;
-      if (fresh) { box.replaceChildren(); shown = 0; }
-      count.textContent = String(list.length);
-      showing.replaceChildren(...(only ? [el('span', { class: 'meta' }, `Showing ${only.name}`), el('button', { type: 'button', class: 'filter', onclick: () => { only = null; page(true); } }, 'Show all')] : []));
+    const page = () => {
       more.remove();
-      if (list.length === 0) box.append(el('p', { class: 'empty' }, 'No payments'));
-      list.slice(shown, shown + 100).forEach((r) => {
+      if (shownRows.length === 0) box.append(el('p', { class: 'empty' }, 'No payments'));
+      shownRows.slice(shown, shown + 100).forEach((r) => {
         const words = [el('b', {}, r.title || r.who || 'Payment'), el('small', {}, [day(r.date), r.category, r.detail].filter(Boolean).join(' · '))];
         const link = paymentHref(r);
         box.append(el('div', { class: 'mo-row' },
@@ -7175,9 +7173,24 @@ async function jobCostsScreen(me, which) {
           el('span', { class: 'mo-side' }, el('b', {}, whole(r.amountCents)), r.inBooks && inBooksTag(r))));
       });
       shown += 100;
-      if (shown < list.length) box.append(more);
+      if (shown < shownRows.length) box.append(more);
     };
     page();
+    // The page of one category's or one payee's payments.
+    if (by && of[by]) {
+      const jobName = overhead ? 'Overhead' : job.name;
+      const totalCents = shownRows.reduce((t, r) => t + r.amountCents, 0);
+      return show(
+        header(name, me, { href: `#/job-costs/${which}`, label: jobName }),
+        nav('money'),
+        el('main', { class: 'main' },
+          el('section', { class: 'card jk-card', 'aria-label': name },
+            el('div', { class: 'jk-top' }, el('b', { class: 'jk-name' }, name), el('b', {}, whole(totalCents))),
+            el('p', { class: 'meta' }, `${by === 'who' ? 'Paid to' : 'Category'} on ${jobName} · ${shownRows.length === 1 ? '1 payment' : `${shownRows.length} payments`}`)),
+          el('h2', { class: 'jc-sec' }, el('span', {}, 'Payments'), count),
+          box,
+          through));
+    }
     const heading = (words, count) => el('h2', { class: 'jc-sec' }, el('span', {}, words), el('span', {}, String(count)));
     return show(
       header(overhead ? 'Overhead' : job.name, me, { href: '#/job-costs', label: 'Job costs' }),
@@ -7193,7 +7206,6 @@ async function jobCostsScreen(me, which) {
         cats.length > 0 && [heading('By category', cats.length), lines(cats, 'By category', 'category')],
         !overhead && job.vendors.length > 0 && [heading('Who was paid', job.vendors.length), lines(job.vendors, 'Who was paid', 'who')],
         el('h2', { class: 'jc-sec' }, el('span', {}, 'Payments'), count),
-        showing,
         box,
         through,
       ),
@@ -7203,7 +7215,8 @@ async function jobCostsScreen(me, which) {
   // --- All jobs ----------------------------------------------------------------------
   const kinds = [['open', 'Open jobs', (j) => !j.archived], ['done', 'Finished', (j) => j.archived], ['all', 'All', () => true]];
   const keep = (kinds.find(([k]) => k === costView.show) ?? kinds[0])[2];
-  const list = data.jobs.filter(keep);
+  const words = costView.query.trim().toLowerCase();
+  const list = data.jobs.filter((j) => keep(j) && (!words || j.name.toLowerCase().includes(words)));
   const order = {
     cost: (a, b) => b.costs.total - a.costs.total,
     profit: (a, b) => a.profitCents - b.profitCents,
@@ -7217,7 +7230,7 @@ async function jobCostsScreen(me, which) {
     s.costs.total += j.costs.total;
     return s;
   }, { billed: 0, collected: 0, owed: 0, profit: 0, costs: { labor: 0, amex: 0, checks: 0, bills: 0, typed: 0, total: 0 } });
-  const card = (j) => el('a', { class: 'card jk-card', href: `#/job-costs/${j.id}`, 'aria-label': `${j.name}: cost ${whole(j.costs.total)}, profit ${whole(j.profitCents)}` },
+  const card = (j) => el('a', { class: 'card jk-card', href: `#/job-costs/${j.id}`, 'data-name': j.name.toLowerCase(), 'aria-label': `${j.name}: cost ${whole(j.costs.total)}, profit ${whole(j.profitCents)}` },
     el('div', { class: 'jk-top' }, el('span', { class: 'jk-who' }, el('b', { class: 'jk-name' }, j.name), jobTags(j.id)), status(j)),
     bar(j.costs, Math.max(j.billedCents, j.costs.total)),
     el('div', { class: 'jk-figs' }, fig('Billed', j.billedCents), fig('Collected', j.collectedCents), fig('Owed', j.owedCents, j.owedCents > 0 ? 'warn' : ''), fig('Cost', j.costs.total), fig('Profit', j.profitCents, j.profitCents < 0 ? 'bad' : 'good')),
@@ -7227,15 +7240,23 @@ async function jobCostsScreen(me, which) {
     nav('money'),
     moneyTabs('job-costs'),
     el('main', { class: 'main' },
-      el('div', { class: 'jk-bar-row' },
-        el('div', { class: 'mo-chips', role: 'group', 'aria-label': 'Show' }, kinds.map(([k, words, f]) => el('button', { type: 'button', class: 'mo-chip', 'aria-pressed': String(costView.show === k), onclick: () => { costView.show = k; redraw(); } }, `${words} ${data.jobs.filter(f).length}`))),
-        filterIcon('Sort by', COST_SORTS, costView.sort, (k) => { costView.sort = k; redraw(); })),
+      // Search, then which jobs (Open, Finished, All) and the order, behind filter icons in the search box (owner,
+      // 2026-12-14: no rows of buttons).
+      el('div', { class: 'toolbar' }, el('span', { class: 'search-wrap two-filters' },
+        el('input', { type: 'search', 'aria-label': 'Search jobs', placeholder: 'Search jobs', value: costView.query, oninput: (e) => {
+          // Narrows the cards as the words are typed; the totals follow on the next draw (leaving the box, Enter).
+          costView.query = e.target.value;
+          const w = costView.query.trim().toLowerCase();
+          document.querySelectorAll('.jk-list > .jk-card').forEach((n) => { n.hidden = Boolean(w) && !n.dataset.name.includes(w); });
+        }, onchange: () => redraw() }),
+        filterIcon('Show', kinds.map(([k, label, f]) => [k, `${label} · ${data.jobs.filter(f).length}`]), costView.show, (k) => { costView.show = k; redraw(); }),
+        filterIcon('Sort by', COST_SORTS, costView.sort, (k) => { costView.sort = k; redraw(); }, 'list'))),
       el('div', { class: 'db-tiles jk-tiles' },
         el('div', { class: 'db-tile' }, el('small', {}, 'Billed'), el('b', {}, whole(t.billed)), el('span', { class: 'db-words' }, `Collected ${whole(t.collected)}`)),
         el('div', { class: t.owed > 0 ? 'db-tile warn' : 'db-tile' }, el('small', {}, 'Still owed'), el('b', {}, whole(t.owed))),
         el('div', { class: 'db-tile' }, el('small', {}, 'Job costs'), el('b', {}, whole(t.costs.total)), el('span', { class: 'db-words' }, `${list.length} ${list.length === 1 ? 'job' : 'jobs'}`)),
         el('div', { class: t.profit >= 0 ? 'db-tile ok' : 'db-tile bad' }, el('small', {}, 'Profit'), el('b', {}, whole(t.profit)), el('span', { class: 'db-words' }, t.billed > 0 ? `${pct(t.profit / t.billed)} of billed` : '')),
-        el('a', { class: 'db-tile', href: '#/job-costs/overhead' }, el('small', {}, 'Overhead'), el('b', {}, whole(data.overhead.costs.total)), el('span', { class: 'db-words' }, 'No job ›'))),
+        el('a', { class: 'db-tile', href: '#/job-costs/overhead' }, el('small', {}, 'Overhead'), el('b', {}, whole(data.overhead.costs.total)), el('span', { class: 'db-words' }, 'No job'))),
       t.costs.total > 0 && el('section', { class: 'card jk-card', 'aria-label': 'Where the job money went' }, el('b', {}, 'Where the job money went'), bar(t.costs, t.costs.total), legend(t.costs)),
       list.length ? el('div', { class: 'jk-list' }, list.map(card)) : el('section', { class: 'card' }, el('p', { class: 'empty' }, 'No jobs with money yet')),
       through,
@@ -9189,7 +9210,7 @@ async function dashboardScreen(me, message, loaded) {
 // What the screen is showing: search text, job filter ('' all, 'none' no job,
 // or a job id), the check being edited and whether the add form is open.
 // status: '' all, 'outstanding', 'cleared' or 'noqb' (not in QuickBooks), from the chips or the Needs you tiles.
-const checksView = { query: '', job: '', editing: null, adding: false, status: '' };
+const checksView = { query: '', job: '', adding: false, status: '' };
 
 /** "2026-12" -> "December", with the year when it is not this year. */
 function monthName(ym) {
@@ -9200,6 +9221,29 @@ function monthName(ym) {
 }
 
 /** The add / edit form for one check. Fields follow the spreadsheet register. */
+/** A check's tags: its job (or why it has none), category, and where it stands with the bank and QuickBooks. */
+function checkTags(c) {
+  return el(
+    'div',
+    { class: 'row' },
+        // A company running cost (payroll tax, rent…, src/services/company-expense.js) has no job on purpose: a plain
+        // "Company" tag. Red "No job" is kept for job costs where the job is missing.
+        // A crew paycheck split over several jobs (src/services/labor-splits.js): one chip per job with its share,
+        // taken from the labor sheet lines that add up to the check; with no exact match, a plain "Labor sheet" tag,
+        // as the sheet already counts that pay by job. Red "No job" is kept for costs where the job is missing.
+        ...(c.projectId ? [el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName)]
+          : c.splitJobs ? [el('span', { class: 'chip' }, 'Split'), ...c.splitJobs.map((j) => el('a', { class: 'chip', href: `#/jobs/${j.projectId}`, title: `${dollars(j.cents)} of this check, from the labor sheet` }, `${j.name} ${dollars(j.cents)}`))]
+            : c.laborSheet ? [el('span', { class: 'chip', title: 'The labor sheet counts this pay by job' }, 'Split · labor sheet')]
+              : c.companyExpense ? [el('span', { class: 'chip' }, 'Company')] : [el('span', { class: 'chip off' }, 'No job')]),
+        c.category && el('span', { class: 'chip tint' }, c.category),
+        // Where the check stands with the bank and QuickBooks (src/services/accounting.js).
+        // A voided check (0066) counts nowhere; one the bank cleared anyway is a problem.
+        c.voided && el('span', { class: c.cleared ? 'chip off' : 'chip' }, c.cleared ? 'Void, but cleared' : `Void ${day(c.voidedOn)}`),
+        !c.voided && (c.cleared ? el('span', { class: 'chip ok' }, `Cleared ${day(c.clearedOn)}`) : c.outstanding && el('span', { class: 'chip warn' }, 'Outstanding')),
+        !c.voided && c.inQuickBooks === false && el('span', { class: 'chip warn' }, 'Not in QuickBooks'),
+  );
+}
+
 function checkForm(check, jobs, onDone) {
   const input = (name, attrs = {}) => el('input', { name, value: check[name] ?? '', autocomplete: 'off', ...attrs });
   // Active jobs, plus the check's own job if that one has since been archived.
@@ -9255,6 +9299,34 @@ function checkForm(check, jobs, onDone) {
   return form;
 }
 
+/**
+ * One check's own page (#/checks/<id>, owner 2026-12-14): its tags, its files, and the form to change, void or remove
+ * it (money editors). Data: GET /api/checks and /api/checks/attachments, kept by the data layer.
+ */
+async function checkPage(me, id) {
+  if (!me.current.permissions.includes('financials.view') || !has('checks')) return go('#/jobs');
+  const canEdit = me.current.permissions.includes('financials.edit');
+  const [checks, files, jobs] = await Promise.all([api('GET', '/api/checks'), api('GET', '/api/checks/attachments'), api('GET', '/api/projects')]);
+  const c = checks.find((x) => x.id === id);
+  const back = { href: '#/checks', label: 'Checks' };
+  if (!c) return show(header('Check', me, back), nav('money'), el('main', { class: 'main narrow' }, el('p', { class: 'empty' }, 'This check is no longer in the register.')));
+  const problem = el('div', {});
+  const filed = clipFor({ files, reload: () => checkPage(me, id), fail: (err) => problem.replaceChildren(notice(err.message, 'error')) }, 'check', c.id, checkTitle(c), canEdit);
+  const leave = () => go('#/checks');
+  show(header(checkTitle(c), me, back), nav('money'), el('main', { class: 'main narrow' },
+    problem,
+    el('section', { class: 'card', 'aria-label': checkTitle(c) },
+      el('div', { class: 'row' }, el('span', { class: 'name' }, checkTitle(c)), filed.clip, el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(c.amountCents))),
+      checkTags(c),
+      el('span', { class: 'meta' }, [day(c.checkDate), c.description, c.invoice && `Inv ${c.invoice}`].filter(Boolean).join(' · ')),
+      filed.list),
+    canEdit && el('section', { class: 'card', 'aria-label': `Change check ${checkTitle(c)}` }, checkForm(c, jobs, leave)),
+    canEdit && el('button', { type: 'button', class: 'link danger', onclick: async () => {
+      if (!confirm(`Remove the check "${checkTitle(c)}"?`)) return;
+      try { await api('DELETE', `/api/checks/${c.id}`); toast('Check removed'); leave(); } catch (err) { toast(err.message); }
+    } }, 'Remove this check')));
+}
+
 async function checksScreen(me, message) {
   if (!me.current.permissions.includes('financials.view') || !has('checks')) return go('#/jobs');
   const canEdit = me.current.permissions.includes('financials.edit');
@@ -9262,7 +9334,6 @@ async function checksScreen(me, message) {
   const problem = el('div', {});
   const clips = { files, reload: redraw, fail: (err) => problem.replaceChildren(notice(err.message, 'error')) };
   const done = async () => {
-    checksView.editing = null;
     checksView.adding = false;
     await redraw();
   };
@@ -9283,7 +9354,7 @@ async function checksScreen(me, message) {
 
   // One choice per job that has checks, plus "No job" when some are untagged, behind a filter icon in the search box.
   const jobsWithChecks = [...new Map([...checks.filter((c) => c.projectId).map((c) => [c.projectId, c.projectName]), ...checks.flatMap((c) => (c.splitJobs ?? []).map((j) => [j.projectId, j.name]))]).entries()];
-  const jobPick = (jobsWithChecks.length > 0 || checks.some((c) => !c.projectId)) && filterIcon('Job', [['', 'All jobs'], ...jobsWithChecks, ...(checks.some((c) => !c.projectId) ? [['none', 'No job']] : [])], checksView.job, (v) => { checksView.job = v; redraw(); });
+  const jobPick = (jobsWithChecks.length > 0 || checks.some((c) => !c.projectId)) && filterIcon('Job', [['', 'All jobs'], ...jobsWithChecks, ...(checks.some((c) => !c.projectId) ? [['none', 'No job']] : [])], checksView.job, (v) => { checksView.job = v; redraw(); }, 'jobs');
   const chosen = checksView.job === 'none' ? 'No job' : jobsWithChecks.find(([id]) => id === checksView.job)?.[1];
 
   const search = el('input', {
@@ -9299,37 +9370,19 @@ async function checksScreen(me, message) {
   });
 
   const card = (c) => {
-    if (canEdit && checksView.editing === c.id) return el('section', { class: 'card', 'aria-label': `Edit check ${checkTitle(c)}` }, checkForm(c, jobs, done));
     const filed = clipFor(clips, 'check', c.id, checkTitle(c), canEdit);
     const face = el(
       'section',
       { class: 'card', 'aria-label': checkTitle(c) },
       el('div', { class: 'row' }, el('span', { class: 'name' }, checkTitle(c)), filed.clip, el('span', { class: 'spacer' }), el('span', { class: 'amount' }, dollars(c.amountCents))),
-      el(
-        'div',
-        { class: 'row' },
-        // A company running cost (payroll tax, rent…, src/services/company-expense.js) has no job on purpose: a plain
-        // "Company" tag. Red "No job" is kept for job costs where the job is missing.
-        // A crew paycheck split over several jobs (src/services/labor-splits.js): one chip per job with its share,
-        // taken from the labor sheet lines that add up to the check; with no exact match, a plain "Labor sheet" tag,
-        // as the sheet already counts that pay by job. Red "No job" is kept for costs where the job is missing.
-        ...(c.projectId ? [el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName)]
-          : c.splitJobs ? [el('span', { class: 'chip' }, 'Split'), ...c.splitJobs.map((j) => el('a', { class: 'chip', href: `#/jobs/${j.projectId}`, title: `${dollars(j.cents)} of this check, from the labor sheet` }, `${j.name} ${dollars(j.cents)}`))]
-            : c.laborSheet ? [el('span', { class: 'chip', title: 'The labor sheet counts this pay by job' }, 'Split · labor sheet')]
-              : c.companyExpense ? [el('span', { class: 'chip' }, 'Company')] : [el('span', { class: 'chip off' }, 'No job')]),
-        c.category && el('span', { class: 'chip tint' }, c.category),
-        // Where the check stands with the bank and QuickBooks (src/services/accounting.js).
-        // A voided check (0066) counts nowhere; one the bank cleared anyway is a problem.
-        c.voided && el('span', { class: c.cleared ? 'chip off' : 'chip' }, c.cleared ? 'Void, but cleared' : `Void ${day(c.voidedOn)}`),
-        !c.voided && (c.cleared ? el('span', { class: 'chip ok' }, `Cleared ${day(c.clearedOn)}`) : c.outstanding && el('span', { class: 'chip warn' }, 'Outstanding')),
-        !c.voided && c.inQuickBooks === false && el('span', { class: 'chip warn' }, 'Not in QuickBooks'),
-      ),
+      checkTags(c),
       el('span', { class: 'meta' }, [day(c.checkDate), c.description, c.invoice && `Inv ${c.invoice}`].filter(Boolean).join(' · ')),
       filed.list,
     );
+    // A tap opens the check's own page (owner, 2026-12-14: "take it to another page"); links on the card (its job, its
+    // files) still open what they name. An editor can also remove it by sliding the card.
+    editOnHold(face, () => go(`#/checks/${c.id}`), { words: null });
     if (!canEdit) return face;
-    // A check opens for changes when it is clicked and is removed by sliding its card.
-    editOnHold(face, () => { checksView.editing = c.id; checksView.adding = false; redraw(); }, { words: null });
     const wrap = swipeToDelete(face, `Delete check ${checkTitle(c)}`, async () => {
       if (!confirm(`Remove the check "${checkTitle(c)}"?`)) return;
       await api('DELETE', `/api/checks/${c.id}`);
@@ -9353,7 +9406,9 @@ async function checksScreen(me, message) {
     });
   };
   const list = el('div', { class: 'stack' }, groups());
-  const redrawChips = () => document.querySelectorAll('[aria-label="Check status"] .chip-btn').forEach((b, i) => b.setAttribute('aria-pressed', String(['', 'outstanding', 'cleared', 'noqb', 'voided'][i] === checksView.status)));
+  // Where checks stand with the bank and QuickBooks, with counts, behind a filter icon (owner, 2026-12-14: no rows of
+  // buttons); it sits beside the Job filter in the search box.
+  const statusPick = filterIcon('Status', [['', `All · ${checks.length}`], ['outstanding', `Outstanding · ${checks.filter((c) => c.outstanding).length}`], ['cleared', `Cleared · ${checks.filter((c) => c.cleared).length}`], ['noqb', `Not in QuickBooks · ${checks.filter((c) => !c.inQuickBooks && !c.voided).length}`], ...(checks.some((c) => c.voided) ? [['voided', `Voided · ${checks.filter((c) => c.voided).length}`]] : [])], checksView.status, (v) => { checksView.status = v; redraw(); }, 'check');
 
   show(
     header('Checks', me),
@@ -9363,10 +9418,7 @@ async function checksScreen(me, message) {
       'main',
       { class: 'main' },
       message,
-      // Bank status chips, with counts (Tobi's Payments filters): every check, outstanding, cleared, not in QuickBooks.
-      el('div', { class: 'chips', role: 'group', 'aria-label': 'Check status' }, [['', 'All', checks.length], ['outstanding', 'Outstanding', checks.filter((c) => c.outstanding).length], ['cleared', 'Cleared', checks.filter((c) => c.cleared).length], ['noqb', 'Not in QuickBooks', checks.filter((c) => !c.inQuickBooks && !c.voided).length], ...(checks.some((c) => c.voided) ? [['voided', 'Voided', checks.filter((c) => c.voided).length]] : [])].map(([k, label, n]) =>
-        el('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(checksView.status === k), onclick: () => { checksView.status = k; list.replaceChildren(...groups()); redrawChips(); } }, `${label} · ${n}`))),
-      el('div', { class: 'toolbar' }, el('span', { class: 'search-wrap' }, search, jobPick), canEdit && iconButton('plus', 'Add a check', { class: 'primary', 'aria-pressed': String(checksView.adding), onclick: () => { checksView.adding = !checksView.adding; checksView.editing = null; redraw(); } })),
+      el('div', { class: 'toolbar' }, el('span', { class: `search-wrap${jobPick ? ' two-filters' : ''}` }, search, statusPick, jobPick), canEdit && iconButton('plus', 'Add a check', { class: 'primary', 'aria-pressed': String(checksView.adding), onclick: () => { checksView.adding = !checksView.adding; redraw(); } })),
       canEdit && checksView.adding && el('section', { class: 'card', 'aria-label': 'Add a check' }, checkForm({ projectId: checksView.job && checksView.job !== 'none' ? checksView.job : null }, jobs, done)),
       problem,
       list,

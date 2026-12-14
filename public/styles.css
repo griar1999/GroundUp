@@ -2386,3 +2386,13 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
 .item-group:not(:last-child) { border-bottom: 1px solid var(--border); }
 .item-group > .mo-row { border-bottom: 0; }
 .item-buys a { color: var(--text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+
+/* Items > Suppliers: an opened supplier (itemsScreen supplierRow): totals by job and category, then each purchase. */
+.sup-open { display: grid; gap: var(--sp-2); padding-bottom: var(--sp-2); }
+.sup-totals { display: grid; gap: var(--sp-1); }
+.sup-buy .mo-words { display: grid; gap: 2px; min-width: 0; }
+.sup-buy .mo-words small { overflow-wrap: anywhere; }
+.sup-items { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display: grid; gap: 2px; font-size: 14px; }
+.sup-items li { display: flex; justify-content: space-between; gap: var(--sp-2); }
+.sup-items li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.sup-items li > span:last-child { flex: 0 0 auto; text-align: right; }

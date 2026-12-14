@@ -237,3 +237,28 @@ test('someone limited to assigned jobs never holds money rights, even if granted
   assert.ok(effectivePermissions('crew', ['financials.view', 'financials.edit'], 'all').includes('financials.view'));
   assert.ok(!effectivePermissions('crew', ['financials.view', 'financials.edit'], 'assigned').some((p) => p.startsWith('financials.')));
 });
+
+test('a supplier opens to every purchase: job, who added it, items with quantity, card charges; a receipt paid by card shows once', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const a = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6842' })).body;
+  const b = (await call('alice', 'POST', '/api/projects', { name: 'UPS 8166' })).body;
+  await call('alice', 'POST', '/api/supplier-receipts', { supplier: 'Ferguson Ent', date: '2026-11-03', totalCents: 3514, taxCents: 0, projectId: a.id, lines: [{ description: '12 gauge wire', qty: 2, unitCents: 1757 }] });
+  const co = (await db.query("SELECT id FROM companies WHERE name = 'Alpha Builders'")).rows[0].id;
+  const charge = (date, text, cents, project, receipt) => db.query(
+    'INSERT INTO card_charges (company_id, project_id, charge_date, description, category, project_text, has_receipt, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+    [co, project, date, text, 'Materials', project ? '' : 'Shop', receipt, cents]);
+  await charge('2026-11-04', 'FERGUSON ENT 3391 YUMA AZ', 3514, a.id, true); // the receipt above, paid by card
+  await charge('2026-10-20', 'FERGUSON ENT 3391 YUMA AZ', 120000, b.id, false);
+  await charge('2026-10-01', 'FERGUSON ENT 3391 YUMA AZ', 5000, null, false);
+  const fer = (await call('alice', 'GET', '/api/items')).body.suppliers.find((s) => s.name === 'Ferguson Ent');
+  assert.deepEqual(fer.purchases.map((p) => [p.date, p.kind, p.jobName, p.cents, p.card]), [
+    ['2026-11-03', 'receipt', 'UPS 6842', 3514, true],
+    ['2026-10-20', 'card', 'UPS 8166', 120000, true],
+    ['2026-10-01', 'card', 'Shop', 5000, true],
+  ]);
+  assert.deepEqual(fer.purchases[0].items, [{ name: '12 gauge wire', qty: 2, unitCents: 1757 }]);
+  assert.ok(fer.purchases[0].addedBy, 'who added the receipt');
+  assert.deepEqual(fer.byJob.map((t) => [t.label, t.cents]), [['UPS 8166', 120000], ['Shop', 5000], ['UPS 6842', 3514]]);
+});

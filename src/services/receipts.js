@@ -33,6 +33,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
 import { merchantOf } from './ledger.js';
+import { autoCategory, chosenCategories, SUPPLIER_CATEGORIES } from './supplier-categories.js';
 
 const invalid = (message) => new HttpError(400, 'invalid_receipt', message);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -476,35 +477,90 @@ export async function jobReceipts(tx, projectId) {
 /** A name reduced to letters and digits, so small differences in typing do not make two items (or two suppliers). */
 const keyOf = (text) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
+/** Sums purchases by a label: [{ label, cents, count }], biggest first. */
+function totalsBy(purchases, labelOf) {
+  const out = new Map();
+  for (const p of purchases) {
+    const label = labelOf(p);
+    const t = out.get(label) ?? { label, cents: 0, count: 0 };
+    t.cents += p.cents;
+    t.count += 1;
+    out.set(label, t);
+  }
+  return [...out.values()].sort((a, b) => b.cents - a.cents);
+}
+
 /** The Items directory and the Suppliers list (see the rules at the top). */
 export async function directory(tx) {
   const lines = (await tx.query(
-    `SELECT l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents", r.supplier, to_char(r.receipt_date, 'YYYY-MM-DD') AS date
-       FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id ORDER BY r.receipt_date, r.created_at, l.sort_order`,
+    `SELECT l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents", r.supplier, to_char(r.receipt_date, 'YYYY-MM-DD') AS date,
+            r.project_id AS "projectId", p.name AS "jobName"
+       FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id LEFT JOIN projects p ON p.id = r.project_id
+      ORDER BY r.receipt_date, r.created_at, l.sort_order`,
   )).rows;
   const items = new Map();
   const suppliers = new Map();
-  const supplier = (name) => { const k = keyOf(name); if (!suppliers.has(k)) suppliers.set(k, { name, receipts: 0, items: new Set(), spentCents: 0, lastDate: '', cardCharges: 0 }); return suppliers.get(k); };
+  const supplier = (name) => { const k = keyOf(name); if (!suppliers.has(k)) suppliers.set(k, { key: k, name, receipts: 0, items: new Set(), spentCents: 0, lastDate: '', cardCharges: 0, purchases: [] }); return suppliers.get(k); };
   for (const l of lines) {
     // Lines come oldest first, so the last one seen for an item is its latest price.
     const k = keyOf(l.description);
-    const item = items.get(k) ?? { name: l.description, times: 0 };
-    items.set(k, { ...item, name: l.description, times: item.times + 1, lastCents: l.unitCents, lastSupplier: l.supplier, lastDate: l.date });
+    const item = items.get(k) ?? { name: l.description, times: 0, purchases: [] };
+    // Every time it was bought (owner, 2026-12-14: tap an item bought more than once to see when, for which job and at
+    // what price). Newest first.
+    const purchase = { date: l.date, supplier: l.supplier, projectId: l.projectId, jobName: l.jobName ?? '', qty: l.qty, unitCents: l.unitCents };
+    items.set(k, { ...item, name: l.description, times: item.times + 1, lastCents: l.unitCents, lastSupplier: l.supplier, lastDate: l.date, purchases: [purchase, ...item.purchases] });
     const s = supplier(l.supplier);
     s.items.add(k);
     s.spentCents += Math.round(l.qty * l.unitCents);
     if (l.date > s.lastDate) s.lastDate = l.date;
   }
-  for (const r of (await tx.query(`SELECT supplier, count(*)::int AS n FROM receipts GROUP BY supplier`)).rows) supplier(r.supplier).receipts += r.n;
+  // Each supplier's purchases (owner, 2026-12-14: "who, which job, cost and qty, break it down as much as possible"):
+  // every photographed receipt with its items and who added it, and every card charge (the AMEX tab has no
+  // card-member column, so a charge cannot say who). A card charge with the same amount as a receipt of the same
+  // supplier within 3 days is that receipt paid by card: it shows once, as the receipt.
+  const receiptRows = (await tx.query(
+    `SELECT r.id, r.supplier, to_char(r.receipt_date, 'YYYY-MM-DD') AS date, r.total_cents::float8 AS cents, r.project_id AS "projectId",
+            p.name AS "jobName", COALESCE(NULLIF(u.full_name, ''), u.email, '') AS "addedBy"
+       FROM receipts r LEFT JOIN projects p ON p.id = r.project_id LEFT JOIN users u ON u.id = r.created_by`,
+  )).rows;
+  const linesOf = new Map();
+  for (const l of (await tx.query(`SELECT receipt_id AS "receiptId", description, qty::float8 AS qty, unit_cents::float8 AS "unitCents" FROM receipt_lines ORDER BY sort_order`)).rows) {
+    linesOf.set(l.receiptId, [...(linesOf.get(l.receiptId) ?? []), { name: l.description, qty: l.qty, unitCents: l.unitCents }]);
+  }
+  for (const r of receiptRows) {
+    const s = supplier(r.supplier);
+    s.receipts += 1;
+    s.purchases.push({ kind: 'receipt', date: r.date, cents: r.cents, projectId: r.projectId, jobName: r.jobName ?? '', category: '', addedBy: r.addedBy, card: false, items: linesOf.get(r.id) ?? [] });
+  }
   // The card ledger knows where money was spent even when no receipt was photographed.
-  for (const c of (await tx.query(`SELECT description, amount_cents::float8 AS cents, to_char(charge_date, 'YYYY-MM-DD') AS date FROM card_charges`)).rows) {
+  for (const c of (await tx.query(
+    `SELECT c.description, c.amount_cents::float8 AS cents, to_char(c.charge_date, 'YYYY-MM-DD') AS date, c.category, c.project_text AS "projectText",
+            c.has_receipt AS "hasReceipt", c.project_id AS "projectId", p.name AS "jobName"
+       FROM card_charges c LEFT JOIN projects p ON p.id = c.project_id`,
+  )).rows) {
     const s = supplier(merchantOf(c.description).replace(/\w\S*/g, (w) => w[0] + w.slice(1).toLowerCase()));
     s.cardCharges += 1;
     if (s.receipts === 0) s.spentCents += c.cents;
     if (c.date > s.lastDate) s.lastDate = c.date;
+    const same = s.purchases.find((p) => p.kind === 'receipt' && !p.card && p.cents === c.cents && Math.abs(Date.parse(p.date) - Date.parse(c.date)) <= 3 * 864e5);
+    if (same) { same.card = true; continue; }
+    // No job of its own: the sheet's Project # cell says what it was ("Subscription", or a job Tectura does not have).
+    s.purchases.push({ kind: 'card', date: c.date, cents: c.cents, projectId: c.projectId, jobName: c.jobName ?? c.projectText ?? '', category: c.category, addedBy: '', card: true, description: c.description, hasReceipt: c.hasReceipt, items: [] });
   }
+  const chosen = await chosenCategories(tx);
   return {
     items: [...items.values()].sort((a, b) => a.name.localeCompare(b.name)),
-    suppliers: [...suppliers.values()].map(({ items: bought, ...s }) => ({ ...s, items: bought.size })).sort((a, b) => b.spentCents - a.spentCents),
+    // Each supplier's category (supplier-categories.js): the one a person chose, else the automatic one.
+    categories: SUPPLIER_CATEGORIES,
+    suppliers: [...suppliers.values()].map(({ items: bought, ...s }) => ({
+      ...s,
+      category: chosen.get(s.key) ?? autoCategory(s.name, s.purchases),
+      categoryChosen: chosen.has(s.key),
+      items: bought.size,
+      purchases: s.purchases.sort((a, b) => b.date.localeCompare(a.date)),
+      // Totals by job and by category, biggest first, for the top of the opened supplier.
+      byJob: totalsBy(s.purchases, (p) => p.jobName || 'No job'),
+      byCategory: totalsBy(s.purchases, (p) => p.category || (p.kind === 'receipt' ? 'Receipt' : 'No category')),
+    })).sort((a, b) => b.spentCents - a.spentCents),
   };
 }

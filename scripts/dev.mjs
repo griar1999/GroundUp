@@ -212,9 +212,11 @@ app.use('/*', async (c, next) => {
   await next();
   if ((c.res.headers.get('content-type') ?? '').includes('text/html')) c.res.headers.set('Content-Security-Policy', liveHeaders['Content-Security-Policy']);
 });
-app.use('/*', serveStatic({ root: './public' }));
+// ASSETS=dist serves the minified build (npm run build), to check exactly what the live site will serve.
+const ASSETS = process.env.ASSETS ?? './public';
+app.use('/*', serveStatic({ root: ASSETS }));
 // Same as "single-page-application" in wrangler.jsonc: unknown paths such as
 // /invite get the app shell.
-app.get('*', serveStatic({ path: './public/index.html' }));
+app.get('*', serveStatic({ path: `${ASSETS}/index.html` }));
 
 serve({ fetch: app.fetch, port: PORT }, () => console.log(`Metivo dev server: http://localhost:${PORT}`));

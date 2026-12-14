@@ -10789,7 +10789,8 @@ async function statementScreen(me, id) {
     const recount = () => {
       const used = [...rows.querySelectorAll('input[name="share"]')].reduce((t, i) => t + (Number.isFinite(cents(i.value)) ? cents(i.value) : 0), 0);
       const rest = Math.abs(l.amountCents) - used;
-      left.textContent = rest === 0 ? 'Adds up to the deposit' : `${dollars(Math.abs(rest))} ${rest > 0 ? 'left to assign' : 'too much'}`;
+      // The real figures (owner, 2026-12-14): what the parts come to, against the line's own amount.
+      left.textContent = `${dollars(used)} of ${dollars(Math.abs(l.amountCents))}${rest === 0 ? ' · adds up' : ` · ${dollars(Math.abs(rest))} ${rest > 0 ? 'left' : 'too much'}`}`;
       left.classList.toggle('flag', rest !== 0);
     };
     const addRow = (projectId = '', amount = '') => {
@@ -10811,6 +10812,8 @@ async function statementScreen(me, id) {
       if (splitting.on) rows.querySelector('select')?.focus();
     } }, splitting.on ? 'One job' : 'Split');
     for (const p of l.splits) addRow(p.projectId, (Math.abs(p.cents) / 100).toFixed(2));
+    // Split sits with the line's tags, beside "Not in QuickBooks" (owner, 2026-12-14), not squeezed next to the job.
+    if (editing) chips.append(toggleSplit);
     const editor = editing && el(
       'form',
       {
@@ -10840,7 +10843,7 @@ async function statementScreen(me, id) {
         l.qbPaymentId && el('option', { value: l.qbPaymentId, selected: true }, [l.qbPayee || l.qbCategory, 'matched'].filter(Boolean).join(' · ')),
         l.candidates.map((c) => el('option', { value: c.id }, [c.payee || c.category, day(c.txnDate), c.docNumber && `#${c.docNumber}`].filter(Boolean).join(' · '))),
       ),
-      el('div', { class: 'split-job' }, oneJob, toggleSplit),
+      oneJob,
       el('input', { name: 'category', 'aria-label': 'Category', placeholder: 'Category', maxlength: 80, list: 'recon-categories', value: l.category, autocomplete: 'off' }),
       splitBox,
       el('input', { name: 'note', 'aria-label': 'Note', placeholder: 'Note', maxlength: 200, value: l.note, autocomplete: 'off' }),

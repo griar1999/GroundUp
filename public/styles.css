@@ -2365,8 +2365,6 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
 .sec-key { font-size: 14px; word-break: break-all; user-select: all; }
 
 /* Statement line split across jobs (statementScreen): the one-job choice with its Split link, and the job + amount rows. */
-.split-job { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
-.split-job select { flex: 1 1 auto; min-width: 0; }
 .split-box { grid-column: 1 / -1; display: grid; gap: var(--sp-2); }
 .split-rows { display: grid; gap: var(--sp-2); }
 .split-row { display: grid; grid-template-columns: minmax(0, 1fr) 8.5rem 40px; gap: var(--sp-2); align-items: center; }
@@ -2403,3 +2401,5 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
 .sup-head:first-child { padding-top: 0; }
 .sup-cat { display: flex; align-items: center; gap: var(--sp-2); font-size: 14px; }
 .sup-cat select { min-height: 40px; max-width: 100%; }
+.trail > .link { min-height: 32px; padding: 0 var(--sp-1); }
+.recon-edit select[name="job"][hidden] + input[name="category"] { grid-column: 1 / -1; }

@@ -7096,7 +7096,17 @@ const COST_PARTS = [['labor', 'Labor'], ['amex', 'AMEX'], ['checks', 'Checks'], 
 const COST_SORTS = [['cost', 'Biggest cost'], ['profit', 'Lowest profit'], ['owed', 'Most owed'], ['name', 'Name']];
 
 async function jobCostsScreen(me, which) {
-  const data = await api('GET', '/api/reports/job-costs');
+  // The job list and the status/phase labels are the ones the Jobs screens already loaded (kept by the data layer),
+  // so showing each job's status and phase costs no extra request.
+  const [data, projects, labels] = await Promise.all([api('GET', '/api/reports/job-costs'), api('GET', '/api/projects').catch(() => []), api('GET', '/api/settings/statuses').catch(() => [])]);
+  const projectOf = new Map(projects.map((p) => [p.id, p]));
+  // A job's status and phase beside its name (owner, 2026-12-14), as small chips; the phase with its color dot.
+  const jobTags = (id) => {
+    const p = projectOf.get(id);
+    const s = p && labelById(labels, p.groupId);
+    const ph = p && labelById(labels, p.phaseId);
+    return (s || ph) && el('span', { class: 'jk-tags' }, s && el('span', { class: 'chip', title: 'Status' }, s.label), ph && el('span', { class: 'chip with-dot', title: 'Phase' }, dot(ph.color), ph.label));
+  };
   const whole = (cents) => `${cents < 0 ? '-' : ''}$${Math.abs(Math.round(cents / 100)).toLocaleString()}`;
   const pct = (n) => `${Math.round(n * 100)}%`;
   const redraw = () => jobCostsScreen(me, which);
@@ -7162,7 +7172,7 @@ async function jobCostsScreen(me, which) {
       nav('money'),
       el('main', { class: 'main' },
         !overhead && el('section', { class: 'card jk-card', 'aria-label': job.name },
-          el('div', { class: 'jk-top' }, el('a', { class: 'jk-name', href: `#/jobs/${job.id}` }, job.name), status(job)),
+          el('div', { class: 'jk-top' }, el('span', { class: 'jk-who' }, el('a', { class: 'jk-name', href: `#/jobs/${job.id}` }, job.name), jobTags(job.id)), status(job)),
           el('div', { class: 'jk-figs' }, fig('Billed', job.billedCents), fig('Collected', job.collectedCents), fig('Still owed', job.owedCents, job.owedCents > 0 ? 'warn' : ''), fig('Total cost', costs.total), fig('Profit', job.profitCents, job.profitCents < 0 ? 'bad' : 'good')),
           el('p', { class: 'meta' }, [job.contractCents && `Contract ${whole(job.contractCents)}`, job.billedFrom === 'books' ? 'Billed from QuickBooks invoices' : 'Billed from payment lines in Tectura'].filter(Boolean).join(' · '))),
         overhead && el('section', { class: 'card jk-card', 'aria-label': 'Overhead' }, el('div', { class: 'jk-figs' }, fig('Spent with no job', costs.total)), el('p', { class: 'meta' }, 'Rent, subscriptions, fuel and other spending not tied to a job.')),
@@ -7196,7 +7206,7 @@ async function jobCostsScreen(me, which) {
     return s;
   }, { billed: 0, collected: 0, owed: 0, profit: 0, costs: { labor: 0, amex: 0, checks: 0, bills: 0, typed: 0, total: 0 } });
   const card = (j) => el('a', { class: 'card jk-card', href: `#/job-costs/${j.id}`, 'aria-label': `${j.name}: cost ${whole(j.costs.total)}, profit ${whole(j.profitCents)}` },
-    el('div', { class: 'jk-top' }, el('b', { class: 'jk-name' }, j.name), status(j)),
+    el('div', { class: 'jk-top' }, el('span', { class: 'jk-who' }, el('b', { class: 'jk-name' }, j.name), jobTags(j.id)), status(j)),
     bar(j.costs, Math.max(j.billedCents, j.costs.total)),
     el('div', { class: 'jk-figs' }, fig('Billed', j.billedCents), fig('Collected', j.collectedCents), fig('Owed', j.owedCents, j.owedCents > 0 ? 'warn' : ''), fig('Cost', j.costs.total), fig('Profit', j.profitCents, j.profitCents < 0 ? 'bad' : 'good')),
     el('small', { class: 'jk-parts' }, COST_PARTS.filter(([k]) => j.costs[k]).map(([k, words]) => `${words} ${whole(j.costs[k])}`).join(' · ')));

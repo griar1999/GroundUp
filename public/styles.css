@@ -2403,3 +2403,8 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
 .sup-cat select { min-height: 40px; max-width: 100%; }
 .trail > .link { min-height: 32px; padding: 0 var(--sp-1); }
 .recon-edit select[name="job"][hidden] + input[name="category"] { grid-column: 1 / -1; }
+
+/* Job costs: the job's status and phase beside its name (jobCostsScreen jobTags). */
+.jk-who { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
+.jk-tags { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); }
+.jk-tags .chip { font-size: 13px; padding: 2px 10px; }

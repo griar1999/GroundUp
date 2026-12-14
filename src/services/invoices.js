@@ -44,9 +44,9 @@ const longDay = (ymd) => new Date(`${ymd}T00:00:00Z`).toLocaleDateString('en-US'
 
 const INVOICE_COLUMNS = `id, payment_id AS "paymentId", number, status, to_char(issued_on, 'YYYY-MM-DD') AS "issuedOn", sent_to AS "sentTo",
   to_char(due_on, 'YYYY-MM-DD') AS "dueOn",
-  -- Whether the client's link still works (7 days from sending, not cancelled), and until when.
-  (token_hash IS NOT NULL AND sent_at > now() - interval '7 days') AS "linkLive",
-  to_char((sent_at + interval '7 days') AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS "linkUntil"`;
+  -- Whether the client's link still works (15 days from sending, not cancelled; LINK_DAYS below), and until when.
+  (token_hash IS NOT NULL AND sent_at > now() - interval '15 days') AS "linkLive",
+  to_char((sent_at + interval '15 days') AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS "linkUntil"`;
 
 // --- Due date (0065; owner, 2026-12-13) --------------------------------------------
 // Chosen in the send panel each time an invoice goes out. The panel is prefilled from the client's payment terms.
@@ -409,9 +409,10 @@ export async function sendPaymentReceipt({ withSys, mailer }, ctx, projectId, { 
 // --- The client's page (no login; the secret in the link is the only key) -----------
 
 // --- How long a link works (owner, 2026-12-13) --------------------------------------------------------------------
-// A client's invoice link works for 7 days from when it was sent; sending the invoice again makes a new 7-day link and
+// A client's invoice link works for 15 days from when it was sent (owner, 2026-12-14; was 7); sending the invoice
+// again makes a new 15-day link and
 // ends the old one. A person who handles money can cancel a link at any time (cancelLink), which ends it at once.
-export const LINK_DAYS = 7;
+export const LINK_DAYS = 15;
 const LINK_LIVE = (alias) => `${alias}.sent_at > now() - interval '${LINK_DAYS} days'`;
 
 /**
@@ -463,6 +464,42 @@ export async function publicView(db, token) {
     const sums = await figures(sys, companyId, { projectId, paymentId, jobName: row.jobName });
     // amountCents is the invoice's total (kept under its old name for the line-invoice page and its tests).
     return { ...shown, ...sums, amountCents: sums.totalCents };
+  });
+}
+
+/**
+ * A client opened a link that has run out (owner, 2026-12-14): the company is told so it can send a new invoice.
+ * Only a link that ran out by age counts. A cancelled link (token_hash cleared) or one replaced by a newer send no
+ * longer matches anything, and a paid invoice is no longer 'sent', so those tell nobody. One notice per invoice a
+ * day at most (audit invoice.link_expired_opened), so reloading the page cannot flood anyone's inbox.
+ * Returns null, or { notify, companyName, ... } where notify says whether to e-mail now. Runs as the system: the
+ * client is not signed in, and the secret link is the only key.
+ */
+export async function expiredLink(db, token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(token)) return null;
+  const hash = await sha256Hex(token);
+  return db.transaction(async (sys) => {
+    const row = (await sys.query(
+      `SELECT i.id, i.company_id AS "companyId", i.project_id AS "projectId", i.number, c.name AS "companyName",
+              pr.name AS "jobName", COALESCE(cl.name, '') AS "clientName"
+         FROM invoices i JOIN companies c ON c.id = i.company_id JOIN projects pr ON pr.id = i.project_id
+         LEFT JOIN clients cl ON cl.id = pr.client_id AND cl.company_id = i.company_id
+        WHERE i.token_hash = $1 AND i.status = 'sent' AND NOT ${LINK_LIVE('i')}`,
+      [hash],
+    )).rows[0];
+    if (!row) return null;
+    const recent = (await sys.query(
+      "SELECT 1 FROM audit_log WHERE company_id = $1 AND action = 'invoice.link_expired_opened' AND target = $2 AND created_at > now() - interval '1 day' LIMIT 1",
+      [row.companyId, String(row.number)],
+    )).rows.length > 0;
+    if (recent) return { ...row, notify: false, to: [] };
+    await recordAudit(sys, { companyId: row.companyId, actorUserId: null, action: 'invoice.link_expired_opened', target: String(row.number) });
+    // Owners and office people run the invoicing.
+    const to = (await sys.query(
+      "SELECT DISTINCT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.company_id = $1 AND m.status = 'active' AND m.role::text IN ('owner', 'office') AND u.email <> ''",
+      [row.companyId],
+    )).rows.map((r) => r.email);
+    return { ...row, notify: true, to };
   });
 }
 

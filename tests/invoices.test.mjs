@@ -275,34 +275,27 @@ test('the due date: chosen when sending, from the client\'s terms by default, on
   assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body.invoice.dueOn, plus(15));
 });
 
-test('an invoice link works for 15 days and can be cancelled; an expired link tells the company once a day', async () => {
-  const { db, call, app, job, sent } = await setup({ mode: 'approval' });
+test('an invoice link works until it is paid and can be cancelled; sending again makes a new one', async () => {
+  const { db, call, app, job } = await setup({ mode: 'approval' });
   const page = (link) => app.request(`http://localhost/api/public/invoice/${link.split('#')[1]}`);
   const first = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
   assert.equal((await page(first.link)).status, 200);
   let mine = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.find((i) => i.id === first.invoice.id);
   assert.equal(mine.linkLive, true);
-  assert.match(mine.linkUntil, /^\d{4}-\d{2}-\d{2}$/);
   // Cancelled: the link stops at once; only money editors can cancel; a cancelled link cannot be cancelled again.
   assert.equal((await call('pam', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 403);
   assert.equal((await call('alice', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 200);
   assert.equal((await page(first.link)).status, 404);
   assert.equal((await call('alice', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 404);
-  assert.ok(!JSON.stringify(sent).includes('Send a new invoice'), 'a cancelled link tells nobody');
-  // Sending again makes a new link that works; still on day 14, gone on day 16.
-  const again = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
-  assert.equal((await page(again.link)).status, 200);
-  await withSystem(db, (sys) => sys.query("UPDATE invoices SET sent_at = now() - interval '14 days' WHERE id = $1", [again.invoice.id]));
-  assert.equal((await page(again.link)).status, 200, 'still works on day 14');
-  await withSystem(db, (sys) => sys.query("UPDATE invoices SET sent_at = now() - interval '16 days' WHERE id = $1", [again.invoice.id]));
-  sent.length = 0;
-  const gone = await page(again.link);
-  assert.equal(gone.status, 410, 'expired after 15 days');
-  assert.match((await gone.json()).message, /will send you a new invoice/);
-  assert.equal(sent.length, 1, 'the owner is e-mailed to send a new invoice');
-  assert.match(JSON.stringify(sent[0]), /Send a new invoice/);
-  assert.equal((await page(again.link)).status, 410);
-  assert.equal(sent.length, 1, 'opening it again the same day sends nothing more');
-  mine = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.find((i) => i.id === again.invoice.id);
+  mine = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.find((i) => i.id === first.invoice.id);
   assert.equal(mine.linkLive, false);
+  // Sending again makes a new link; age alone never ends it.
+  const again = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
+  await withSystem(db, (sys) => sys.query("UPDATE invoices SET sent_at = now() - interval '90 days' WHERE id = $1", [again.invoice.id]));
+  assert.equal((await page(again.link)).status, 200, 'still works 90 days on');
+  // Paid in full: the link stops, and the client is thanked.
+  await withSystem(db, (sys) => sys.query('UPDATE project_payments SET paid_cents = amount_cents, received_on = CURRENT_DATE WHERE project_id = $1', [job.id]));
+  const paid = await page(again.link);
+  assert.equal(paid.status, 410);
+  assert.match((await paid.json()).message, /paid in full/);
 });

@@ -4391,13 +4391,14 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
           ? `Billed ${day(p.billedOn)}`
           : invoices && p.invoiceStep ? `Invoice when ${p.invoiceStep}` : 'Not billed';
     const part = !p.receivedOn && !inBooks && p.paidCents + books > 0 ? ` · ${dollars(p.paidCents + books)} paid` : '';
-    // A sent invoice's link works 15 days from sending unless cancelled (src/services/invoices.js LINK_DAYS).
-    const linkWords = invoice?.status === 'sent' && !p.receivedOn && !inBooks ? (invoice.linkLive ? ` · link until ${day(invoice.linkUntil)}` : ' · link ended') : '';
+    // A sent invoice's link works until it is paid unless cancelled (src/services/invoices.js, "How long a link works"); only an
+    // ended link is worth a word here.
+    const linkWords = invoice?.status === 'sent' && !p.receivedOn && !inBooks && !invoice.linkLive ? ' · link cancelled' : '';
     const state = `${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${linkWords}${part}`;
     // The paper plane sends the line's invoice to the client: one that is
     // waiting for approval, or a new one for a line with no step (a change
     // order). Sending one again is kept behind the pencil while its link still works; once the link has ended
-    // (cancelled or past 15 days) the plane shows by itself, as sending again is then the next step (owner, 2026-12-14).
+    // (cancelled) the plane shows by itself, as sending again is then the next step (owner, 2026-12-14).
     const canSend = canEdit && invoices && !p.receivedOn && !inBooks && p.amountCents > 0 && (invoice?.status !== 'sent' || !invoice.linkLive || isEditing);
     const sendInvoice = canSend &&
       iconButton('send', invoice?.status === 'sent' ? `Send invoice ${invoice.number} again` : `Send the invoice for ${p.title}`, {
@@ -4577,9 +4578,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     ? el('a', { class: 'link', href: '#/settings/milestones' }, 'Set up Milestone Payments')
     : missing.length > 0 && el('button', { type: 'button', class: 'link', onclick: () => (ownLines.length === 0 ? fillMilestones() : milestoneSheet(missing, ownLines, baseCents, msTitle, fillMilestones)) }, 'Milestone Payments'));
   const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment]);
-  // The full invoice's client link: until when it works (15 days from sending), with Cancel (owner, 2026-12-13).
+  // The full invoice's client link: it works until the job is paid, with Cancel (owner, 2026-12-13/14).
   const fullLink = jobInvoice?.status === 'sent' && received < contract && el('div', { class: 'row amt-ms' },
-    el('span', { class: 'meta' }, `Invoice ${jobInvoice.number} · ${jobInvoice.linkLive ? `link until ${day(jobInvoice.linkUntil)}` : 'link ended'}`),
+    el('span', { class: 'meta' }, `Invoice ${jobInvoice.number} · ${jobInvoice.linkLive ? 'link open until paid' : 'link cancelled'}`),
     canEdit && jobInvoice.linkLive && el('button', { type: 'button', class: 'link', onclick: () => {
       if (!confirm(`Cancel the client's link to invoice ${jobInvoice.number}? It stops working now; send the invoice again for a new link.`)) return;
       act(async () => { await api('POST', `/api/invoices/${jobInvoice.id}/cancel-link`); toast('Link cancelled'); });
@@ -8458,10 +8459,10 @@ async function invoiceScreen() {
   try {
     inv = await api('GET', `/api/public/invoice/${encodeURIComponent(token)}`);
   } catch (err) {
-    // A link that ran out (15 days) has already told the company, which will send a new invoice (owner, 2026-12-14);
-    // the server's message names the company. A cancelled or replaced link is simply not valid.
-    if (err?.status === 410) return page(el('section', { class: 'card' }, el('h2', {}, 'This link has expired'), el('p', { class: 'meta' }, err.message)));
-    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'Invoice links work for 15 days, and a newer link replaces an older one. Ask the company that sent it for a new link.')));
+    // A link works until the invoice is paid (then the server thanks the client, 410, naming the company); a
+    // cancelled or replaced link is simply not valid (owner, 2026-12-14).
+    if (err?.status === 410) return page(el('section', { class: 'card' }, el('h2', {}, 'Paid in full'), el('p', { class: 'meta' }, err.message)));
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'This link was cancelled, or a newer one was sent. Ask the company that sent it for a new link.')));
   }
   document.title = `Invoice ${inv.number} · ${inv.companyName}`;
   // Laid out like the invoice the company already sends from its books (approved 2026-12-06): who it is from with

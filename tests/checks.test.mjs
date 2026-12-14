@@ -137,3 +137,25 @@ test('a check for a company running cost has no job on purpose: tagged Company, 
   assert.ok(!flags('3351').includes('nojob'));
   assert.ok(flags('3360').includes('nojob'));
 });
+
+test('a crew paycheck with no job shows the jobs it paid, from labor sheet lines that add up to it exactly', async () => {
+  const { db, call, job } = await setup();
+  const other = (await call('alice', 'POST', '/api/projects', { name: 'UPS 8166' })).body;
+  const co = (await db.query("SELECT id FROM companies WHERE name = 'Alpha Builders'")).rows[0].id;
+  const line = (project, person, cents, pay = '2026-03-19') => db.query(
+    'INSERT INTO labor_lines (company_id, project_id, work_date, pay_date, person, paid_cents) VALUES ($1, $2, $3, $4, $5, $6)', [co, project, '2026-03-12', pay, person, cents]);
+  await line(job.id, 'Ramon Rivera', 170808);
+  await line(other.id, 'Ramon Rivera', 56936);
+  await line(job.id, 'Someone Else', 56936);
+  await call('alice', 'POST', '/api/checks', check({ checkNumber: '3062', payee: 'Ramon Rivera', amountCents: 227744, category: 'Labor', checkDate: '2026-03-19', description: '220x7.76-6842 220x2.59-8166' }));
+  // Does not add up to any set of lines: still covered by the sheet, but no jobs are guessed.
+  await call('alice', 'POST', '/api/checks', check({ checkNumber: '3059', payee: 'German Barreras', amountCents: 400099, category: 'Labor', checkDate: '2026-03-19', description: 'Art German' }));
+  // Before the sheet's first line: not covered.
+  await call('alice', 'POST', '/api/checks', check({ checkNumber: '2001', payee: 'Ramon Rivera', amountCents: 10000, category: 'Labor', checkDate: '2025-01-05' }));
+  const list = (await call('alice', 'GET', '/api/checks')).body;
+  const by = (n) => list.find((c) => c.checkNumber === n);
+  assert.deepEqual(by('3062').splitJobs.map((j) => [j.name, j.cents]), [['UPS 6626', 170808], ['UPS 8166', 56936]]);
+  assert.deepEqual([by('3059').laborSheet, by('3059').splitJobs], [true, null]);
+  assert.equal(by('2001').laborSheet, undefined);
+  assert.equal(by('3062').projectId, null, 'the check itself is not changed');
+});

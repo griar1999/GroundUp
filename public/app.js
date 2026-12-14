@@ -7556,10 +7556,26 @@ async function itemsScreen(me) {
   const supplierRow = (x) => {
     const words = el('span', { class: 'mo-words' }, el('b', {}, x.name), el('small', {}, [x.receipts > 0 && (x.receipts === 1 ? '1 receipt' : `${x.receipts} receipts`), x.items > 0 && (x.items === 1 ? '1 item' : `${x.items} items`), x.cardCharges > 0 && (x.cardCharges === 1 ? '1 card charge' : `${x.cardCharges} card charges`), x.lastDate && `last ${day(x.lastDate)}`].filter(Boolean).join(' · ')));
     const total = el('span', { class: 'mo-side' }, el('b', {}, whole(x.spentCents)));
-    if (x.purchases.length === 0) return el('div', { class: 'mo-row' }, words, total);
+    // Its category sits in the middle of the row (owner, 2026-12-14), sorted automatically. A money editor changes it
+    // right there; "Automatic" puts it back. Everyone else reads it.
+    const canMove = me.current.permissions.includes('financials.edit');
+    const category = canMove
+      ? el('select', { class: 'sup-cat-inline', 'aria-label': `Category of ${x.name}`, onchange: async (e) => {
+        try {
+          await api('PUT', '/api/suppliers/category', { key: x.key, name: x.name, category: e.target.value });
+          toast(e.target.value ? `${x.name} moved to ${e.target.value}` : `${x.name} sorted automatically`);
+          await itemsScreen(me);
+        } catch (err) { toast(err.message); }
+      } }, x.categoryChosen && el('option', { value: '' }, 'Automatic'), data.categories.map((c) => el('option', { value: c, selected: x.category === c }, c)))
+      : el('span', { class: 'sup-cat-inline meta' }, x.category);
+    if (x.purchases.length === 0) return el('div', { class: 'mo-row sup-row' }, words, category, total);
     const open = itemsView.openSupplier === x.name;
     const toggle = () => { itemsView.openSupplier = open ? null : x.name; draw(); };
-    const row = el('div', { class: 'mo-row item-open', role: 'button', tabindex: '0', 'aria-expanded': String(open), 'aria-label': `${x.name}: ${x.purchases.length} purchases`, onclick: toggle, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } }, words, total, icon(open ? 'chevUp' : 'chevDown'));
+    // The name and the total both open it; the category in between stays its own control.
+    const row = el('div', { class: 'mo-row sup-row' },
+      el('button', { type: 'button', class: 'sup-toggle', 'aria-expanded': String(open), 'aria-label': `${x.name}: ${x.purchases.length} purchases`, onclick: toggle }, words),
+      category,
+      el('button', { type: 'button', class: 'sup-toggle sup-end', tabindex: '-1', 'aria-hidden': 'true', onclick: toggle }, total, icon(open ? 'chevUp' : 'chevDown')));
     if (!open) return row;
     const totals = (title, list) => list.length > 1 && el('div', { class: 'sup-totals' }, el('small', { class: 'meta' }, title), el('div', { class: 'chips' }, list.map((t) => el('span', { class: 'chip' }, `${t.label} ${dollars(t.cents)}${t.count > 1 ? ` · ${t.count}` : ''}`))));
     const buys = el('ul', { class: 'item-buys', 'aria-label': `Purchases from ${x.name}` }, x.purchases.map((b) => el('li', { class: 'sup-buy' },
@@ -7572,40 +7588,24 @@ async function itemsScreen(me) {
         b.description && el('small', { class: 'meta' }, b.description),
         b.items.length > 0 && el('ul', { class: 'sup-items', 'aria-label': 'Items' }, b.items.map((i) => el('li', {}, el('span', {}, `${i.qty && i.qty !== 1 ? `${i.qty} × ` : ''}${i.name}`), el('span', { class: 'meta' }, i.qty && i.qty !== 1 ? `${dollars(i.unitCents)} each · ${dollars(Math.round(i.qty * i.unitCents))}` : dollars(i.unitCents)))))),
       el('span', { class: 'mo-side' }, el('b', {}, dollars(b.cents))))));
-    // Its category (owner, 2026-12-14): sorted automatically; a money editor can move it, and "Automatic" puts it back.
-    const canMove = me.current.permissions.includes('financials.edit');
-    const move = canMove && el('label', { class: 'sup-cat' }, 'Category', el('select', { onchange: async (e) => {
-      try {
-        await api('PUT', '/api/suppliers/category', { key: x.key, name: x.name, category: e.target.value });
-        toast(e.target.value ? `${x.name} moved to ${e.target.value}` : `${x.name} sorted automatically`);
-        await itemsScreen(me);
-      } catch (err) { toast(err.message); }
-    } }, el('option', { value: '' }, 'Automatic'), data.categories.map((c) => el('option', { value: c, selected: x.categoryChosen && x.category === c }, c))));
-    return el('div', { class: 'item-group' }, row, el('div', { class: 'sup-open' }, move, totals('By job', x.byJob), totals('By category', x.byCategory), buys));
+    return el('div', { class: 'item-group' }, row, el('div', { class: 'sup-open' }, totals('By job', x.byJob), totals('By category', x.byCategory), buys));
   };
-  // Suppliers by category (owner, 2026-12-14: Hotels, Permit Fees...): one button per category with what was spent,
-  // always in view; the list under it is grouped by category, each heading with its total.
-  const categoryTotals = data.categories.map((c) => ({ c, cents: data.suppliers.filter((x) => x.category === c).reduce((t, x) => t + x.spentCents, 0), n: data.suppliers.filter((x) => x.category === c).length })).filter((t) => t.n > 0);
-  const categoryChips = () => el('div', { class: 'chips sup-chips', role: 'group', 'aria-label': 'Supplier categories' },
-    [{ c: '', cents: data.suppliers.reduce((t, x) => t + x.spentCents, 0), n: data.suppliers.length }, ...categoryTotals].map((t) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String((itemsView.category ?? '') === t.c), onclick: () => { itemsView.category = t.c; draw(); } }, `${t.c || 'All'} · ${whole(t.cents)}`)));
-  const supplierGroups = (shown) => data.categories.flatMap((c) => {
-    const inIt = shown.filter((x) => x.category === c);
-    if (inIt.length === 0) return [];
-    return [el('div', { class: 'sup-head', role: 'heading', 'aria-level': '3' }, el('b', {}, c), el('span', { class: 'meta' }, `${inIt.length} · ${whole(inIt.reduce((t, x) => t + x.spentCents, 0))}`)), ...inIt.map(supplierRow)];
-  });
   const draw = () => {
     const q = itemsView.query.trim().toLowerCase();
     const rows = itemsView.tab === 'items'
       ? data.items.filter((i) => !q || `${i.name} ${i.lastSupplier}`.toLowerCase().includes(q)).map(itemRow)
-      : supplierGroups(data.suppliers.filter((x) => (!q || `${x.name} ${x.category}`.toLowerCase().includes(q)) && (!itemsView.category || x.category === itemsView.category)));
+      : data.suppliers.filter((x) => (!q || `${x.name} ${x.category}`.toLowerCase().includes(q)) && (!itemsView.category || x.category === itemsView.category)).map(supplierRow);
     list.replaceChildren(
-      itemsView.tab === 'suppliers' ? categoryChips() : '',
       rows.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': itemsView.tab === 'items' ? 'Items' : 'Suppliers' }, rows) : el('p', { class: 'meta' }, itemsView.tab === 'items' ? 'No items yet.' : 'No suppliers yet.'),
     );
   };
+  // Suppliers by category (owner, 2026-12-14): a filter icon beside the camera, not a row of buttons; each choice
+  // says what was spent with that category's suppliers.
+  const spent = (list) => whole(list.reduce((t, x) => t + x.spentCents, 0));
+  const categoryFilter = () => filterIcon('Filter by category', [['', `All categories · ${spent(data.suppliers)}`], ...data.categories.filter((c) => data.suppliers.some((x) => x.category === c)).map((c) => [c, `${c} · ${spent(data.suppliers.filter((x) => x.category === c))}`])], itemsView.category ?? '', (v) => { itemsView.category = v; itemsScreen(me); });
   const seg = (tab, words) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(itemsView.tab === tab), onclick: () => { itemsView.tab = tab; itemsScreen(me); } }, words);
   const search = el('input', { type: 'search', 'aria-label': itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', placeholder: itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', value: itemsView.query, oninput: (e) => { itemsView.query = e.target.value; draw(); } });
-  show(header('Items', me), nav('money'), moneyTabs('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), el('span', { class: 'search-wrap items-search' }, search, rx && rx.picker, rx && iconButton('camera', 'Add items from a receipt', { class: 'items-cam', onclick: rx.open })), list));
+  show(header('Items', me), nav('money'), moneyTabs('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), el('span', { class: 'search-wrap items-search' }, search, itemsView.tab === 'suppliers' && categoryFilter(), rx && rx.picker, rx && iconButton('camera', 'Add items from a receipt', { class: 'items-cam', onclick: rx.open })), list));
   draw();
 }
 

@@ -123,6 +123,20 @@ export function signedEmail({ to, title, jobName, signedName, link }) {
   };
 }
 
+/** To the company's owners and office people: a client opened an invoice link that had run out (invoices.expiredLink). */
+export function expiredInvoiceEmail({ to, number, jobName, clientName, link }) {
+  return {
+    to,
+    ...message(
+      `Send a new invoice: ${oneLine(jobName)} (Invoice ${number})`,
+      [`${clientName ? oneLine(clientName) : 'Your client'} opened the link to invoice ${number} for ${oneLine(jobName)}, but the link had expired.`, 'Send the invoice again from the job so they get a new link.'],
+      link,
+      'Open the job',
+      '',
+    ),
+  };
+}
+
 /** Invites a subcontractor to bid on a trade, with the private link to their bid page (src/services/bids.js). */
 export function bidInviteEmail({ to, replyTo, companyName, subName, trade, jobName, due, link, days, reminder = false }) {
   return {
@@ -254,8 +268,8 @@ export function invoiceEmail({ to, replyTo, companyName, number, jobName, client
       withDue(wording?.paragraphs?.length ? wording.paragraphs : [hello, `${oneLine(companyName)} sent you invoice ${number} for ${oneLine(jobName)}: ${oneLine(title)}, ${amountDue}.`], dueWords),
       link,
       'View invoice',
-      // Invoice links last 7 days (src/services/invoices.js LINK_DAYS); the company can send a new one.
-      'This private link is for you and works for 7 days. Please do not forward it.',
+      // Invoice links last 15 days (src/services/invoices.js LINK_DAYS); the company can send a new one.
+      'This private link is for you and works for 15 days. Please do not forward it.',
     ),
   };
 }

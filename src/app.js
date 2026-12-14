@@ -66,7 +66,7 @@ import * as ledger from './services/ledger.js';
 import { jobCostsData } from './services/job-costs.js';
 import * as receipts from './services/receipts.js';
 import { moduleForPath } from './modules.js';
-import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail, submittalReviewEmail, submittalDecisionEmail, submittalInEmail } from './services/email.js';
+import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail, submittalReviewEmail, submittalDecisionEmail, submittalInEmail, expiredInvoiceEmail } from './services/email.js';
 import * as submittals from './services/submittals.js';
 import * as planSheets from './services/plan-sheets.js';
 import { outboundToday, OUTBOUND_PER_DAY, recordAudit } from './services/audit.js';
@@ -250,7 +250,22 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.get('/api/public/rfi-ask/:token/submittals/:id/files/:rev', async (c) => pdfDownload(c, await submittals.subFile(db, c.req.param('token'), c.req.param('id'), revParam(c), files)));
 
   // The client's invoice page: the same kind of private link, read-only.
-  app.get('/api/public/invoice/:token', async (c) => noStore(c, await invoices.publicView(db, c.req.param('token'))));
+  // A link that has run out answers 410 and, once a day at most, tells the company's owners and office people so they
+  // can send a new invoice (owner, 2026-12-14). Other unknown links stay a plain 404.
+  app.get('/api/public/invoice/:token', async (c) => {
+    try {
+      return noStore(c, await invoices.publicView(db, c.req.param('token')));
+    } catch (err) {
+      if (!(err instanceof HttpError) || err.status !== 404) throw err;
+      const gone = await invoices.expiredLink(db, c.req.param('token'));
+      if (!gone) throw err;
+      if (gone.notify) {
+        const link = `${originOf(c)}/#/jobs/${gone.projectId}`;
+        await Promise.all(gone.to.map((to) => mailer.send(expiredInvoiceEmail({ to, number: gone.number, jobName: gone.jobName, clientName: gone.clientName, link }), gone.companyId).catch(() => false)));
+      }
+      throw new HttpError(410, 'link_expired', `We have let ${gone.companyName} know, and they will send you a new invoice.`);
+    }
+  });
   // The logo of the company that sent the invoice. The secret link is the key, as for the invoice itself;
   // only a PNG or JPEG is ever stored (src/services/companies.js), and it is served as exactly that.
   app.get('/api/public/invoice/:token/logo', async (c) => {

@@ -124,6 +124,10 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Safari on iPhone and iPad shows a pressed look (the :active styles in styles.css: every button shrinks a little
+// while held) only on pages that listen for touches; this empty listener is that switch.
+document.addEventListener('touchstart', () => {}, { passive: true });
+
 class ApiError extends Error {
   constructor(status, code, message) {
     super(ERROR_TEXT[code] ?? message ?? 'Something went wrong. Please try again.');
@@ -1231,6 +1235,8 @@ async function route() {
     if (section === 'money') return await moneyScreen(me);
     if (section === 'money-out') return await moneyOutScreen(me, id, action);
     if (section === 'job-costs') return await jobCostsScreen(me, id);
+    if (section === 'items' && id === 'supplier' && action) return await supplierPage(me, decodeURIComponent(action));
+    if (section === 'items' && id === 'item' && action) return await itemPage(me, decodeURIComponent(action));
     if (section === 'items') return await itemsScreen(me);
     if (section === 'checks') return await checksScreen(me, message);
     if (section === 'reconcile' && id) return await statementScreen(me, id);
@@ -7538,63 +7544,26 @@ async function itemsScreen(me) {
   const rx = me.current.permissions.includes('financials.edit') && receiptsFromJobs(jobs, me, () => itemsScreen(me));
   const list = el('div', { class: 'groups' });
   const whole = (centsValue) => `$${Math.round(centsValue / 100).toLocaleString()}`;
-  // An item bought more than once opens in place (owner, 2026-12-14): each purchase with its day, job, supplier,
-  // quantity and price, newest first; the job opens its page. Bought once, the row already says all of it.
+  // A row opens its own page (owner, 2026-12-14: "If clicked on the table, take it to another page, don't try to
+  // squeeze info within that table"): an item bought more than once, and every supplier with purchases.
   const itemRow = (i) => {
     const words = el('span', { class: 'mo-words' }, el('b', {}, i.name), el('small', {}, [i.lastSupplier, `last bought ${day(i.lastDate)}`, i.times === 1 ? '1 time' : `${i.times} times`].join(' · ')));
     const price = el('span', { class: 'mo-side' }, el('b', {}, dollars(i.lastCents)));
-    if (i.purchases.length < 2) return el('div', { class: 'mo-row' }, words, price);
-    const open = itemsView.open === i.name;
-    const toggle = () => { itemsView.open = open ? null : i.name; draw(); };
-    const row = el('div', { class: 'mo-row item-open', role: 'button', tabindex: '0', 'aria-expanded': String(open), 'aria-label': `${i.name}: ${i.times} purchases`, onclick: toggle, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } }, words, price, icon(open ? 'chevUp' : 'chevDown'));
-    if (!open) return row;
-    const history = el('ul', { class: 'item-buys', 'aria-label': `When ${i.name} was bought` }, i.purchases.map((b) => el('li', {},
-      el('span', { class: 'mo-words' },
-        el('b', {}, day(b.date)),
-        el('small', {}, [b.projectId ? el('a', { href: `#/jobs/${b.projectId}` }, b.jobName) : 'No job', ' · ', b.supplier, b.qty && b.qty !== 1 ? ` · ${b.qty} × ${dollars(b.unitCents)}` : ''])),
-      el('span', { class: 'mo-side' }, el('b', {}, dollars(b.unitCents))))));
-    return el('div', { class: 'item-group' }, row, history);
+    return i.purchases.length < 2
+      ? el('div', { class: 'mo-row' }, words, price)
+      : el('a', { class: 'mo-row row-link', href: `#/items/item/${encodeURIComponent(i.key)}`, 'aria-label': `${i.name}: ${i.times} purchases` }, words, price);
   };
-  // A supplier opens in place (owner, 2026-12-14: "who, which job, cost and qty, break it down as much as possible"):
-  // what was spent per job and per category, then every purchase, newest first: its day and amount, the job (a link),
-  // category, who added the receipt, whether it went on the card, the card's own description, and each item on the
-  // receipt with its quantity and price. Data from GET /api/items (src/services/receipts.js directory).
+  // A supplier: its name and total open its page; its category in the middle is plain words that open the list of
+  // categories when tapped (money editors; others just read it).
   const supplierRow = (x) => {
     const words = el('span', { class: 'mo-words' }, el('b', {}, x.name), el('small', {}, [x.receipts > 0 && (x.receipts === 1 ? '1 receipt' : `${x.receipts} receipts`), x.items > 0 && (x.items === 1 ? '1 item' : `${x.items} items`), x.cardCharges > 0 && (x.cardCharges === 1 ? '1 card charge' : `${x.cardCharges} card charges`), x.lastDate && `last ${day(x.lastDate)}`].filter(Boolean).join(' · ')));
     const total = el('span', { class: 'mo-side' }, el('b', {}, whole(x.spentCents)));
-    // Its category sits in the middle of the row (owner, 2026-12-14), sorted automatically. A money editor changes it
-    // right there; "Automatic" puts it back. Everyone else reads it.
-    const canMove = me.current.permissions.includes('financials.edit');
-    const category = canMove
-      ? el('select', { class: 'sup-cat-inline', 'aria-label': `Category of ${x.name}`, onchange: async (e) => {
-        try {
-          await api('PUT', '/api/suppliers/category', { key: x.key, name: x.name, category: e.target.value });
-          toast(e.target.value ? `${x.name} moved to ${e.target.value}` : `${x.name} sorted automatically`);
-          await itemsScreen(me);
-        } catch (err) { toast(err.message); }
-      } }, x.categoryChosen && el('option', { value: '' }, 'Automatic'), data.categories.map((c) => el('option', { value: c, selected: x.category === c }, c)))
-      : el('span', { class: 'sup-cat-inline meta' }, x.category);
-    if (x.purchases.length === 0) return el('div', { class: 'mo-row sup-row' }, words, category, total);
-    const open = itemsView.openSupplier === x.name;
-    const toggle = () => { itemsView.openSupplier = open ? null : x.name; draw(); };
-    // The name and the total both open it; the category in between stays its own control.
-    const row = el('div', { class: 'mo-row sup-row' },
-      el('button', { type: 'button', class: 'sup-toggle', 'aria-expanded': String(open), 'aria-label': `${x.name}: ${x.purchases.length} purchases`, onclick: toggle }, words),
-      category,
-      el('button', { type: 'button', class: 'sup-toggle sup-end', tabindex: '-1', 'aria-hidden': 'true', onclick: toggle }, total, icon(open ? 'chevUp' : 'chevDown')));
-    if (!open) return row;
-    const totals = (title, list) => list.length > 1 && el('div', { class: 'sup-totals' }, el('small', { class: 'meta' }, title), el('div', { class: 'chips' }, list.map((t) => el('span', { class: 'chip' }, `${t.label} ${dollars(t.cents)}${t.count > 1 ? ` · ${t.count}` : ''}`))));
-    const buys = el('ul', { class: 'item-buys', 'aria-label': `Purchases from ${x.name}` }, x.purchases.map((b) => el('li', { class: 'sup-buy' },
-      el('span', { class: 'mo-words' },
-        el('b', {}, day(b.date)),
-        el('small', {}, [b.projectId ? el('a', { href: `#/jobs/${b.projectId}` }, b.jobName) : (b.jobName || 'No job'),
-          b.category && ` · ${b.category}`,
-          b.addedBy && ` · added by ${b.addedBy}`,
-          b.kind === 'receipt' ? (b.card ? ' · receipt, paid by card' : ' · receipt') : (b.hasReceipt ? ' · card' : ' · card, no receipt')]),
-        b.description && el('small', { class: 'meta' }, b.description),
-        b.items.length > 0 && el('ul', { class: 'sup-items', 'aria-label': 'Items' }, b.items.map((i) => el('li', {}, el('span', {}, `${i.qty && i.qty !== 1 ? `${i.qty} × ` : ''}${i.name}`), el('span', { class: 'meta' }, i.qty && i.qty !== 1 ? `${dollars(i.unitCents)} each · ${dollars(Math.round(i.qty * i.unitCents))}` : dollars(i.unitCents)))))),
-      el('span', { class: 'mo-side' }, el('b', {}, dollars(b.cents))))));
-    return el('div', { class: 'item-group' }, row, el('div', { class: 'sup-open' }, totals('By job', x.byJob), totals('By category', x.byCategory), buys));
+    const href = `#/items/supplier/${encodeURIComponent(x.key)}`;
+    const opens = x.purchases.length > 0;
+    return el('div', { class: 'mo-row sup-row' },
+      opens ? el('a', { class: 'row-link sup-open-link', href, 'aria-label': `${x.name}: ${x.purchases.length} purchases` }, words) : words,
+      supplierCategory(me, data, x, () => itemsScreen(me)),
+      opens ? el('a', { class: 'row-link sup-open-link sup-end', href, tabindex: '-1', 'aria-hidden': 'true' }, total) : total);
   };
   const draw = () => {
     const q = itemsView.query.trim().toLowerCase();
@@ -7613,6 +7582,88 @@ async function itemsScreen(me) {
   const search = el('input', { type: 'search', 'aria-label': itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', placeholder: itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', value: itemsView.query, oninput: (e) => { itemsView.query = e.target.value; draw(); } });
   show(header('Items', me), nav('money'), moneyTabs('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), el('span', { class: 'search-wrap items-search' }, search, itemsView.tab === 'suppliers' && categoryFilter(), rx && rx.picker, rx && iconButton('camera', 'Add items from a receipt', { class: 'items-cam', onclick: rx.open })), list));
   draw();
+}
+
+/**
+ * A supplier's category as plain words (owner, 2026-12-14: "leave just the text, if clicked dropdown menu shows up"):
+ * an invisible list of categories lies over the words, so a tap opens it. Money editors only; others read the words.
+ * Saved by PUT /api/suppliers/category ("Automatic" puts it back to the sorted one); `after` redraws the screen.
+ */
+function supplierCategory(me, data, x, after) {
+  if (!me.current.permissions.includes('financials.edit')) return el('span', { class: 'sup-cat-text' }, x.category);
+  const pick = el('select', { 'aria-label': `Category of ${x.name}`, onchange: async () => {
+    try {
+      await api('PUT', '/api/suppliers/category', { key: x.key, name: x.name, category: pick.value });
+      toast(pick.value ? `${x.name} moved to ${pick.value}` : `${x.name} sorted automatically`);
+      await after();
+    } catch (err) { toast(err.message); }
+  } }, x.categoryChosen && el('option', { value: '' }, 'Automatic'), data.categories.map((c) => el('option', { value: c, selected: x.category === c }, c)));
+  return el('span', { class: 'sup-cat-text pick-over', title: 'Change the category' }, el('span', {}, x.category), pick);
+}
+
+/** One purchase from a supplier, as a card: day, amount, job, how it was paid, and each item on it. */
+function purchaseCard(b) {
+  return el('section', { class: 'card buy-card', 'aria-label': `${day(b.date)}, ${dollars(b.cents)}` },
+    el('div', { class: 'row' }, el('b', {}, day(b.date)), el('span', { class: 'spacer' }), el('b', {}, dollars(b.cents))),
+    el('div', { class: 'meta' }, b.projectId ? el('a', { href: `#/jobs/${b.projectId}` }, b.jobName) : (b.jobName || 'No job'),
+      b.category && ` · ${b.category}`,
+      b.addedBy && ` · added by ${b.addedBy}`,
+      b.kind === 'receipt' ? (b.card ? ' · receipt, paid by card' : ' · receipt') : (b.hasReceipt ? ' · card' : ' · card, no receipt')),
+    b.description && el('div', { class: 'meta buy-desc' }, b.description),
+    b.items.length > 0 && el('ul', { class: 'sup-items', 'aria-label': 'Items' }, b.items.map((i) => el('li', {},
+      el('span', {}, `${i.qty && i.qty !== 1 ? `${i.qty} × ` : ''}${i.name}`),
+      el('span', { class: 'meta' }, i.qty && i.qty !== 1 ? `${dollars(i.unitCents)} each · ${dollars(Math.round(i.qty * i.unitCents))}` : dollars(i.unitCents))))));
+}
+
+/** Totals as a list: label on the left, amount (and how many) on the right; a job opens its page. */
+function totalsCard(title, list, hrefOf = () => null) {
+  return list.length > 0 && el('section', { class: 'card mo-list', 'aria-label': title },
+    el('div', { class: 'row' }, el('b', {}, title)),
+    list.map((t) => {
+      const href = hrefOf(t);
+      const words = el('span', { class: 'mo-words' }, el('b', {}, t.label), t.count > 1 ? el('small', {}, `${t.count} purchases`) : '');
+      const amount = el('span', { class: 'mo-side' }, el('b', {}, dollars(t.cents)));
+      return href ? el('a', { class: 'mo-row row-link', href }, words, amount) : el('div', { class: 'mo-row' }, words, amount);
+    }));
+}
+
+/**
+ * A supplier's own page (#/items/supplier/<key>, owner 2026-12-14): its category, what was spent per job and per
+ * category, then every purchase. Data: GET /api/items (kept by the data layer, so opening it costs no request).
+ */
+async function supplierPage(me, key) {
+  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  const data = await api('GET', '/api/items');
+  const x = data.suppliers.find((s) => s.key === key);
+  const back = { href: '#/items', label: 'Items' };
+  if (!x) return show(header('Supplier', me, back), nav('money'), el('main', { class: 'main narrow' }, el('p', { class: 'empty' }, 'This supplier is not in the list any more.')));
+  const jobId = new Map(x.purchases.filter((p) => p.projectId).map((p) => [p.jobName, p.projectId]));
+  show(header(x.name, me, back), nav('money'), el('main', { class: 'main narrow' },
+    el('section', { class: 'card sup-summary', 'aria-label': x.name },
+      el('div', { class: 'row' }, el('b', { class: 'sup-name' }, x.name), el('span', { class: 'spacer' }), el('b', { class: 'sup-total' }, dollars(x.spentCents))),
+      el('div', { class: 'row sup-meta' }, supplierCategory(me, data, x, () => supplierPage(me, key)),
+        el('span', { class: 'meta' }, [x.receipts > 0 && (x.receipts === 1 ? '1 receipt' : `${x.receipts} receipts`), x.cardCharges > 0 && (x.cardCharges === 1 ? '1 card charge' : `${x.cardCharges} card charges`), x.lastDate && `last ${day(x.lastDate)}`].filter(Boolean).join(' · ')))),
+    totalsCard('By job', x.byJob, (t) => (jobId.has(t.label) ? `#/jobs/${jobId.get(t.label)}` : null)),
+    x.byCategory.length > 1 && totalsCard('By category', x.byCategory),
+    el('h2', { class: 'jc-sec' }, el('span', {}, 'Purchases'), el('span', {}, String(x.purchases.length))),
+    x.purchases.map(purchaseCard)));
+}
+
+/** An item's own page (#/items/item/<key>): every time it was bought, newest first, with the job and price. */
+async function itemPage(me, key) {
+  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  const data = await api('GET', '/api/items');
+  const i = data.items.find((x) => x.key === key);
+  const back = { href: '#/items', label: 'Items' };
+  if (!i) return show(header('Item', me, back), nav('money'), el('main', { class: 'main narrow' }, el('p', { class: 'empty' }, 'This item is not in the list any more.')));
+  show(header(i.name, me, back), nav('money'), el('main', { class: 'main narrow' },
+    el('section', { class: 'card sup-summary', 'aria-label': i.name },
+      el('div', { class: 'row' }, el('b', { class: 'sup-name' }, i.name), el('span', { class: 'spacer' }), el('b', { class: 'sup-total' }, dollars(i.lastCents))),
+      el('div', { class: 'meta' }, `${i.times} purchases · last ${day(i.lastDate)} at ${i.lastSupplier}`)),
+    el('section', { class: 'card mo-list', 'aria-label': `When ${i.name} was bought` }, i.purchases.map((b) => el('div', { class: 'mo-row' },
+      el('span', { class: 'mo-words' }, el('b', {}, day(b.date)),
+        el('small', {}, b.projectId ? el('a', { href: `#/jobs/${b.projectId}` }, b.jobName) : 'No job', ` · ${b.supplier}`, b.qty && b.qty !== 1 ? ` · ${b.qty} × ${dollars(b.unitCents)}` : '')),
+      el('span', { class: 'mo-side' }, el('b', {}, dollars(b.unitCents))))))));
 }
 
 const FOLDER_FILE_BYTES = 25 * 1024 * 1024;

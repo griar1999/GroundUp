@@ -65,6 +65,7 @@ import * as reports from './services/reports.js';
 import * as ledger from './services/ledger.js';
 import { jobCostsData } from './services/job-costs.js';
 import * as receipts from './services/receipts.js';
+import * as supplierCategories from './services/supplier-categories.js';
 import { moduleForPath } from './modules.js';
 import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEmail, bidInEmail, signedEmail, rfiEngineerEmail, rfiLinkEmail, rfiAnsweredEmail, rfiInEmail, submittalReviewEmail, submittalDecisionEmail, submittalInEmail } from './services/email.js';
 import * as submittals from './services/submittals.js';
@@ -711,6 +712,8 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.get('/api/projects/:id/receipt-items', tenant('financials.view', (c, tx) => receipts.jobReceipts(tx, idParam(c, 'project_not_found'))));
   // The Items directory and the Suppliers list, built from the receipts (and the card ledger's merchants).
   app.get('/api/items', tenant('financials.view', (c, tx) => receipts.directory(tx)));
+  // Move a supplier to a category (Hotels, Permit Fees...); an empty category puts it back to the automatic one.
+  app.put('/api/suppliers/category', tenant('financials.edit', async (c, tx, ctx) => supplierCategories.setCategory(tx, ctx, await jsonBody(c))));
 
   // All money out, each payment counted once (src/services/ledger.js): the Money out screen.
   app.get('/api/reports/money-out', tenant('financials.view', (c, tx) => ledger.moneyOut(tx)));

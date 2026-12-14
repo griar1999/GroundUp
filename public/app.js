@@ -7562,14 +7562,36 @@ async function itemsScreen(me) {
         b.description && el('small', { class: 'meta' }, b.description),
         b.items.length > 0 && el('ul', { class: 'sup-items', 'aria-label': 'Items' }, b.items.map((i) => el('li', {}, el('span', {}, `${i.qty && i.qty !== 1 ? `${i.qty} × ` : ''}${i.name}`), el('span', { class: 'meta' }, i.qty && i.qty !== 1 ? `${dollars(i.unitCents)} each · ${dollars(Math.round(i.qty * i.unitCents))}` : dollars(i.unitCents)))))),
       el('span', { class: 'mo-side' }, el('b', {}, dollars(b.cents))))));
-    return el('div', { class: 'item-group' }, row, el('div', { class: 'sup-open' }, totals('By job', x.byJob), totals('By category', x.byCategory), buys));
+    // Its category (owner, 2026-12-14): sorted automatically; a money editor can move it, and "Automatic" puts it back.
+    const canMove = me.current.permissions.includes('financials.edit');
+    const move = canMove && el('label', { class: 'sup-cat' }, 'Category', el('select', { onchange: async (e) => {
+      try {
+        await api('PUT', '/api/suppliers/category', { key: x.key, name: x.name, category: e.target.value });
+        toast(e.target.value ? `${x.name} moved to ${e.target.value}` : `${x.name} sorted automatically`);
+        await itemsScreen(me);
+      } catch (err) { toast(err.message); }
+    } }, el('option', { value: '' }, 'Automatic'), data.categories.map((c) => el('option', { value: c, selected: x.categoryChosen && x.category === c }, c))));
+    return el('div', { class: 'item-group' }, row, el('div', { class: 'sup-open' }, move, totals('By job', x.byJob), totals('By category', x.byCategory), buys));
   };
+  // Suppliers by category (owner, 2026-12-14: Hotels, Permit Fees...): one button per category with what was spent,
+  // always in view; the list under it is grouped by category, each heading with its total.
+  const categoryTotals = data.categories.map((c) => ({ c, cents: data.suppliers.filter((x) => x.category === c).reduce((t, x) => t + x.spentCents, 0), n: data.suppliers.filter((x) => x.category === c).length })).filter((t) => t.n > 0);
+  const categoryChips = () => el('div', { class: 'chips sup-chips', role: 'group', 'aria-label': 'Supplier categories' },
+    [{ c: '', cents: data.suppliers.reduce((t, x) => t + x.spentCents, 0), n: data.suppliers.length }, ...categoryTotals].map((t) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String((itemsView.category ?? '') === t.c), onclick: () => { itemsView.category = t.c; draw(); } }, `${t.c || 'All'} · ${whole(t.cents)}`)));
+  const supplierGroups = (shown) => data.categories.flatMap((c) => {
+    const inIt = shown.filter((x) => x.category === c);
+    if (inIt.length === 0) return [];
+    return [el('div', { class: 'sup-head', role: 'heading', 'aria-level': '3' }, el('b', {}, c), el('span', { class: 'meta' }, `${inIt.length} · ${whole(inIt.reduce((t, x) => t + x.spentCents, 0))}`)), ...inIt.map(supplierRow)];
+  });
   const draw = () => {
     const q = itemsView.query.trim().toLowerCase();
     const rows = itemsView.tab === 'items'
       ? data.items.filter((i) => !q || `${i.name} ${i.lastSupplier}`.toLowerCase().includes(q)).map(itemRow)
-      : data.suppliers.filter((x) => !q || x.name.toLowerCase().includes(q)).map(supplierRow);
-    list.replaceChildren(rows.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': itemsView.tab === 'items' ? 'Items' : 'Suppliers' }, rows) : el('p', { class: 'meta' }, itemsView.tab === 'items' ? 'No items yet.' : 'No suppliers yet.'));
+      : supplierGroups(data.suppliers.filter((x) => (!q || `${x.name} ${x.category}`.toLowerCase().includes(q)) && (!itemsView.category || x.category === itemsView.category)));
+    list.replaceChildren(
+      itemsView.tab === 'suppliers' ? categoryChips() : '',
+      rows.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': itemsView.tab === 'items' ? 'Items' : 'Suppliers' }, rows) : el('p', { class: 'meta' }, itemsView.tab === 'items' ? 'No items yet.' : 'No suppliers yet.'),
+    );
   };
   const seg = (tab, words) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(itemsView.tab === tab), onclick: () => { itemsView.tab = tab; itemsScreen(me); } }, words);
   const search = el('input', { type: 'search', 'aria-label': itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', placeholder: itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', value: itemsView.query, oninput: (e) => { itemsView.query = e.target.value; draw(); } });

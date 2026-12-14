@@ -113,7 +113,8 @@ test('a checked receipt is saved with its lines; items and suppliers build from 
   assert.equal((await call('alice', 'POST', `/api/supplier-receipts/${queue[0].id}/reviewed`)).status, 204);
   assert.deepEqual((await call('alice', 'GET', '/api/supplier-receipts/review')).body, []);
   assert.deepEqual((await call('bob', 'GET', '/api/supplier-receipts/review')).body, []);
-  assert.deepEqual((await call('bob', 'GET', '/api/items')).body, { items: [], suppliers: [] });
+  const bobs = (await call('bob', 'GET', '/api/items')).body;
+  assert.deepEqual([bobs.items, bobs.suppliers], [[], []]);
   assert.equal((await call('bob', 'DELETE', `/api/supplier-receipts/${saved.id}`)).status, 404);
   assert.equal((await call('alice', 'DELETE', `/api/supplier-receipts/${saved.id}`)).status, 204);
   assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/costs`)).body.length, 2, 'removing a receipt leaves its cost');
@@ -261,4 +262,32 @@ test('a supplier opens to every purchase: job, who added it, items with quantity
   assert.deepEqual(fer.purchases[0].items, [{ name: '12 gauge wire', qty: 2, unitCents: 1757 }]);
   assert.ok(fer.purchases[0].addedBy, 'who added the receipt');
   assert.deepEqual(fer.byJob.map((t) => [t.label, t.cents]), [['UPS 8166', 120000], ['Shop', 5000], ['UPS 6842', 3514]]);
+});
+
+test('suppliers fall into categories by name or by their charges; a money editor can move one and put it back', async () => {
+  const { autoCategory } = await import('../src/services/supplier-categories.js');
+  assert.equal(autoCategory('Comfort Inn'), 'Hotels');
+  assert.equal(autoCategory('Lacofd-prv Fees'), 'Permit Fees');
+  assert.equal(autoCategory('City Of'), 'Permit Fees');
+  assert.equal(autoCategory('Bldgpermcv Chula'), 'Permit Fees');
+  assert.equal(autoCategory('Foundation Bldg', [{ category: 'Material' }]), 'Materials & Supplies');
+  assert.equal(autoCategory('Super', [{ category: 'Lodging' }, { category: 'LODGING' }]), 'Hotels', 'by what its charges are filed under');
+  assert.equal(autoCategory('Chicos Pizza', [{ category: 'Fuel' }]), 'Meals', 'the name wins over a slip in the sheet');
+  assert.equal(autoCategory('Mario\'s Tree'), 'Other');
+
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice'), carl: person('carl') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
+  await call('carl', 'POST', '/api/invitations/accept', { token: inv.token });
+  await call('alice', 'POST', '/api/supplier-receipts', { supplier: 'Primary Color', date: '2026-12-05', totalCents: 5000, taxCents: 0, lines: [{ description: 'Paint', qty: 1, unitCents: 5000 }] });
+  const pc = async () => (await call('alice', 'GET', '/api/items')).body.suppliers.find((s) => s.name === 'Primary Color');
+  assert.deepEqual([(await pc()).category, (await pc()).categoryChosen], ['Other', false]);
+  assert.ok((await call('alice', 'GET', '/api/items')).body.categories.includes('Hotels'));
+  assert.equal((await call('carl', 'PUT', '/api/suppliers/category', { key: (await pc()).key, category: 'Materials & Supplies' })).status, 403);
+  assert.equal((await call('alice', 'PUT', '/api/suppliers/category', { key: (await pc()).key, category: 'Not a category' })).status, 400);
+  assert.equal((await call('alice', 'PUT', '/api/suppliers/category', { key: (await pc()).key, name: 'Primary Color', category: 'Materials & Supplies' })).status, 200);
+  assert.deepEqual([(await pc()).category, (await pc()).categoryChosen], ['Materials & Supplies', true]);
+  assert.equal((await call('alice', 'PUT', '/api/suppliers/category', { key: (await pc()).key, category: '' })).status, 200);
+  assert.deepEqual([(await pc()).category, (await pc()).categoryChosen], ['Other', false], 'back to automatic');
 });

@@ -33,6 +33,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
 import { merchantOf } from './ledger.js';
+import { autoCategory, chosenCategories, SUPPLIER_CATEGORIES } from './supplier-categories.js';
 
 const invalid = (message) => new HttpError(400, 'invalid_receipt', message);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -499,7 +500,7 @@ export async function directory(tx) {
   )).rows;
   const items = new Map();
   const suppliers = new Map();
-  const supplier = (name) => { const k = keyOf(name); if (!suppliers.has(k)) suppliers.set(k, { name, receipts: 0, items: new Set(), spentCents: 0, lastDate: '', cardCharges: 0, purchases: [] }); return suppliers.get(k); };
+  const supplier = (name) => { const k = keyOf(name); if (!suppliers.has(k)) suppliers.set(k, { key: k, name, receipts: 0, items: new Set(), spentCents: 0, lastDate: '', cardCharges: 0, purchases: [] }); return suppliers.get(k); };
   for (const l of lines) {
     // Lines come oldest first, so the last one seen for an item is its latest price.
     const k = keyOf(l.description);
@@ -546,10 +547,15 @@ export async function directory(tx) {
     // No job of its own: the sheet's Project # cell says what it was ("Subscription", or a job Tectura does not have).
     s.purchases.push({ kind: 'card', date: c.date, cents: c.cents, projectId: c.projectId, jobName: c.jobName ?? c.projectText ?? '', category: c.category, addedBy: '', card: true, description: c.description, hasReceipt: c.hasReceipt, items: [] });
   }
+  const chosen = await chosenCategories(tx);
   return {
     items: [...items.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    // Each supplier's category (supplier-categories.js): the one a person chose, else the automatic one.
+    categories: SUPPLIER_CATEGORIES,
     suppliers: [...suppliers.values()].map(({ items: bought, ...s }) => ({
       ...s,
+      category: chosen.get(s.key) ?? autoCategory(s.name, s.purchases),
+      categoryChosen: chosen.has(s.key),
       items: bought.size,
       purchases: s.purchases.sort((a, b) => b.date.localeCompare(a.date)),
       // Totals by job and by category, biggest first, for the top of the opened supplier.

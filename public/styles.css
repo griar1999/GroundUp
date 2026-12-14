@@ -2396,3 +2396,10 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
 .sup-items li { display: flex; justify-content: space-between; gap: var(--sp-2); }
 .sup-items li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .sup-items li > span:last-child { flex: 0 0 auto; text-align: right; }
+
+/* Items > Suppliers by category: the category buttons, the headings in the list, the Category picker. */
+.sup-chips { margin-bottom: var(--sp-2); }
+.sup-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--sp-2); padding: var(--sp-3) 0 var(--sp-1); border-bottom: 1px solid var(--border); }
+.sup-head:first-child { padding-top: 0; }
+.sup-cat { display: flex; align-items: center; gap: var(--sp-2); font-size: 14px; }
+.sup-cat select { min-height: 40px; max-width: 100%; }

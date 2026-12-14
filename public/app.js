@@ -9198,7 +9198,9 @@ async function checksScreen(me, message) {
       el(
         'div',
         { class: 'row' },
-        c.projectId ? el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName) : el('span', { class: 'chip off' }, 'No job'),
+        // A company running cost (payroll tax, rent…, src/services/company-expense.js) has no job on purpose: a plain
+        // "Company" tag. Red "No job" is kept for job costs where the job is missing.
+        c.projectId ? el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName) : c.companyExpense ? el('span', { class: 'chip' }, 'Company') : el('span', { class: 'chip off' }, 'No job'),
         c.category && el('span', { class: 'chip tint' }, c.category),
         // Where the check stands with the bank and QuickBooks (src/services/accounting.js).
         // A voided check (0066) counts nowhere; one the bank cleared anyway is a problem.

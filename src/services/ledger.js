@@ -45,7 +45,8 @@
 //   * What is left of QuickBooks (bills, lines never written in the sheet) is
 //     real spending too and is counted, marked as QuickBooks only.
 //   * Flags, for the "To look at" list. They never change what is counted:
-//       nojob       no job, and not an overhead bucket of the card ledger. When the
+//       nojob       no job, and not an overhead bucket of the card ledger nor a check filed under a company
+//                   running cost (company-expense.js). When the
 //                   sheet names a job Metivo does not have ("UPS9999"), the row
 //                   carries that name as jobText so the screen can list them.
 //       nocategory  nothing says what it was for
@@ -61,6 +62,7 @@
 
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
+import { isCompanyExpense } from './company-expense.js';
 
 const DAY = (column) => `to_char(${column}, 'YYYY-MM-DD')`;
 const DAY_MS = 86400000;
@@ -199,7 +201,8 @@ export function countOnce({ labor, cards, checks, costs, books }) {
       checkNumber: k.checkNumber ?? '',
       inBooks: k.inBooks,
       qb: k.qb,
-      flags: [!k.projectId && 'nojob', !k.category && 'nocategory'],
+      // A company running cost (payroll tax, rent…) has no job on purpose (company-expense.js).
+      flags: [!k.projectId && !isCompanyExpense(k.category) && 'nojob', !k.category && 'nocategory'],
     })),
     ...costs.map((c) => row('cost', c, { title: c.title, who: c.paidBy || c.title, detail: c.paidBy ? `Paid by ${c.paidBy}` : 'Typed on the job', category: 'Job costs', inBooks: false, flags: [] })),
     ...[...freeBooks].map((b) => row('books', b, { title: b.vendor || b.category, who: b.vendor || b.category, detail: 'QuickBooks only', inBooks: true, qb: b.id, flags: [!b.category && 'nocategory'] })),

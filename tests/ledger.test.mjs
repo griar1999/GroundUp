@@ -81,7 +81,8 @@ test('each payment is counted once: the labor ledger stands for labor checks, th
   assert.equal(by.c1.category, 'Materials');
   assert.deepEqual([by.c2.category, by.c2.flags], ['Subscriptions', ['noreceipt']], 'a bucket is overhead on purpose and names the category');
   assert.deepEqual(by.c3.flags, ['nojob', 'nocategory']);
-  assert.deepEqual([by.k2.inBooks, by.k2.flags], [false, ['nojob']]);
+  // Rent is a company running cost (company-expense.js): no job on purpose, so no flag.
+  assert.deepEqual([by.k2.inBooks, by.k2.flags], [false, []]);
   assert.equal(by.b3.detail, 'QuickBooks only');
   // Without anything in QuickBooks there is nothing to compare with.
   assert.equal(countOnce({ labor: [], cards: [], checks: [{ id: 'k', date: '2026-01-15', checkNumber: '', payee: 'P', category: 'Rent', amountCents: 1, projectId: null }], costs: [], books: [] }).rows[0].inBooks, null);

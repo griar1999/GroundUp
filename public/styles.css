@@ -2417,3 +2417,11 @@ a.line:active, a.card:active, a.row-link:active, a.mo-row:active { scale: 0.99; 
 /* Two filter icons in one search box (Checks: Status, then Job): the first sits left of the second. */
 .search-wrap.two-filters > .filter-pick:not(:last-child) { right: 46px; }
 .search-wrap.two-filters > input[type="search"] { padding-right: 96px; }
+/* Plaid Link's window (plaidScreen). Plaid places it with inline styles, which the content security policy blocks, so
+   it is placed here: full screen above everything while Link is open (html.plaid-open), hidden otherwise. */
+iframe[id^="plaid-link-iframe"], iframe[title="Plaid Link"], iframe[src*="cdn.plaid.com"] {
+  display: none; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; border: 0; margin: 0; padding: 0;
+  z-index: 2147483647; background: transparent; color-scheme: normal;
+}
+html.plaid-open iframe[id^="plaid-link-iframe"], html.plaid-open iframe[title="Plaid Link"], html.plaid-open iframe[src*="cdn.plaid.com"] { display: block; }
+html.plaid-open, html.plaid-open body { overflow: hidden; }

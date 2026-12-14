@@ -7096,7 +7096,17 @@ const COST_PARTS = [['labor', 'Labor'], ['amex', 'AMEX'], ['checks', 'Checks'], 
 const COST_SORTS = [['cost', 'Biggest cost'], ['profit', 'Lowest profit'], ['owed', 'Most owed'], ['name', 'Name']];
 
 async function jobCostsScreen(me, which) {
-  const data = await api('GET', '/api/reports/job-costs');
+  // The job list and the status/phase labels are the ones the Jobs screens already loaded (kept by the data layer),
+  // so showing each job's status and phase costs no extra request.
+  const [data, projects, labels] = await Promise.all([api('GET', '/api/reports/job-costs'), api('GET', '/api/projects').catch(() => []), api('GET', '/api/settings/statuses').catch(() => [])]);
+  const projectOf = new Map(projects.map((p) => [p.id, p]));
+  // A job's status and phase beside its name (owner, 2026-12-14), as small chips; the phase with its color dot.
+  const jobTags = (id) => {
+    const p = projectOf.get(id);
+    const s = p && labelById(labels, p.groupId);
+    const ph = p && labelById(labels, p.phaseId);
+    return (s || ph) && el('span', { class: 'jk-tags' }, s && el('span', { class: 'chip', title: 'Status' }, s.label), ph && el('span', { class: 'chip with-dot', title: 'Phase' }, dot(ph.color), ph.label));
+  };
   const whole = (cents) => `${cents < 0 ? '-' : ''}$${Math.abs(Math.round(cents / 100)).toLocaleString()}`;
   const pct = (n) => `${Math.round(n * 100)}%`;
   const redraw = () => jobCostsScreen(me, which);
@@ -7162,7 +7172,7 @@ async function jobCostsScreen(me, which) {
       nav('money'),
       el('main', { class: 'main' },
         !overhead && el('section', { class: 'card jk-card', 'aria-label': job.name },
-          el('div', { class: 'jk-top' }, el('a', { class: 'jk-name', href: `#/jobs/${job.id}` }, job.name), status(job)),
+          el('div', { class: 'jk-top' }, el('span', { class: 'jk-who' }, el('a', { class: 'jk-name', href: `#/jobs/${job.id}` }, job.name), jobTags(job.id)), status(job)),
           el('div', { class: 'jk-figs' }, fig('Billed', job.billedCents), fig('Collected', job.collectedCents), fig('Still owed', job.owedCents, job.owedCents > 0 ? 'warn' : ''), fig('Total cost', costs.total), fig('Profit', job.profitCents, job.profitCents < 0 ? 'bad' : 'good')),
           el('p', { class: 'meta' }, [job.contractCents && `Contract ${whole(job.contractCents)}`, job.billedFrom === 'books' ? 'Billed from QuickBooks invoices' : 'Billed from payment lines in Tectura'].filter(Boolean).join(' · '))),
         overhead && el('section', { class: 'card jk-card', 'aria-label': 'Overhead' }, el('div', { class: 'jk-figs' }, fig('Spent with no job', costs.total)), el('p', { class: 'meta' }, 'Rent, subscriptions, fuel and other spending not tied to a job.')),
@@ -7196,7 +7206,7 @@ async function jobCostsScreen(me, which) {
     return s;
   }, { billed: 0, collected: 0, owed: 0, profit: 0, costs: { labor: 0, amex: 0, checks: 0, bills: 0, typed: 0, total: 0 } });
   const card = (j) => el('a', { class: 'card jk-card', href: `#/job-costs/${j.id}`, 'aria-label': `${j.name}: cost ${whole(j.costs.total)}, profit ${whole(j.profitCents)}` },
-    el('div', { class: 'jk-top' }, el('b', { class: 'jk-name' }, j.name), status(j)),
+    el('div', { class: 'jk-top' }, el('span', { class: 'jk-who' }, el('b', { class: 'jk-name' }, j.name), jobTags(j.id)), status(j)),
     bar(j.costs, Math.max(j.billedCents, j.costs.total)),
     el('div', { class: 'jk-figs' }, fig('Billed', j.billedCents), fig('Collected', j.collectedCents), fig('Owed', j.owedCents, j.owedCents > 0 ? 'warn' : ''), fig('Cost', j.costs.total), fig('Profit', j.profitCents, j.profitCents < 0 ? 'bad' : 'good')),
     el('small', { class: 'jk-parts' }, COST_PARTS.filter(([k]) => j.costs[k]).map(([k, words]) => `${words} ${whole(j.costs[k])}`).join(' · ')));
@@ -7546,10 +7556,26 @@ async function itemsScreen(me) {
   const supplierRow = (x) => {
     const words = el('span', { class: 'mo-words' }, el('b', {}, x.name), el('small', {}, [x.receipts > 0 && (x.receipts === 1 ? '1 receipt' : `${x.receipts} receipts`), x.items > 0 && (x.items === 1 ? '1 item' : `${x.items} items`), x.cardCharges > 0 && (x.cardCharges === 1 ? '1 card charge' : `${x.cardCharges} card charges`), x.lastDate && `last ${day(x.lastDate)}`].filter(Boolean).join(' · ')));
     const total = el('span', { class: 'mo-side' }, el('b', {}, whole(x.spentCents)));
-    if (x.purchases.length === 0) return el('div', { class: 'mo-row' }, words, total);
+    // Its category sits in the middle of the row (owner, 2026-12-14), sorted automatically. A money editor changes it
+    // right there; "Automatic" puts it back. Everyone else reads it.
+    const canMove = me.current.permissions.includes('financials.edit');
+    const category = canMove
+      ? el('select', { class: 'sup-cat-inline', 'aria-label': `Category of ${x.name}`, onchange: async (e) => {
+        try {
+          await api('PUT', '/api/suppliers/category', { key: x.key, name: x.name, category: e.target.value });
+          toast(e.target.value ? `${x.name} moved to ${e.target.value}` : `${x.name} sorted automatically`);
+          await itemsScreen(me);
+        } catch (err) { toast(err.message); }
+      } }, x.categoryChosen && el('option', { value: '' }, 'Automatic'), data.categories.map((c) => el('option', { value: c, selected: x.category === c }, c)))
+      : el('span', { class: 'sup-cat-inline meta' }, x.category);
+    if (x.purchases.length === 0) return el('div', { class: 'mo-row sup-row' }, words, category, total);
     const open = itemsView.openSupplier === x.name;
     const toggle = () => { itemsView.openSupplier = open ? null : x.name; draw(); };
-    const row = el('div', { class: 'mo-row item-open', role: 'button', tabindex: '0', 'aria-expanded': String(open), 'aria-label': `${x.name}: ${x.purchases.length} purchases`, onclick: toggle, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } }, words, total, icon(open ? 'chevUp' : 'chevDown'));
+    // The name and the total both open it; the category in between stays its own control.
+    const row = el('div', { class: 'mo-row sup-row' },
+      el('button', { type: 'button', class: 'sup-toggle', 'aria-expanded': String(open), 'aria-label': `${x.name}: ${x.purchases.length} purchases`, onclick: toggle }, words),
+      category,
+      el('button', { type: 'button', class: 'sup-toggle sup-end', tabindex: '-1', 'aria-hidden': 'true', onclick: toggle }, total, icon(open ? 'chevUp' : 'chevDown')));
     if (!open) return row;
     const totals = (title, list) => list.length > 1 && el('div', { class: 'sup-totals' }, el('small', { class: 'meta' }, title), el('div', { class: 'chips' }, list.map((t) => el('span', { class: 'chip' }, `${t.label} ${dollars(t.cents)}${t.count > 1 ? ` · ${t.count}` : ''}`))));
     const buys = el('ul', { class: 'item-buys', 'aria-label': `Purchases from ${x.name}` }, x.purchases.map((b) => el('li', { class: 'sup-buy' },
@@ -7562,40 +7588,24 @@ async function itemsScreen(me) {
         b.description && el('small', { class: 'meta' }, b.description),
         b.items.length > 0 && el('ul', { class: 'sup-items', 'aria-label': 'Items' }, b.items.map((i) => el('li', {}, el('span', {}, `${i.qty && i.qty !== 1 ? `${i.qty} × ` : ''}${i.name}`), el('span', { class: 'meta' }, i.qty && i.qty !== 1 ? `${dollars(i.unitCents)} each · ${dollars(Math.round(i.qty * i.unitCents))}` : dollars(i.unitCents)))))),
       el('span', { class: 'mo-side' }, el('b', {}, dollars(b.cents))))));
-    // Its category (owner, 2026-12-14): sorted automatically; a money editor can move it, and "Automatic" puts it back.
-    const canMove = me.current.permissions.includes('financials.edit');
-    const move = canMove && el('label', { class: 'sup-cat' }, 'Category', el('select', { onchange: async (e) => {
-      try {
-        await api('PUT', '/api/suppliers/category', { key: x.key, name: x.name, category: e.target.value });
-        toast(e.target.value ? `${x.name} moved to ${e.target.value}` : `${x.name} sorted automatically`);
-        await itemsScreen(me);
-      } catch (err) { toast(err.message); }
-    } }, el('option', { value: '' }, 'Automatic'), data.categories.map((c) => el('option', { value: c, selected: x.categoryChosen && x.category === c }, c))));
-    return el('div', { class: 'item-group' }, row, el('div', { class: 'sup-open' }, move, totals('By job', x.byJob), totals('By category', x.byCategory), buys));
+    return el('div', { class: 'item-group' }, row, el('div', { class: 'sup-open' }, totals('By job', x.byJob), totals('By category', x.byCategory), buys));
   };
-  // Suppliers by category (owner, 2026-12-14: Hotels, Permit Fees...): one button per category with what was spent,
-  // always in view; the list under it is grouped by category, each heading with its total.
-  const categoryTotals = data.categories.map((c) => ({ c, cents: data.suppliers.filter((x) => x.category === c).reduce((t, x) => t + x.spentCents, 0), n: data.suppliers.filter((x) => x.category === c).length })).filter((t) => t.n > 0);
-  const categoryChips = () => el('div', { class: 'chips sup-chips', role: 'group', 'aria-label': 'Supplier categories' },
-    [{ c: '', cents: data.suppliers.reduce((t, x) => t + x.spentCents, 0), n: data.suppliers.length }, ...categoryTotals].map((t) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String((itemsView.category ?? '') === t.c), onclick: () => { itemsView.category = t.c; draw(); } }, `${t.c || 'All'} · ${whole(t.cents)}`)));
-  const supplierGroups = (shown) => data.categories.flatMap((c) => {
-    const inIt = shown.filter((x) => x.category === c);
-    if (inIt.length === 0) return [];
-    return [el('div', { class: 'sup-head', role: 'heading', 'aria-level': '3' }, el('b', {}, c), el('span', { class: 'meta' }, `${inIt.length} · ${whole(inIt.reduce((t, x) => t + x.spentCents, 0))}`)), ...inIt.map(supplierRow)];
-  });
   const draw = () => {
     const q = itemsView.query.trim().toLowerCase();
     const rows = itemsView.tab === 'items'
       ? data.items.filter((i) => !q || `${i.name} ${i.lastSupplier}`.toLowerCase().includes(q)).map(itemRow)
-      : supplierGroups(data.suppliers.filter((x) => (!q || `${x.name} ${x.category}`.toLowerCase().includes(q)) && (!itemsView.category || x.category === itemsView.category)));
+      : data.suppliers.filter((x) => (!q || `${x.name} ${x.category}`.toLowerCase().includes(q)) && (!itemsView.category || x.category === itemsView.category)).map(supplierRow);
     list.replaceChildren(
-      itemsView.tab === 'suppliers' ? categoryChips() : '',
       rows.length > 0 ? el('section', { class: 'card mo-list', 'aria-label': itemsView.tab === 'items' ? 'Items' : 'Suppliers' }, rows) : el('p', { class: 'meta' }, itemsView.tab === 'items' ? 'No items yet.' : 'No suppliers yet.'),
     );
   };
+  // Suppliers by category (owner, 2026-12-14): a filter icon beside the camera, not a row of buttons; each choice
+  // says what was spent with that category's suppliers.
+  const spent = (list) => whole(list.reduce((t, x) => t + x.spentCents, 0));
+  const categoryFilter = () => filterIcon('Filter by category', [['', `All categories · ${spent(data.suppliers)}`], ...data.categories.filter((c) => data.suppliers.some((x) => x.category === c)).map((c) => [c, `${c} · ${spent(data.suppliers.filter((x) => x.category === c))}`])], itemsView.category ?? '', (v) => { itemsView.category = v; itemsScreen(me); });
   const seg = (tab, words) => el('button', { type: 'button', class: 'db-seg', 'aria-pressed': String(itemsView.tab === tab), onclick: () => { itemsView.tab = tab; itemsScreen(me); } }, words);
   const search = el('input', { type: 'search', 'aria-label': itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', placeholder: itemsView.tab === 'items' ? 'Search items' : 'Search suppliers', value: itemsView.query, oninput: (e) => { itemsView.query = e.target.value; draw(); } });
-  show(header('Items', me), nav('money'), moneyTabs('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), el('span', { class: 'search-wrap items-search' }, search, rx && rx.picker, rx && iconButton('camera', 'Add items from a receipt', { class: 'items-cam', onclick: rx.open })), list));
+  show(header('Items', me), nav('money'), moneyTabs('items'), el('main', { class: 'main' }, el('div', { class: 'db-period two', role: 'group', 'aria-label': 'Show' }, seg('items', 'Items'), seg('suppliers', 'Suppliers')), el('span', { class: 'search-wrap items-search' }, search, itemsView.tab === 'suppliers' && categoryFilter(), rx && rx.picker, rx && iconButton('camera', 'Add items from a receipt', { class: 'items-cam', onclick: rx.open })), list));
   draw();
 }
 
@@ -10789,7 +10799,8 @@ async function statementScreen(me, id) {
     const recount = () => {
       const used = [...rows.querySelectorAll('input[name="share"]')].reduce((t, i) => t + (Number.isFinite(cents(i.value)) ? cents(i.value) : 0), 0);
       const rest = Math.abs(l.amountCents) - used;
-      left.textContent = rest === 0 ? 'Adds up to the deposit' : `${dollars(Math.abs(rest))} ${rest > 0 ? 'left to assign' : 'too much'}`;
+      // The real figures (owner, 2026-12-14): what the parts come to, against the line's own amount.
+      left.textContent = `${dollars(used)} of ${dollars(Math.abs(l.amountCents))}${rest === 0 ? ' · adds up' : ` · ${dollars(Math.abs(rest))} ${rest > 0 ? 'left' : 'too much'}`}`;
       left.classList.toggle('flag', rest !== 0);
     };
     const addRow = (projectId = '', amount = '') => {
@@ -10811,6 +10822,8 @@ async function statementScreen(me, id) {
       if (splitting.on) rows.querySelector('select')?.focus();
     } }, splitting.on ? 'One job' : 'Split');
     for (const p of l.splits) addRow(p.projectId, (Math.abs(p.cents) / 100).toFixed(2));
+    // Split sits with the line's tags, beside "Not in QuickBooks" (owner, 2026-12-14), not squeezed next to the job.
+    if (editing) chips.append(toggleSplit);
     const editor = editing && el(
       'form',
       {
@@ -10840,7 +10853,7 @@ async function statementScreen(me, id) {
         l.qbPaymentId && el('option', { value: l.qbPaymentId, selected: true }, [l.qbPayee || l.qbCategory, 'matched'].filter(Boolean).join(' · ')),
         l.candidates.map((c) => el('option', { value: c.id }, [c.payee || c.category, day(c.txnDate), c.docNumber && `#${c.docNumber}`].filter(Boolean).join(' · '))),
       ),
-      el('div', { class: 'split-job' }, oneJob, toggleSplit),
+      oneJob,
       el('input', { name: 'category', 'aria-label': 'Category', placeholder: 'Category', maxlength: 80, list: 'recon-categories', value: l.category, autocomplete: 'off' }),
       splitBox,
       el('input', { name: 'note', 'aria-label': 'Note', placeholder: 'Note', maxlength: 200, value: l.note, autocomplete: 'off' }),

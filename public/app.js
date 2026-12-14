@@ -1249,6 +1249,7 @@ async function route() {
     if (section === 'clients') return await clientsScreen(me);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
     if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
+    if (section === 'jobs' && id && action === 'dropbox') return await jobDropboxPage(me, id);
     if (section === 'jobs' && id && action === 'docs' && sub) return await documentScreen(me, id, sub);
     if (section === 'jobs' && id && action === 'bids' && sub) return await bidPackageScreen(me, id, sub);
     if (section === 'jobs' && id && action === 'subcontract' && sub) return await subcontractScreen(me, id, sub);
@@ -8000,11 +8001,111 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
       await reload();
     } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
   } });
+  // Dropbox (owner, 2026-12-14): the job's Dropbox folder, or the way to link one and bring files in; a tap opens the
+  // job's Dropbox page. Shown where the company has Dropbox connected, to people who run jobs.
+  const dropboxLine = el('div', { class: 'dbx-line', hidden: true });
+  if (can('projects.edit')) {
+    api('GET', '/api/dropbox/linked').then((linked) => {
+      if (!linked.connected) return;
+      dropboxLine.hidden = false;
+      dropboxLine.replaceChildren(
+        el('a', { class: 'row-link dbx-open', href: `#/jobs/${job.id}/dropbox` }, el('span', { class: 'mo-words' }, el('b', {}, 'Dropbox'), el('small', {}, job.dropboxFolder || 'Link a folder or add files from Dropbox'))),
+        job.dropboxFolder && iconButton('refresh', 'Bring in new files from Dropbox', { onclick: async (e) => {
+          const button = e.currentTarget;
+          button.disabled = true;
+          try {
+            const out = await api('POST', `/api/projects/${job.id}/dropbox/sync`);
+            toast(out.added ? `${out.added} ${out.added === 1 ? 'file' : 'files'} brought in from Dropbox` : 'Nothing new in Dropbox');
+            if (out.added) await reload();
+          } catch (err) { problem.replaceChildren(notice(err.message, 'error')); } finally { button.disabled = false; }
+        } }));
+    }, () => {});
+  }
   // The plus sits beside the filter at the top (owner, 2026-12-12), so adding photos never means scrolling past the list.
   return el('section', { class: 'card files-card', 'aria-label': 'Files' },
     el('div', { class: 'search-wrap' }, search, into() && picker, into() && iconButton('plus', 'Add files', { class: 'files-add', onclick: () => picker.click() }), slot),
+    dropboxLine,
     problem,
     list);
+}
+
+/**
+ * A job's Dropbox page (#/jobs/<id>/dropbox, owner 2026-12-14: "Bring files in, Link a job folder, Use my folder
+ * names"). Browse the company Dropbox (GET /api/dropbox/browse), tick files and add them to the job with a label
+ * (POST /api/projects/:id/dropbox/import), or make the folder being shown the job's own folder (PUT
+ * /api/projects/:id/dropbox-folder): what is in it comes in sorted by sub-folder, later additions come in daily or on
+ * Sync, and the job's new files go into it under their label's name (src/services/dropbox.js). People who run jobs only.
+ */
+const dropboxView = {};
+async function jobDropboxPage(me, id) {
+  const can = (p) => me.current.permissions.includes(p);
+  if (!can('projects.edit')) return go(`#/jobs/${id}`);
+  const job = await api('GET', `/api/projects/${id}`);
+  const back = { href: `#/jobs/${id}`, label: job.name };
+  pageTab[`job:${id}`] = 'files';
+  const view = (dropboxView[id] ??= { path: job.dropboxFolder ?? '', chosen: new Map() });
+  const redraw = () => jobDropboxPage(me, id);
+  const problem = el('div', {});
+  let at;
+  let labels = [];
+  try {
+    [at, labels] = await Promise.all([api('GET', `/api/dropbox/browse?path=${encodeURIComponent(view.path)}`), api('GET', '/api/file-labels')]);
+  } catch (err) {
+    if (err.code === 'dropbox_not_found' && view.path) { view.path = ''; return redraw(); }
+    return show(header('Dropbox', me, back), nav('jobs'), el('main', { class: 'main narrow' }, notice(err.message, 'error')));
+  }
+  const goTo = (path) => { view.path = path; view.chosen.clear(); redraw(); };
+  const allowed = (l) => (l.access === 'job' ? true : l.access === 'office' ? can('projects.edit') : can('financials.edit'));
+  const usable = labels.filter(allowed);
+  // The label new files get: the sub-folder's own name when it matches one (Plans, Permits...), else Other or the first.
+  const here = at.path.split('/').at(-1)?.toLowerCase() ?? '';
+  const guess = usable.find((l) => l.name.toLowerCase() === here) ?? usable.find((l) => l.legacyFolder === 'other') ?? usable[0];
+  const label = el('select', { 'aria-label': 'Label for the files' }, usable.map((l) => el('option', { value: l.id, selected: l === guess }, l.name)));
+  const count = () => view.chosen.size;
+  const addButton = el('button', { type: 'button', class: 'primary', disabled: count() === 0, onclick: async () => {
+    addButton.disabled = true;
+    try {
+      const out = await api('POST', `/api/projects/${id}/dropbox/import`, { files: [...view.chosen.values()], labelIds: [label.value] });
+      view.chosen.clear();
+      toast(`${out.added} ${out.added === 1 ? 'file' : 'files'} added to ${job.name}${out.skipped.length ? ` · ${out.skipped.length} skipped` : ''}`);
+      if (out.skipped.length) problem.replaceChildren(notice(out.skipped.map((s) => `${s.name}: ${s.why}`).join(' · ')));
+      await redraw();
+    } catch (err) { problem.replaceChildren(notice(err.message, 'error')); addButton.disabled = false; }
+  } }, count() ? `Add ${count()} ${count() === 1 ? 'file' : 'files'}` : 'Add files');
+  const link = async (path) => {
+    try {
+      const out = await api('PUT', `/api/projects/${id}/dropbox-folder`, { path });
+      toast(path ? `Linked · ${out.added} ${out.added === 1 ? 'file' : 'files'} brought in` : 'Dropbox folder unlinked');
+      await redraw();
+    } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+  };
+  // Where we are: Dropbox › Jobs › UPS 8157, each part a way back up.
+  const parts = at.path ? at.path.split('/').slice(1) : [];
+  const crumbs = el('nav', { class: 'dbx-crumbs', 'aria-label': 'Dropbox folders' },
+    el('button', { type: 'button', class: 'link', onclick: () => goTo('') }, 'Dropbox'),
+    parts.flatMap((p, i) => [el('span', { class: 'meta', 'aria-hidden': 'true' }, '/'), i === parts.length - 1 ? el('b', {}, p) : el('button', { type: 'button', class: 'link', onclick: () => goTo(`/${parts.slice(0, i + 1).join('/')}`) }, p)]));
+  const linkedHere = job.dropboxFolder && job.dropboxFolder.toLowerCase() === at.path.toLowerCase();
+  const folderCard = el('section', { class: 'card dbx-job', 'aria-label': 'This job\'s Dropbox folder' },
+    el('div', { class: 'dbx-head' }, el('span', { class: 'mo-words' }, el('b', {}, 'Job folder'), el('small', {}, job.dropboxFolder || 'Not linked yet')),
+      job.dropboxFolder && el('button', { type: 'button', class: 'link', onclick: () => { if (confirm('Unlink this Dropbox folder from the job? Files already in either place stay.')) link(''); } }, 'Unlink')),
+    at.path && !linkedHere && el('button', { type: 'button', onclick: () => { if (confirm(`Use ${at.path} as this job's folder? Its files come into the job, and the job's new files go there.`)) link(at.path); } }, `Use ${parts.at(-1)} for this job`));
+  const rows = [
+    ...at.folders.map((f) => el('button', { type: 'button', class: 'mo-row row-link dbx-row', onclick: () => goTo(f.path) }, el('span', { class: 'mo-words' }, el('b', {}, f.name), el('small', {}, 'Folder')))),
+    ...at.files.map((f) => {
+      const box = el('input', { type: 'checkbox', disabled: !f.addable, checked: view.chosen.has(f.id), 'aria-label': `Choose ${f.name}`, onchange: (e) => {
+        if (e.target.checked) view.chosen.set(f.id, { id: f.id, name: f.name, path: f.path }); else view.chosen.delete(f.id);
+        addButton.disabled = count() === 0;
+        addButton.textContent = count() ? `Add ${count()} ${count() === 1 ? 'file' : 'files'}` : 'Add files';
+      } });
+      return el('label', { class: `mo-row dbx-row${f.addable ? '' : ' off'}` }, box, el('span', { class: 'mo-words' }, el('b', {}, f.name), el('small', {}, f.addable ? `${Math.max(1, Math.round(f.size / 1024))} KB` : 'Not a PDF, photo, Excel, Word or CSV file, or over 25 MB')));
+    }),
+  ];
+  show(header('Dropbox', me, back), nav('jobs'), el('main', { class: 'main narrow' },
+    folderCard,
+    problem,
+    crumbs,
+    at.files.some((f) => f.addable) && el('div', { class: 'dbx-add' }, el('label', {}, 'Label', label), addButton),
+    el('section', { class: 'card mo-list', 'aria-label': at.path || 'Dropbox' }, rows.length ? rows : el('p', { class: 'empty' }, 'This folder is empty.'))));
 }
 
 /**

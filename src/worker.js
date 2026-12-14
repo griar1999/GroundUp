@@ -49,7 +49,7 @@ import { createTextCodes } from './auth/text-codes.js';
 import { createWorkos } from './auth/workos.js';
 import { poolDb } from './db/postgres.js';
 import { createConnectors } from './services/connections.js';
-import { copyAll } from './services/dropbox.js';
+import { copyAll, pullAll as pullDropboxFolders } from './services/dropbox.js';
 import { importAll } from './services/sheets.js';
 import { runScheduleDrafts } from './services/schedulemail.js';
 import { createReader } from './services/receipts.js';
@@ -96,6 +96,8 @@ export default {
       console.log(`Schedule e-mails drafted: ${await runScheduleDrafts({ db, connectors: createConnectors(env) })}`);
       // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.
       // Job files still waiting for their Dropbox copy (turned on later, or Dropbox was unreachable).
+      // Jobs tied to a Dropbox folder: what was added there comes in first, so it is not copied back.
+      console.log(`Files brought in from Dropbox: ${await pullDropboxFolders({ db, connectors: createConnectors(env), files: r2Storage(env.FILES) })}`);
       console.log(`Files copied to Dropbox: ${await copyAll({ db, connectors: createConnectors(env), files: r2Storage(env.FILES) })}`);
       // Check registers kept in Google Sheets are read in daily too.
       console.log(`Checks read from Google Sheets: ${await importAll({ db, connectors: createConnectors(env) })}`);

@@ -56,7 +56,7 @@ const LABEL_FIELDS = [
 const PROJECT_COLUMNS = `
   p.id, p.job_number AS "jobNumber", p.name, p.client_name AS "clientName", p.client_id AS "clientId", p.address,
   p.city, p.state, p.zip, p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone", p.client_phone AS "clientPhone", p.client_email AS "clientEmail", p.client_pm_email AS "clientPmEmail", p.group_id AS "groupId", p.phase_id AS "phaseId", p.type_id AS "typeId",
-  p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
+  p.signature_status_id AS "signatureStatusId", to_char(p.start_date, 'YYYY-MM-DD') AS "startDate", p.dropbox_folder AS "dropboxFolder",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate", to_char(p.awarded_on, 'YYYY-MM-DD') AS "awardedOn", to_char(p.walkthrough_date, 'YYYY-MM-DD') AS "walkthroughDate",
   p.notes, p.archived_at IS NOT NULL AS archived,
   -- Tabs this job leaves out (0063).

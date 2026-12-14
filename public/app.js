@@ -132,7 +132,60 @@ class ApiError extends Error {
   }
 }
 
-async function api(method, path, body) {
+// --- Data layer: each piece of data is asked for once (owner, 2026-12-14) -------------------------------------------
+// Screens ask api('GET', ...) for what they draw. The answer is kept and handed to every later screen that asks for
+// the same address, so moving between screens, opening a job again or redrawing after a tap costs no request, and two
+// screens asking at the same moment share one request. What is kept is thrown away:
+//   * after any change (POST, PUT, PATCH, DELETE), whether it worked or not, so the next screen shows the result.
+//     A change that only touches one area names it ({ forget: '/api/mail' }), so the minute-by-minute mail sync does
+//     not make every other screen load again;
+//   * when it is more than 2 minutes old, the next time a screen needs it, so other people's changes show even in a
+//     window left open all day (moving between screens within that time costs nothing);
+//   * on pull-to-refresh, and on coming back to the window after 5 minutes away;
+//   * on reload, sign-out or switching company (the company is part of what is kept, so companies never mix).
+// { fresh: true } asks the server again (the mail badge, which counts new mail once a minute). Each screen gets its
+// own copy (structuredClone), so a screen that changes what it was given cannot change another screen's data.
+const kept = new Map(); // key -> { at, answer: Promise }
+const KEEP_MS = 2 * 60 * 1000;
+/** Throws away kept answers: all of them, or those whose address starts with `prefix`. */
+function forget(prefix = '') {
+  for (const key of kept.keys()) if (key.split(' ')[1].startsWith(prefix)) kept.delete(key);
+}
+const AWAY_MS = 5 * 60 * 1000;
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > AWAY_MS) {
+    forget();
+    // The screen in front is drawn again with today's data, unless something is being typed into it.
+    if (canRefresh()) redraw();
+  }
+});
+
+async function api(method, path, body, { fresh = false, forget: area = '' } = {}) {
+  if (method !== 'GET') {
+    try {
+      return await request(method, path, body);
+    } finally {
+      forget(area);
+    }
+  }
+  const key = `${localStorage.getItem(COMPANY_KEY) ?? ''} ${path}`;
+  const hit = kept.get(key);
+  if (fresh || !hit || Date.now() - hit.at > KEEP_MS) {
+    const entry = { at: Date.now(), answer: request(method, path, body) };
+    kept.set(key, entry);
+    // A failed answer is not kept: the next screen asks again.
+    entry.answer.catch(() => { if (kept.get(key) === entry) kept.delete(key); });
+  }
+  return structuredClone(await kept.get(key).answer);
+}
+
+/** Sends a file (raw bytes, not JSON) and then throws away kept answers, like any other change (see the data layer). */
+const upload = (url, init) => fetch(url, init).finally(() => forget());
+
+/** One request to the server, with the company and one retry for a dropped connection. */
+async function request(method, path, body) {
   const headers = { accept: 'application/json' };
   const companyId = localStorage.getItem(COMPANY_KEY);
   if (companyId) headers['x-company-id'] = companyId;
@@ -833,7 +886,7 @@ function mailItem(active) {
   const show = () => { badge.textContent = String(mailBadge.unread); badge.hidden = mailBadge.unread === 0; };
   if (Date.now() - mailBadge.at > 60000) {
     mailBadge.at = Date.now();
-    api('GET', '/api/mail/count').then((got) => { mailBadge.unread = got.unread; show(); }, () => {});
+    api('GET', '/api/mail/count', undefined, { fresh: true }).then((got) => { mailBadge.unread = got.unread; show(); }, () => {});
   }
   return el('a', { class: 'menu-item', href: '#/mail', 'aria-current': active === 'mail' ? 'page' : null }, icon('mail'), el('span', {}, 'Mail'), badge);
 }
@@ -1204,20 +1257,23 @@ async function route() {
 }
 
 // Picking up a new version. Tectura is one page that people leave open for days (often as an installed window), so
-// without this they keep running the code from whenever they opened it. The page asks, at most every two minutes,
-// whether /app.js has changed (its ETag) and, once it has, reloads at the next safe moment: when the person moves
-// to another screen, or comes back to the window with nothing open or being typed. The address is kept, so they
-// land where they were going.
-const version = { tag: null, checked: 0, stale: false };
-async function checkVersion() {
-  if (version.stale || Date.now() - version.checked < 120000) return;
+// without this they keep running the code from whenever they opened it. One check, at most every two minutes (pull-to-
+// refresh asks at once): have the app's own files changed (their ETags)? Once they have, the page reloads at the next
+// safe moment: when the person moves to another screen, or comes back to the window with nothing open or being typed.
+// The address is kept, so they land where they were going. The statement reader and the plan viewer are loaded on
+// demand, but a change to them must reload the page too.
+const APP_FILES = ['/app.js', '/styles.css', '/statement-pdf.js', '/plan-viewer.js'];
+const version = { tags: null, checked: 0, stale: false };
+async function checkVersion(now = false) {
+  if (version.stale || (!now && Date.now() - version.checked < 120000)) return version.stale;
   version.checked = Date.now();
-  try {
-    const tag = (await fetch('/app.js', { method: 'HEAD', cache: 'no-store' })).headers.get('etag');
-    if (!tag) return;
-    if (version.tag === null) version.tag = tag;
-    else if (tag !== version.tag) version.stale = true;
-  } catch { /* offline: ask again later */ }
+  const tags = await Promise.all(APP_FILES.map((f) => fetch(f, { method: 'HEAD', cache: 'no-store' }).then((r) => r.headers.get('etag') ?? '', () => '')));
+  // A file that did not answer (offline) proves nothing: ask again later.
+  if (tags.includes('')) return false;
+  const joined = tags.join('|');
+  if (version.tags === null) version.tags = joined;
+  else if (joined !== version.tags) version.stale = true;
+  return version.stale;
 }
 checkVersion();
 window.addEventListener('hashchange', () => {
@@ -1227,9 +1283,8 @@ window.addEventListener('hashchange', () => {
 });
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState !== 'visible') return;
-  await checkVersion();
   const busy = document.querySelector('dialog[open]') || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
-  if (version.stale && !busy) location.reload();
+  if (await checkVersion() && !busy) location.reload();
 });
 
 // --- Pull down to refresh ------------------------------------------------------
@@ -1259,28 +1314,13 @@ function canRefresh() {
   return !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
 }
 
-// The app's own files as this page loaded them, by their ETags. Refresh compares them with what the server holds now:
-// after a publish they differ, and the page reloads so the new version shows (the installed app has no browser reload
-// button, and redrawing alone only reloads the data). Asset responses revalidate (max-age=0), so a reload is enough.
-// The statement reader and the plan viewer are loaded on demand, but a change to them must reload the page too.
-const APP_FILES = ['/app.js', '/styles.css', '/statement-pdf.js', '/plan-viewer.js'];
-const fileTags = () => Promise.all(APP_FILES.map((f) => fetch(f, { method: 'HEAD', cache: 'no-store' }).then((r) => r.headers.get('etag') ?? '', () => ''))).then((tags) => tags.join('|'));
-const loadedTags = fileTags();
-async function newVersion() {
-  const [then, now] = await Promise.all([loadedTags, fileTags()]);
-  return Boolean(then && now && then !== now && !now.split('|').includes(''));
-}
-
-// Coming back to the window after a publish: the new version loads by itself, unless something is being typed.
-document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible' && canRefresh() && await newVersion()) location.reload();
-});
-
 async function pullRefresh() {
   refreshing = true;
   puller.classList.add('spin');
   try {
-    if (await newVersion()) { location.reload(); return; }
+    if (await checkVersion(true)) { location.reload(); return; }
+    // A pull asks the server again for everything on the screen.
+    forget();
     await redraw();
   } finally {
     refreshing = false;
@@ -1398,23 +1438,11 @@ function daysBetween(from, to) {
   return Math.round((utc(to) - utc(from)) / 86400000);
 }
 
-function dateRange(job) {
-  if (job.startDate && job.endDate) return `${day(job.startDate)} – ${day(job.endDate)}`;
-  if (job.startDate) return `Starts ${day(job.startDate)}`;
-  if (job.endDate) return `Due ${day(job.endDate)}`;
-  return '';
-}
-
 /** The company's labels of one kind (group, phase, type, signature, step), in order. */
 const ofKind = (labels, kind) => labels.filter((l) => l.kind === kind);
 /** Labels as the choices of a dropdown: A to Z, numbers by value ("15% Received" before "100% Received"). Lists on screen keep the order set in Settings. */
 const byLabel = (list) => [...list].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
 const labelById = (labels, id) => labels.find((l) => l.id === id);
-
-/** A label shown as a colored dot and its name. */
-function labelChip(label) {
-  return label && el('span', { class: 'chip with-dot' }, dot(label.color), label.label);
-}
 
 // --- Icons --------------------------------------------------------------------
 // UI standard: actions are small icons; only Save and Cancel are word buttons.
@@ -1503,34 +1531,10 @@ function filterIcon(label, options, value, onPick) {
   return el('span', { class: `icon-btn pick-over filter-pick${value !== options[0]?.[0] ? ' on' : ''}`, title: label }, icon('filter'), pick);
 }
 
-/** A label chip tinted with the label's own color, as on the board. */
-function tintChip(label) {
-  if (!label) return null;
-  const node = el('span', { class: 'chip tint' }, label.label);
-  // 8-digit hex = the color at low strength, so dark text stays readable on it.
-  if (PHASE_COLOR.test(label.color ?? '')) {
-    node.style.background = `${label.color}33`;
-    node.style.borderColor = `${label.color}66`;
-  }
-  return node;
-}
-
 /** A thin bar: how much of something is done. Text beside it says the same,
     so the bar is decoration for a screen reader. */
 function bar(value, max) {
   return el('progress', { class: 'bar', value: String(Math.min(value, max)), max: String(max || 1), 'aria-hidden': 'true' });
-}
-
-/** The step strip on a card: one segment per step; done, the one in hand, the rest. */
-function stepStrip(done, total) {
-  // Past a dozen steps the segments get too thin to read, so the strip scales down.
-  const shown = Math.min(total, 12);
-  const doneShown = total > 12 ? Math.round((done / total) * 12) : done;
-  return el(
-    'span',
-    { class: 'strip', role: 'img', 'aria-label': `${done} of ${total} steps done` },
-    Array.from({ length: shown }, (_, i) => el('span', { class: i < doneShown ? 'seg done' : i === doneShown ? 'seg now' : 'seg' })),
-  );
 }
 
 // On a job's Money tab a billed line waited on for longer than this many days says so in its
@@ -2140,23 +2144,6 @@ function cardDrag(node, job, move) {
     window.addEventListener('pointerup', end);
     window.addEventListener('pointercancel', end);
   });
-}
-
-/** How far a contract is, from its signature label: 'yes' signed, 'sent' out for signature, 'no' otherwise ("CA - Pending", not sent, not set). */
-function signState(label) {
-  const text = (label ?? '').toLowerCase();
-  if (/sign|executed/.test(text) && !/un-?signed|not signed/.test(text)) return 'yes';
-  if (/sent/.test(text) && !/not sent|unsent/.test(text)) return 'sent';
-  return 'no';
-}
-
-/** The share of a job that is paid, 0-100: the percent in the payment label ("50% Received"), else what was received of the contract. */
-function payShare(label, money) {
-  const named = /(\d{1,3})\s*%/.exec(label ?? '');
-  if (named) return Math.min(Number(named[1]), 100);
-  if (/^(paid|paid in full|received)$/i.test((label ?? '').trim())) return 100;
-  if (money?.contractAmountCents > 0) return Math.min(Math.round((money.receivedCents / money.contractAmountCents) * 100), 100);
-  return 0;
 }
 
 /** The job's name on its card, for people who may edit jobs: a tap turns it into a box; Enter or leaving the box saves (PATCH /api/projects/:id), Escape gives up. */
@@ -6289,7 +6276,6 @@ async function bidScreen() {
   page(head, v.bid && el('section', { class: 'card' }, el('span', { class: 'banner ok' }, `Bid sent ${moment(v.bid.submittedAt)} · ${dollars(v.bid.totalCents)}`)), el('section', { class: 'card' }, f, decline));
 }
 
-
 // --- RFIs (0059) -----------------------------------------------------------------------------------------------------
 // A job's RFIs tab (people who run jobs, projects.edit): numbered questions about the plans, who asked, the sheet,
 // who it waits on, and the answer. Reads and writes /api/projects/:id/rfis, /api/rfis/* (src/services/rfis.js).
@@ -6555,7 +6541,7 @@ async function sendPackage(path, file, { company = true } = {}) {
   const companyId = company && localStorage.getItem(COMPANY_KEY);
   if (companyId) headers['x-company-id'] = companyId;
   let res;
-  try { res = await fetch(`${path}${path.includes('?') ? '&' : '?'}name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file }); } catch {
+  try { res = await upload(`${path}${path.includes('?') ? '&' : '?'}name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file }); } catch {
     throw new ApiError(0, 'offline', 'Tectura could not be reached. Check your connection and try again.');
   }
   const data = await res.json().catch(() => null);
@@ -7255,7 +7241,7 @@ async function readReceipt(path, photo = null) {
     const headers = { accept: 'application/json', 'content-type': 'application/octet-stream' };
     const companyId = localStorage.getItem(COMPANY_KEY);
     if (companyId) headers['x-company-id'] = companyId;
-    const res = await fetch(path, { method: 'POST', headers, body: photo });
+    const res = await upload(path, { method: 'POST', headers, body: photo });
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error(data?.message ?? 'The receipt could not be read.');
     return data;
@@ -7561,7 +7547,7 @@ async function uploadFile(path, folder, file, labelIds = null) {
   let res;
   try {
     const where = labelIds ? `labels=${labelIds.map(encodeURIComponent).join(',')}` : `folder=${encodeURIComponent(folder)}`;
-    res = await fetch(`${path}?${where}&name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file });
+    res = await upload(`${path}?${where}&name=${encodeURIComponent(file.name)}`, { method: 'POST', headers, body: file });
   } catch {
     throw new ApiError(0, 'offline', 'Tectura could not be reached. Check your connection and try again.');
   }
@@ -7724,7 +7710,7 @@ async function makeThumb(blob) {
 /** Saves a photo's preview on the server (kept only if it has none). Failing here only means a slower first view. */
 async function saveThumb(fileId, blob) {
   const thumb = await makeThumb(blob);
-  await fetch(`/api/files/${fileId}/thumb`, { method: 'PUT', headers: { ...withCompany(), 'content-type': 'application/octet-stream' }, body: thumb }).catch(() => {});
+  await upload(`/api/files/${fileId}/thumb`, { method: 'PUT', headers: { ...withCompany(), 'content-type': 'application/octet-stream' }, body: thumb }).catch(() => {});
   return thumb;
 }
 
@@ -8412,7 +8398,7 @@ function logoRow(company, isOwner, reload) {
     const headers = { accept: 'application/json', 'content-type': 'application/octet-stream' };
     const companyId = localStorage.getItem(COMPANY_KEY);
     if (companyId) headers['x-company-id'] = companyId;
-    const res = await fetch('/api/company/logo', { method: 'PUT', headers, body: file });
+    const res = await upload('/api/company/logo', { method: 'PUT', headers, body: file });
     if (!res.ok) throw new Error((await res.json().catch(() => null))?.message ?? 'The logo could not be saved.');
   };
   // At most 600 pixels on its longer side: plenty for an invoice, and well under the 1 MB limit.
@@ -8698,7 +8684,6 @@ function periodBar(p, onChange, units = ['month', 'quarter', 'ytd', 'year', 'all
   return el('div', { class: 'card pb', role: 'group', 'aria-label': 'Period' }, kinds, el('div', { class: 'pb-step' }, p.unit !== 'custom' && arrow(-1), label, p.unit !== 'custom' && arrow(1)));
 }
 
-
 /** How the chosen period reads (the Reports headings and downloads use it). */
 function periodWords() {
   return periodLabel(reportsView.period);
@@ -8854,7 +8839,6 @@ function reportFilters(labels, redraw) {
   );
 }
 
-
 /** Saves a report as a .csv file, which Excel and Google Sheets open. Made in the browser; nothing is stored. */
 function downloadCsv(title, lines) {
   const cell = (v) => `"${String(v ?? '').replaceAll('"', '""')}"`;
@@ -8912,16 +8896,6 @@ async function reportsScreen(me, key) {
  * decides. Jobs that are over (archived, or a closed/completed status or
  * phase) are left out of Late, so finished jobs' old steps do not bury live work.
  */
-// Bookkeeping category names are long ("Supplies & Materials", "Payroll Expense"); the Dashboard
-// card is narrow, so each is shown as one word. Names that mean the same thing share a word and
-// are added together there. The Reports screen keeps the full names.
-const CATEGORY_WORDS = [[/labou?r/i, 'Labor'], [/payroll|wages|salar/i, 'Payroll'], [/material|suppl/i, 'Material'], [/equip|tool/i, 'Equipment'], [/sub.?contract/i, 'Subs'], [/travel|airfare|hotel|lodging/i, 'Travel'], [/meal|food/i, 'Meals'], [/permit|licen/i, 'Permits'], [/insur/i, 'Insurance'], [/fuel|gas|vehicle|auto|truck/i, 'Vehicle'], [/rent|lease/i, 'Rent'], [/tax/i, 'Taxes']];
-function oneWord(category) {
-  const hit = CATEGORY_WORDS.find(([test]) => test.test(category));
-  if (hit) return hit[1];
-  // Otherwise the first word of the last part ("Office:Phone Expense" -> "Phone").
-  return category.split(':').pop().trim().split(/[\s&/,-]+/)[0] || 'Other';
-}
 
 // The Dashboard's money period: one month ('2026-12'), the year so far or last year.
 // Kept while the app is open so coming back to the Dashboard shows the same period.
@@ -10285,7 +10259,6 @@ async function connectionScreen(me, provider) {
   );
 }
 
-
 /**
  * Settings > Connections > Plaid: the bank feed (owner, 2026-12-12; src/services/plaid.js). "Connect a bank" opens
  * Plaid Link, Plaid's own window loaded from cdn.plaid.com (allowed for scripts and frames in public/_headers), where
@@ -11207,7 +11180,7 @@ async function mailScreen(me, id) {
     syncing = true;
     try {
       for (let i = 0; i < 40 && list.isConnected; i += 1) {
-        const got = await api('POST', '/api/mail/sync');
+        const got = await api('POST', '/api/mail/sync', undefined, { forget: '/api/mail' });
         reading = got.more;
         // Only the first page is redrawn, and not while the person is searching or has paged back.
         if (!mailView.q && shown.length <= 50) await load();

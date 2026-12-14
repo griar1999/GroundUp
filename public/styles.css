@@ -2375,45 +2375,47 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
   .split-row select { grid-column: 1 / -1; }
 }
 
-/* Items: an item bought more than once opens in place to show each purchase (itemsScreen). */
-.item-open { cursor: pointer; }
-.item-open:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; border-radius: 8px; }
-.item-open > .icon { flex: 0 0 auto; align-self: center; color: var(--muted); }
-.item-buys { list-style: none; margin: 0 0 var(--sp-2); padding: 0 0 0 var(--sp-3); border-left: 2px solid var(--border); display: grid; gap: var(--sp-1); }
-.item-buys li { display: flex; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-1) 0; font-size: 14px; }
-.item-group:not(:last-child) { border-bottom: 1px solid var(--border); }
-.item-group > .mo-row { border-bottom: 0; }
-.item-buys a { color: var(--text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+/* Items > Suppliers search: the category filter sits just left of the camera, and the words stop before both. */
+.items-search .filter-pick { right: 48px; }
+.items-search:has(.filter-pick) > input[type="search"] { padding-right: 96px; }
 
-/* Items > Suppliers: an opened supplier (itemsScreen supplierRow): totals by job and category, then each purchase. */
-.sup-open { display: grid; gap: var(--sp-2); padding-bottom: var(--sp-2); }
-.sup-totals { display: grid; gap: var(--sp-1); }
-.sup-buy .mo-words { display: grid; gap: 2px; min-width: 0; }
-.sup-buy .mo-words small { overflow-wrap: anywhere; }
-.sup-items { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display: grid; gap: 2px; font-size: 14px; }
+/* Items and Suppliers (itemsScreen, supplierPage, itemPage): a row opens its own page; a supplier's row is
+   name | category (plain words, a tap opens the list) | total. Phones put the category under the name. */
+.row-link { color: inherit; text-decoration: none; cursor: pointer; }
+.row-link:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 8px; }
+.sup-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(8rem, 13rem) auto; align-items: center; gap: var(--sp-2); }
+.sup-open-link { display: block; min-width: 0; min-height: 40px; }
+.sup-end { display: flex; align-items: center; justify-content: flex-end; white-space: nowrap; }
+.sup-row > .mo-side { white-space: nowrap; }
+.sup-cat-text { display: inline-flex; align-items: center; min-height: 40px; color: var(--muted); font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.sup-cat-text.pick-over { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+@media (max-width: 560px) {
+  .sup-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+  .sup-row > .sup-cat-text { grid-row: 2; grid-column: 1 / -1; min-height: 32px; }
+}
+/* A supplier's or item's own page. */
+.sup-summary { display: grid; gap: var(--sp-1); }
+.sup-name { font-size: 18px; }
+.sup-total { font-size: 18px; }
+.sup-meta { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.buy-card { display: grid; gap: var(--sp-1); }
+.buy-card .meta a, .sup-summary a { color: var(--text); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.buy-desc { overflow-wrap: anywhere; }
+.sup-items { list-style: none; margin: var(--sp-1) 0 0; padding: var(--sp-2) 0 0; border-top: 1px solid var(--border); display: grid; gap: var(--sp-1); font-size: 14px; }
 .sup-items li { display: flex; justify-content: space-between; gap: var(--sp-2); }
 .sup-items li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .sup-items li > span:last-child { flex: 0 0 auto; text-align: right; }
 
-/* Items > Suppliers: name | category (editable, in the middle) | total. Phones put the category under the name. */
-.sup-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(10rem, 15rem) auto; align-items: center; gap: var(--sp-2); }
-.sup-toggle { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; min-height: 40px; min-width: 0; }
-.sup-toggle:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; border-radius: 8px; }
-.sup-end { display: inline-flex; align-items: center; gap: var(--sp-2); justify-content: flex-end; }
-.sup-end .icon { color: var(--muted); }
-select.sup-cat-inline { min-height: 40px; width: 100%; font-size: 14px; }
-@media (max-width: 560px) {
-  .sup-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .sup-row > .sup-cat-inline { grid-row: 2; grid-column: 1 / -1; }
+/* Every button reacts when pressed, across the app (owner, 2026-12-14): it shrinks a little and darkens while held.
+   `scale` (not `transform`) so controls already placed with a transform, like icons inside the search box, keep
+   their place. The whole row or card does the same when it is a link. No movement for people who ask for less. */
+button, .button, a.line, a.card, a.row-link, [role="button"], .icon-btn, .chip-btn, .filter, .tick, .pick-over, summary {
+  transition: scale 90ms ease, filter 120ms ease, background-color 120ms ease;
+  -webkit-tap-highlight-color: transparent;
 }
-.trail > .link { min-height: 32px; padding: 0 var(--sp-1); }
-.recon-edit select[name="job"][hidden] + input[name="category"] { grid-column: 1 / -1; }
-
-/* Job costs: the job's status and phase beside its name (jobCostsScreen jobTags). */
-.jk-who { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
-.jk-tags { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); }
-.jk-tags .chip { font-size: 13px; padding: 2px 10px; }
-/* Items > Suppliers search: the category filter sits just left of the camera, and the words stop before both. */
-.items-search .filter-pick { right: 48px; }
-.items-search:has(.filter-pick) > input[type="search"] { padding-right: 96px; }
-.sup-end, .sup-row > .mo-side { white-space: nowrap; }
+button:not(:disabled):active, .button:active, .icon-btn:active, .chip-btn:active, .filter:active, .tick:active, .pick-over:active, [role="button"]:active, summary:active { scale: 0.96; filter: brightness(0.9); }
+a.line:active, a.card:active, a.row-link:active, a.mo-row:active { scale: 0.99; background-color: var(--bg); }
+@media (prefers-reduced-motion: reduce) {
+  button:not(:disabled):active, .button:active, .icon-btn:active, .chip-btn:active, .filter:active, .tick:active, .pick-over:active, [role="button"]:active, summary:active, a.line:active, a.card:active, a.row-link:active, a.mo-row:active { scale: none; }
+}
+.sup-end > .mo-side, .sup-row > .mo-side { max-width: none; }

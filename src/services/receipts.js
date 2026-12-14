@@ -508,7 +508,7 @@ export async function directory(tx) {
     // Every time it was bought (owner, 2026-12-14: tap an item bought more than once to see when, for which job and at
     // what price). Newest first.
     const purchase = { date: l.date, supplier: l.supplier, projectId: l.projectId, jobName: l.jobName ?? '', qty: l.qty, unitCents: l.unitCents };
-    items.set(k, { ...item, name: l.description, times: item.times + 1, lastCents: l.unitCents, lastSupplier: l.supplier, lastDate: l.date, purchases: [purchase, ...item.purchases] });
+    items.set(k, { ...item, key: k, name: l.description, times: item.times + 1, lastCents: l.unitCents, lastSupplier: l.supplier, lastDate: l.date, purchases: [purchase, ...item.purchases] });
     const s = supplier(l.supplier);
     s.items.add(k);
     s.spentCents += Math.round(l.qty * l.unitCents);

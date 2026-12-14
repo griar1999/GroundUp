@@ -4396,8 +4396,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     const state = `${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${linkWords}${part}`;
     // The paper plane sends the line's invoice to the client: one that is
     // waiting for approval, or a new one for a line with no step (a change
-    // order). Sending one again is kept behind the pencil.
-    const canSend = canEdit && invoices && !p.receivedOn && !inBooks && p.amountCents > 0 && (invoice?.status !== 'sent' || isEditing);
+    // order). Sending one again is kept behind the pencil while its link still works; once the link has ended
+    // (cancelled or past 15 days) the plane shows by itself, as sending again is then the next step (owner, 2026-12-14).
+    const canSend = canEdit && invoices && !p.receivedOn && !inBooks && p.amountCents > 0 && (invoice?.status !== 'sent' || !invoice.linkLive || isEditing);
     const sendInvoice = canSend &&
       iconButton('send', invoice?.status === 'sent' ? `Send invoice ${invoice.number} again` : `Send the invoice for ${p.title}`, {
         onclick: () => {

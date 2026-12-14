@@ -28,6 +28,8 @@ const PEOPLE = {
   priya: { id: 'dev_priya', email: 'priya.pm@example.com', first_name: 'Priya', last_name: 'Manager' },
 };
 
+const devFactors = new Map();
+const devPending = new Map();
 const devWorkos = {
   authorizeUrl: ({ redirectUri, state }) => `/dev/sign-in?${new URLSearchParams({ redirect_uri: redirectUri, state })}`,
   async exchangeCode({ code }) {
@@ -35,7 +37,23 @@ const devWorkos = {
     if (!person) throw Object.assign(new Error('unknown dev person'), { status: 400, code: 'invalid_grant' });
     return { user: { ...person, email_verified: true }, accessToken: '', authenticationMethod: 'Passkey', impersonated: false };
   },
-  listAuthFactors: async () => [],
+  // Authenticator apps for the Security screen: any setup is confirmed by the code 123456.
+  listAuthFactors: async (userId) => devFactors.get(userId) ?? [],
+  async enrollAuthenticator(userId) {
+    const id = `dev_factor_${Date.now()}`;
+    devPending.set(`dev_ch_${id}`, { id, userId });
+    // A 1x1 white PNG stands in for the QR code.
+    return { factorId: id, challengeId: `dev_ch_${id}`, secret: 'DEVSECRETKEY', qrCode: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=' };
+  },
+  async verifyChallenge(challengeId, code) {
+    const p = devPending.get(challengeId);
+    if (!p || code !== '123456') return { valid: false, factorId: p?.id ?? '' };
+    devFactors.set(p.userId, [...(devFactors.get(p.userId) ?? []), { id: p.id, type: 'totp', created_at: new Date().toISOString() }]);
+    return { valid: true, factorId: p.id };
+  },
+  async deleteAuthFactor(id) {
+    for (const [user, list] of devFactors) devFactors.set(user, list.filter((x) => x.id !== id));
+  },
   revokeSession: async () => {},
   logoutUrl: ({ returnTo }) => returnTo,
 };

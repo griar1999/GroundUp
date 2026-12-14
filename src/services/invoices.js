@@ -43,7 +43,10 @@ const dollars = (cents) => `$${(cents / 100).toLocaleString('en-US', { minimumFr
 const longDay = (ymd) => new Date(`${ymd}T00:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 
 const INVOICE_COLUMNS = `id, payment_id AS "paymentId", number, status, to_char(issued_on, 'YYYY-MM-DD') AS "issuedOn", sent_to AS "sentTo",
-  to_char(due_on, 'YYYY-MM-DD') AS "dueOn"`;
+  to_char(due_on, 'YYYY-MM-DD') AS "dueOn",
+  -- Whether the client's link still works (7 days from sending, not cancelled), and until when.
+  (token_hash IS NOT NULL AND sent_at > now() - interval '7 days') AS "linkLive",
+  to_char((sent_at + interval '7 days') AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS "linkUntil"`;
 
 // --- Due date (0065; owner, 2026-12-13) --------------------------------------------
 // Chosen in the send panel each time an invoice goes out. The panel is prefilled from the client's payment terms.
@@ -405,6 +408,24 @@ export async function sendPaymentReceipt({ withSys, mailer }, ctx, projectId, { 
 
 // --- The client's page (no login; the secret in the link is the only key) -----------
 
+// --- How long a link works (owner, 2026-12-13) --------------------------------------------------------------------
+// A client's invoice link works for 7 days from when it was sent; sending the invoice again makes a new 7-day link and
+// ends the old one. A person who handles money can cancel a link at any time (cancelLink), which ends it at once.
+export const LINK_DAYS = 7;
+const LINK_LIVE = (alias) => `${alias}.sent_at > now() - interval '${LINK_DAYS} days'`;
+
+/**
+ * Ends an invoice's private link now; the invoice itself stays, and sending it again makes a new link. Invoices are
+ * written only as the system (0022: the app role cannot change them), so the route first confirms with the person's
+ * own access that they can see the invoice, and this runs as the system with the company named.
+ */
+export async function cancelLink(sys, ctx, invoiceId) {
+  const row = (await sys.query('UPDATE invoices SET token_hash = NULL WHERE company_id = $1 AND id = $2 AND token_hash IS NOT NULL RETURNING number', [ctx.companyId, invoiceId])).rows[0];
+  if (!row) throw new HttpError(404, 'invoice_not_found', 'This invoice has no link to cancel.');
+  await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invoice.link_cancelled', target: String(row.number) });
+  return { cancelled: true };
+}
+
 export async function publicView(db, token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(token)) throw new HttpError(404, 'invoice_not_found');
   const hash = await sha256Hex(token);
@@ -434,7 +455,7 @@ export async function publicView(db, token) {
          FROM invoices i LEFT JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id
          LEFT JOIN clients cl ON cl.id = pr.client_id AND cl.company_id = i.company_id
          JOIN companies c ON c.id = i.company_id
-        WHERE i.token_hash = $1 AND i.status = 'sent'`,
+        WHERE i.token_hash = $1 AND i.status = 'sent' AND ${LINK_LIVE('i')}`,
       [hash],
     )).rows[0];
     if (!row) throw new HttpError(404, 'invoice_not_found');
@@ -449,7 +470,7 @@ export async function publicView(db, token) {
 export async function companyOfToken(db, token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,200}$/.test(token)) return null;
   const hash = await sha256Hex(token);
-  return (await db.transaction((sys) => sys.query(`SELECT company_id AS "companyId" FROM invoices WHERE token_hash = $1 AND status = 'sent'`, [hash]))).rows[0]?.companyId ?? null;
+  return (await db.transaction((sys) => sys.query(`SELECT company_id AS "companyId" FROM invoices i WHERE i.token_hash = $1 AND i.status = 'sent' AND ${LINK_LIVE('i')}`, [hash]))).rows[0]?.companyId ?? null;
 }
 
 // --- The daily reminder (system; run by the Worker's schedule) ---------------------

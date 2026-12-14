@@ -752,6 +752,29 @@ export async function finishConnect(withSys, userId, { state, code, ...query }, 
 }
 
 /** Forgets the tokens (the choices on the screen are kept) and tells the service, best effort. */
+/**
+ * A member who is deactivated loses their Gmail connection to the company (security follow-up, owner 2026-12-13): the
+ * sealed token is cleared, the Mail section's index of that mailbox is removed, and the token is revoked at Google, so
+ * nothing keeps reading their mail for a company they no longer belong to. Runs as the system after the change is
+ * saved; returns the revoke step to run after the transaction (or null when they had no Gmail connected).
+ */
+export async function dropMemberMail(sys, { companyId, userId, actorUserId }, connectors) {
+  const { rows } = await sys.query(
+    `UPDATE connections c SET token_cipher = NULL, account_label = NULL, connected_by = NULL, connected_at = NULL, updated_at = now()
+       FROM (SELECT id, token_cipher FROM connections WHERE company_id = $1 AND provider = 'gmail' AND user_id = $2 AND connected_at IS NOT NULL FOR UPDATE) old
+      WHERE c.id = old.id RETURNING old.token_cipher`,
+    [companyId, userId],
+  );
+  if (rows.length === 0) return null;
+  await sys.query('DELETE FROM mail_threads WHERE company_id = $1 AND user_id = $2', [companyId, userId]);
+  await sys.query('DELETE FROM mail_sync WHERE company_id = $1 AND user_id = $2', [companyId, userId]);
+  await recordAudit(sys, { companyId, actorUserId, action: 'connection.disconnected', target: 'Gmail (member deactivated)' });
+  return async () => {
+    const app = connectors.app('gmail');
+    if (app?.revoke) await app.revoke(await connectors.open(rows[0].token_cipher)).catch(() => {});
+  };
+}
+
 export async function disconnect(sys, ctx, provider, connectors) {
   const p = PROVIDERS[provider];
   if (!p) throw unknown();

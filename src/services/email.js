@@ -254,7 +254,8 @@ export function invoiceEmail({ to, replyTo, companyName, number, jobName, client
       withDue(wording?.paragraphs?.length ? wording.paragraphs : [hello, `${oneLine(companyName)} sent you invoice ${number} for ${oneLine(jobName)}: ${oneLine(title)}, ${amountDue}.`], dueWords),
       link,
       'View invoice',
-      'This private link is for you. Please do not forward it.',
+      // Invoice links last 7 days (src/services/invoices.js LINK_DAYS); the company can send a new one.
+      'This private link is for you and works for 7 days. Please do not forward it.',
     ),
   };
 }

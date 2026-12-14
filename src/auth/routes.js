@@ -13,6 +13,12 @@
 //   GET  /auth/callback   WorkOS sends the browser back here with a one-time code
 //   POST /auth/logout     end our session and the WorkOS session (JSON
 //                         { redirect } when the caller asks for JSON)
+//   POST /auth/logout-everywhere   end every session of this person, on every device
+//   GET  /auth/security            the Security screen: how they signed in, texted-code number, authenticator apps
+//   POST /auth/security/authenticator         start setting up an authenticator app (QR code)
+//   POST /auth/security/authenticator/verify  confirm it with its first code; replaces any older app
+//   DELETE /auth/security/authenticator/:id   remove one
+//   (Changing the texted-code number is /api/me/phone in src/app.js.)
 //
 // Reads/writes: sessions table through src/auth/sessions.js. Talks to WorkOS
 // through src/auth/workos.js. Applies the two-factor rule in
@@ -32,7 +38,8 @@
 
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { HttpError } from '../errors.js';
-import { createSession, findSession, revokeSession, randomToken, sha256Hex, createPendingSession, findPendingSession, confirmPendingSession } from './sessions.js';
+import { createSession, findSession, revokeSession, revokeAllSessions, recentSignIn, randomToken, sha256Hex, createPendingSession, findPendingSession, confirmPendingSession } from './sessions.js';
+import { recordAudit } from '../services/audit.js';
 import { withSystem } from '../db/tenant.js';
 import { e164 } from '../services/sms.js';
 import { checkTwoFactor } from './two-factor.js';
@@ -399,6 +406,115 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     return c.redirect(next, 303);
   }
 
+  // Same cross-site guard as the API (sameSite above): another website must not be able to submit these for someone.
+  const guard = (c) => { if (!sameSite(c)) throw new HttpError(403, 'cross_site_request'); };
+
+  // "Sign out everywhere": for a lost phone or a shared computer. Every Tectura session of this person ends, then
+  // the WorkOS ones (best effort: ours are already gone, which is what the API checks).
+  async function logoutEverywhere(c) {
+    guard(c);
+    const name = sessionCookieName(c.req.url);
+    const session = await findSession(db, getCookie(c, name));
+    if (!session) throw new HttpError(401, 'not_signed_in');
+    const sids = await revokeAllSessions(db, getCookie(c, name));
+    await Promise.all(sids.map((sid) => workos.revokeSession(sid).catch(() => {})));
+    await auditOwn(session.subject, 'sessions.revoked_all', `${sids.length || 1} session(s)`);
+    deleteCookie(c, name, { path: '/', secure: isHttps(c.req.url) });
+    c.header('Cache-Control', 'no-store');
+    return c.json({ redirect: new URL('/', c.req.url).toString() });
+  }
+
+  // Security changes are written to the audit log of the person's oldest company (there may be none yet).
+  async function auditOwn(subject, action, target) {
+    await withSystem(db, async (tx) => {
+      const row = (await tx.query(
+        "SELECT m.company_id, u.id FROM users u JOIN memberships m ON m.user_id = u.id AND m.status = 'active' WHERE u.auth_subject = $1 ORDER BY m.created_at LIMIT 1",
+        [subject],
+      )).rows[0];
+      if (row) await recordAudit(tx, { companyId: row.company_id, actorUserId: row.id, action, target });
+    });
+  }
+
+  // The signed-in person for the Security routes, from our own cookie only. `fresh` also needs a sign-in within the
+  // last 10 minutes (sessions.js recentSignIn).
+  async function securitySession(c, { fresh = false } = {}) {
+    c.header('Cache-Control', 'no-store');
+    const session = await findSession(db, getCookie(c, sessionCookieName(c.req.url)));
+    if (!session?.mfa) throw new HttpError(401, 'not_signed_in');
+    if (fresh && !recentSignIn(session)) throw new HttpError(403, 'sign_in_again', 'For your safety, sign out and back in, then make this change within 10 minutes.');
+    return session;
+  }
+
+  const TOTP_COOKIE = 'gu_totp';
+
+  async function securityStatus(c) {
+    const session = await securitySession(c);
+    const factors = await workos.listAuthFactors(session.subject).catch(() => null);
+    const user = (await withSystem(db, (tx) => tx.query('SELECT signin_mobile FROM users WHERE auth_subject = $1', [session.subject]))).rows[0];
+    const [first, second] = String(session.authMethod ?? '').split('+');
+    return c.json({
+      // How this session signed in: Passkey, Password with an authenticator app, or Password with a texted code.
+      signedInWith: first === 'Passkey' ? 'passkey' : second === 'Text' ? 'text' : 'authenticator',
+      recent: recentSignIn(session),
+      // Only the last 4 digits of the number codes are texted to.
+      textNumberEnd: user?.signin_mobile ? user.signin_mobile.slice(-4) : '',
+      texting: Boolean(textCodes?.configured),
+      // null when WorkOS could not be asked; the screen then says so instead of showing "none".
+      authenticators: factors ? factors.filter((f) => f?.type === 'totp').map((f) => ({ id: f.id, since: String(f.created_at ?? '').slice(0, 10) })) : null,
+    });
+  }
+
+  async function authenticatorStart(c) {
+    guard(c);
+    const session = await securitySession(c, { fresh: true });
+    const made = await workos.enrollAuthenticator(session.subject, session.email);
+    if (!made.challengeId || !made.qrCode) throw new HttpError(502, 'authenticator_failed', 'The sign-in service did not start the setup. Try again.');
+    // The first code may only confirm the setup this browser started.
+    setCookie(c, TOTP_COOKIE, made.challengeId, { path: '/auth/security', httpOnly: true, secure: isHttps(c.req.url), sameSite: 'Strict', maxAge: 10 * 60 });
+    return c.json({ qrCode: made.qrCode, secret: made.secret });
+  }
+
+  async function authenticatorVerify(c) {
+    guard(c);
+    const session = await securitySession(c, { fresh: true });
+    const challengeId = getCookie(c, TOTP_COOKIE);
+    if (!challengeId) throw new HttpError(400, 'setup_expired', 'That setup has expired. Start again.');
+    const body = await c.req.json().catch(() => ({}));
+    const code = String(body?.code ?? '').replace(/\s/g, '');
+    if (!/^\d{6}$/.test(code)) throw new HttpError(400, 'code_wrong', 'Enter the 6-digit code from the app.');
+    let answer;
+    try {
+      answer = await workos.verifyChallenge(challengeId, code);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 422) throw new HttpError(400, 'code_wrong', 'That code is not right, or it has expired. Try the newest code.');
+      throw err;
+    }
+    if (!answer.valid) throw new HttpError(400, 'code_wrong', 'That code is not right. Try the newest code in the app.');
+    deleteCookie(c, TOTP_COOKIE, { path: '/auth/security', secure: isHttps(c.req.url) });
+    // "Change": a new app replaces the old ones, so a lost phone stops working as a second step.
+    const factors = await workos.listAuthFactors(session.subject);
+    await Promise.all(factors.filter((f) => f?.type === 'totp' && f.id && f.id !== answer.factorId).map((f) => workos.deleteAuthFactor(f.id)));
+    await auditOwn(session.subject, 'two_factor.authenticator_added', session.email);
+    return c.json({ added: true });
+  }
+
+  async function authenticatorRemove(c) {
+    guard(c);
+    const session = await securitySession(c, { fresh: true });
+    const id = c.req.param('id');
+    const factors = (await workos.listAuthFactors(session.subject)).filter((f) => f?.type === 'totp');
+    // Only one of this person's own apps.
+    if (!factors.some((f) => f.id === id)) throw new HttpError(404, 'not_found');
+    // Owners and office people must keep a second step: without an app they need a number codes can be texted to.
+    if (factors.length === 1 && (await secondStepRequired(db, session.subject, session.email))) {
+      const mobile = textCodes?.configured ? await mobileFor(session.subject, session.email, '') : null;
+      if (!mobile) throw new HttpError(409, 'last_second_step', 'This is your only second step. Set up texted codes first, or add another app.');
+    }
+    await workos.deleteAuthFactor(id);
+    await auditOwn(session.subject, 'two_factor.authenticator_removed', session.email);
+    return c.json({ removed: true });
+  }
+
   return {
     /** For createApp({ resolveSession }). Identity comes from our cookie and database only. */
     async resolveSession(req) {
@@ -409,7 +525,7 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
         }),
       );
       const session = await findSession(db, cookies[sessionCookieName(req.url)]);
-      return session ? { subject: session.subject, email: session.email, name: session.name, mfa: session.mfa } : null;
+      return session ? { subject: session.subject, email: session.email, name: session.name, mfa: session.mfa, signedInSeconds: session.signedInSeconds } : null;
     },
 
     mount(app) {
@@ -434,6 +550,11 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
       app.post('/auth/text', textCheck);
       app.post('/auth/text/resend', textResend);
       app.post('/auth/logout', logout);
+      app.post('/auth/logout-everywhere', logoutEverywhere);
+      app.get('/auth/security', securityStatus);
+      app.post('/auth/security/authenticator', authenticatorStart);
+      app.post('/auth/security/authenticator/verify', authenticatorVerify);
+      app.delete('/auth/security/authenticator/:id', authenticatorRemove);
     },
   };
 }

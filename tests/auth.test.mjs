@@ -12,7 +12,7 @@ import { createAuth } from '../src/auth/routes.js';
 import { createWorkos } from '../src/auth/workos.js';
 import { checkTwoFactor } from '../src/auth/two-factor.js';
 import { poolDb } from '../src/db/postgres.js';
-import { withTenant } from '../src/db/tenant.js';
+import { withTenant, withSystem } from '../src/db/tenant.js';
 
 const ORIGIN = 'https://app.test';
 const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
@@ -24,6 +24,17 @@ const fakeJwt = (claims) => `${b64url({ alg: 'RS256' })}.${b64url(claims)}.sig`;
  */
 function fakeWorkos(people) {
   const calls = [];
+  // Each person's listed second factors, made from `factors` the first time they are asked for.
+  const factorLists = new Map();
+  const pendingFactors = new Map();
+  let seq = 0;
+  const listed = (userId) => {
+    if (!factorLists.has(userId)) {
+      const p = Object.values(people).find((x) => x.id === userId);
+      factorLists.set(userId, (p?.factors ?? []).map((type, i) => ({ object: 'authentication_factor', id: `f_${userId}_${i}`, type, created_at: '2026-12-01T00:00:00Z' })));
+    }
+    return factorLists.get(userId);
+  };
   const fetch = async (url, init = {}) => {
     const { pathname } = new URL(url);
     const body = init.body ? JSON.parse(init.body) : null;
@@ -41,15 +52,31 @@ function fakeWorkos(people) {
       });
     }
     const factors = pathname.match(/^\/user_management\/users\/([^/]+)\/auth_factors$/);
-    if (factors) {
-      const p = Object.values(people).find((x) => x.id === factors[1]);
-      return json(200, { object: 'list', data: (p?.factors ?? []).map((type) => ({ object: 'authentication_factor', type })) });
+    if (factors && init.method === 'POST') {
+      // Setup started: the factor is only listed once its first code (always 123456 here) is confirmed.
+      const id = `f_new_${++seq}`;
+      pendingFactors.set(`ch_${seq}`, { id, user: factors[1] });
+      return json(201, { authentication_factor: { id, type: 'totp', totp: { qr_code: 'data:image/png;base64,AAAA', secret: 'SECRETKEY' } }, authentication_challenge: { id: `ch_${seq}` } });
+    }
+    if (factors) return json(200, { object: 'list', data: listed(factors[1]) });
+    const verify = pathname.match(/^\/auth\/challenges\/([^/]+)\/verify$/);
+    if (verify) {
+      const p = pendingFactors.get(verify[1]);
+      if (!p) return json(404, { message: 'not found' });
+      if (body.code !== '123456') return json(200, { valid: false, challenge: { id: verify[1], authentication_factor_id: p.id } });
+      listed(p.user).push({ object: 'authentication_factor', id: p.id, type: 'totp', created_at: '2026-12-14T00:00:00Z' });
+      return json(200, { valid: true, challenge: { id: verify[1], authentication_factor_id: p.id } });
+    }
+    const gone = pathname.match(/^\/auth\/factors\/([^/]+)$/);
+    if (gone && init.method === 'DELETE') {
+      for (const list of factorLists.values()) { const i = list.findIndex((x) => x.id === gone[1]); if (i >= 0) list.splice(i, 1); }
+      return new Response(null, { status: 204 });
     }
     if (pathname === '/user_management/sessions/revoke') return json(200, {});
     if (pathname === '/user_management/password_reset') return Object.values(PEOPLE).some((p) => p.email.toLowerCase() === body?.email) ? json(201, { object: 'password_reset' }) : json(404, { message: 'User not found' });
     return json(404, { message: 'not found' });
   };
-  return { fetch, calls };
+  return { fetch, calls, listed };
 }
 
 const PEOPLE = {
@@ -489,10 +516,17 @@ test('crew come in first on their password, then confirm their own phone; from t
   assert.equal((await first.api('POST', '/api/me/phone/check', { mobile: '(661) 555-0101', code: '000000' })).status, 400, 'wrong code');
   assert.equal((await first.api('POST', '/api/me/phone/check', { mobile: '(661) 555-0101', code: '123456' })).status, 200);
   assert.equal((await first.api('POST', '/api/me/phone/send', { mobile: '(415) 555-0666' })).status, 409, 'a confirmed phone cannot be swapped with the password alone');
+  // Under Security, within 10 minutes of signing in, they change it by proving the new number the same way.
+  assert.equal((await first.api('POST', '/api/me/phone/send', { mobile: '(661) 555-0102', change: true })).status, 200);
+  assert.equal((await first.api('POST', '/api/me/phone/check', { mobile: '(661) 555-0102', code: '123456', change: true })).status, 200);
+  assert.equal((await db.query("SELECT signin_mobile FROM users WHERE auth_subject = 'user_nofactor'")).rows[0].signin_mobile, '+16615550102');
+  // Later in the same session, a change asks for a fresh sign-in first.
+  await withSystem(db, (tx) => tx.query("UPDATE sessions SET created_at = now() - interval '11 minutes'"));
+  assert.equal((await first.api('POST', '/api/me/phone/send', { mobile: '(415) 555-0666', change: true })).status, 403);
   // Next sign-in needs the code, at the confirmed number.
   const second = await signIn();
   assert.equal(second.back.headers.get('location'), '/auth/text');
-  assert.deepEqual(sent, ['+16615550101', '+16615550101']);
+  assert.deepEqual(sent, ['+16615550101', '+16615550102', '+16615550102']);
   // The owner resets it; crew come in first again.
   const members = (await call('alice', 'GET', '/api/members')).body;
   const crew = members.find((m) => m.email === 'nofactor@example.com');
@@ -519,4 +553,51 @@ test('a new sign-in account with the same confirmed e-mail is linked to the exis
   assert.deepEqual([after.id, after.auth_subject], [before.id, 'user_prod_alice'], 'same person, new sign-in id');
   assert.equal(await relinkByEmail(db, 'user_prod_alice', before.email), false, 'already linked: nothing to do');
   assert.equal(await relinkByEmail(db, 'user_other', 'nobody@example.com'), false, 'unknown e-mail: nothing');
+});
+
+test('sign out everywhere ends every session of that person, on every device', async () => {
+  const { signIn, browser, jar, provider } = await setup();
+  await signIn('code-totp');
+  const otherDevice = jar.get('__Host-gu_session');
+  await signIn('code-totp');
+  const thisDevice = jar.get('__Host-gu_session');
+  assert.notEqual(otherDevice, thisDevice);
+
+  assert.equal((await browser('POST', '/auth/logout-everywhere', { headers: { origin: 'https://evil.test' } })).status, 403, 'not from another website');
+  const res = await browser('POST', '/auth/logout-everywhere', { headers: { origin: ORIGIN, accept: 'application/json' } });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).redirect, `${ORIGIN}/`);
+  assert.ok(provider.calls.some((x) => x.pathname === '/user_management/sessions/revoke'), 'WorkOS sessions are ended too');
+  for (const token of [otherDevice, thisDevice]) {
+    jar.set('__Host-gu_session', token);
+    assert.equal((await browser('GET', '/api/me')).status, 401);
+  }
+});
+
+test('Security: replace the authenticator app after a recent sign-in; the last second step cannot be removed', async () => {
+  const { db, signIn, browser, provider } = await setup();
+  await signIn('code-totp');
+  const status = await (await browser('GET', '/auth/security')).json();
+  assert.equal(status.signedInWith, 'authenticator');
+  assert.equal(status.recent, true);
+  assert.deepEqual(status.authenticators.map((a) => a.id), ['f_user_totp_0']);
+
+  const post = (path, body) => browser('POST', path, { body, headers: { origin: ORIGIN } });
+  const started = await post('/auth/security/authenticator', {});
+  assert.equal(started.status, 200);
+  assert.match((await started.json()).qrCode, /^data:image\//);
+  assert.equal((await post('/auth/security/authenticator/verify', { code: '000000' })).status, 400, 'a wrong code adds nothing');
+  assert.equal((await post('/auth/security/authenticator/verify', { code: '123 456' })).status, 200);
+  assert.deepEqual(provider.listed('user_totp').map((f) => f.id), ['f_new_1'], 'the new app replaces the old one');
+  assert.equal((await post('/auth/security/authenticator/verify', { code: '123456' })).status, 400, 'a setup is confirmed once');
+
+  // Nobody invited this person, so they need a second step, and there is no number to text: the only app stays.
+  const removed = await browser('DELETE', '/auth/security/authenticator/f_new_1', { headers: { origin: ORIGIN } });
+  assert.equal(removed.status, 409);
+  assert.equal((await browser('DELETE', '/auth/security/authenticator/f_someone_else', { headers: { origin: ORIGIN } })).status, 404);
+
+  // Over 10 minutes after signing in, changes ask for a fresh sign-in.
+  await withSystem(db, (tx) => tx.query("UPDATE sessions SET created_at = now() - interval '11 minutes'"));
+  assert.equal((await post('/auth/security/authenticator', {})).status, 403);
+  assert.equal((await browser('GET', '/auth/security')).status, 200, 'looking is still fine');
 });

@@ -123,3 +123,17 @@ test('a check that is in the register and in QuickBooks is counted once', async 
   await book('check:3:1', 'check', '2027-02-01', 500000);
   assert.equal(await total(), 1640000);
 });
+
+test('a check for a company running cost has no job on purpose: tagged Company, not flagged No job', async () => {
+  const { call } = await setup();
+  await call('alice', 'POST', '/api/checks', check({ checkNumber: '3351', payee: 'The UPS Store', amountCents: 3028, category: ' payroll  TAX ' }));
+  await call('alice', 'POST', '/api/checks', check({ checkNumber: '3360', payee: 'Some Crew', amountCents: 50000, category: 'Labor' }));
+  const list = (await call('alice', 'GET', '/api/checks')).body;
+  const by = (n) => list.find((c) => c.checkNumber === n);
+  assert.equal(by('3351').companyExpense, true);
+  assert.equal(by('3360').companyExpense, false, 'a job cost without a job is still a mistake');
+  const rows = (await call('alice', 'GET', '/api/reports/money-out')).body.rows;
+  const flags = (n) => rows.find((r) => r.checkNumber === n)?.flags ?? [];
+  assert.ok(!flags('3351').includes('nojob'));
+  assert.ok(flags('3360').includes('nojob'));
+});

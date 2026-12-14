@@ -18,6 +18,7 @@
 import { HttpError } from '../errors.js';
 import { CHECK_STATUS_COLUMNS } from './accounting.js';
 import { recordAudit } from './audit.js';
+import { isCompanyExpense } from './company-expense.js';
 
 const MAX_CENTS = 100_000_000_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -110,7 +111,9 @@ export async function listChecks(tx, { projectId } = {}) {
   // filter on the screen work within it.
   // With each check's bank status (cleared on a statement, held by QuickBooks) for the register's filters
   // (src/services/accounting.js).
-  return (await tx.query(`SELECT ${COLUMNS}, ${CHECK_STATUS_COLUMNS} ${FROM} ORDER BY c.check_date DESC, c.created_at DESC LIMIT 2000`)).rows;
+  // companyExpense: filed under a company running cost (company-expense.js), so no job is expected.
+  return (await tx.query(`SELECT ${COLUMNS}, ${CHECK_STATUS_COLUMNS} ${FROM} ORDER BY c.check_date DESC, c.created_at DESC LIMIT 2000`)).rows
+    .map((c) => ({ ...c, companyExpense: isCompanyExpense(c.category) }));
 }
 
 async function getCheck(tx, id) {

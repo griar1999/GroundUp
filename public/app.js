@@ -9166,7 +9166,8 @@ async function checksScreen(me, message) {
   const matching = () => {
     const q = checksView.query.trim().toLowerCase();
     return checks.filter((c) => {
-      if (checksView.job === 'none' ? c.projectId : checksView.job && c.projectId !== checksView.job) return false;
+      // A split crew paycheck shows under each job it paid (splitJobs), and not under "No job".
+      if (checksView.job === 'none' ? (c.projectId || c.splitJobs) : checksView.job && c.projectId !== checksView.job && !c.splitJobs?.some((j) => j.projectId === checksView.job)) return false;
       if (checksView.status === 'outstanding' && !c.outstanding) return false;
       if (checksView.status === 'cleared' && !c.cleared) return false;
       if (checksView.status === 'noqb' && (c.inQuickBooks || c.voided)) return false;
@@ -9176,7 +9177,7 @@ async function checksScreen(me, message) {
   };
 
   // One choice per job that has checks, plus "No job" when some are untagged, behind a filter icon in the search box.
-  const jobsWithChecks = [...new Map(checks.filter((c) => c.projectId).map((c) => [c.projectId, c.projectName])).entries()];
+  const jobsWithChecks = [...new Map([...checks.filter((c) => c.projectId).map((c) => [c.projectId, c.projectName]), ...checks.flatMap((c) => (c.splitJobs ?? []).map((j) => [j.projectId, j.name]))]).entries()];
   const jobPick = (jobsWithChecks.length > 0 || checks.some((c) => !c.projectId)) && filterIcon('Job', [['', 'All jobs'], ...jobsWithChecks, ...(checks.some((c) => !c.projectId) ? [['none', 'No job']] : [])], checksView.job, (v) => { checksView.job = v; redraw(); });
   const chosen = checksView.job === 'none' ? 'No job' : jobsWithChecks.find(([id]) => id === checksView.job)?.[1];
 
@@ -9204,7 +9205,13 @@ async function checksScreen(me, message) {
         { class: 'row' },
         // A company running cost (payroll tax, rent…, src/services/company-expense.js) has no job on purpose: a plain
         // "Company" tag. Red "No job" is kept for job costs where the job is missing.
-        c.projectId ? el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName) : c.companyExpense ? el('span', { class: 'chip' }, 'Company') : el('span', { class: 'chip off' }, 'No job'),
+        // A crew paycheck split over several jobs (src/services/labor-splits.js): one chip per job with its share,
+        // taken from the labor sheet lines that add up to the check; with no exact match, a plain "Labor sheet" tag,
+        // as the sheet already counts that pay by job. Red "No job" is kept for costs where the job is missing.
+        ...(c.projectId ? [el('a', { class: 'chip', href: `#/jobs/${c.projectId}` }, c.projectName)]
+          : c.splitJobs ? [el('span', { class: 'chip' }, 'Split'), ...c.splitJobs.map((j) => el('a', { class: 'chip', href: `#/jobs/${j.projectId}`, title: `${dollars(j.cents)} of this check, from the labor sheet` }, `${j.name} ${dollars(j.cents)}`))]
+            : c.laborSheet ? [el('span', { class: 'chip', title: 'The labor sheet counts this pay by job' }, 'Split · labor sheet')]
+              : c.companyExpense ? [el('span', { class: 'chip' }, 'Company')] : [el('span', { class: 'chip off' }, 'No job')]),
         c.category && el('span', { class: 'chip tint' }, c.category),
         // Where the check stands with the bank and QuickBooks (src/services/accounting.js).
         // A voided check (0066) counts nowhere; one the bank cleared anyway is a problem.

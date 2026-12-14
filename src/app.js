@@ -1242,6 +1242,40 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     return res;
   };
 
+  // --- Dropbox for a job's files (src/services/dropbox.js; owner, 2026-12-14) ---------------------------------------
+  // Browsing shows the whole company Dropbox, so it is for people who run jobs (projects.edit), not crew. Each route
+  // checks the person's own access first; the Dropbox steps then run as the system with the company named.
+  const runsJobs = async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return ctx;
+  };
+  const dropboxDeps = { db, connectors, files };
+  app.get('/api/dropbox/linked', async (c) => c.json({ connected: await dropbox.connected(dropboxDeps, (await runsJobs(c)).companyId) }));
+  app.get('/api/dropbox/browse', async (c) => c.json(await dropbox.browse(dropboxDeps, await runsJobs(c), c.req.query('path') ?? '')));
+  app.post('/api/projects/:id/dropbox/import', async (c) => {
+    const ctx = await runsJobs(c);
+    const body = await jsonBody(c);
+    const out = await dropbox.importFiles(dropboxDeps, ctx, idParam(c, 'project_not_found'), { chosen: body.files, labelIds: Array.isArray(body.labelIds) ? body.labelIds : [] });
+    return c.json(out);
+  });
+  app.put('/api/projects/:id/dropbox-folder', async (c) => {
+    const ctx = await runsJobs(c);
+    const id = idParam(c, 'project_not_found');
+    const out = await dropbox.linkFolder(dropboxDeps, ctx, id, (await jsonBody(c)).path);
+    // What is already in the folder comes in now; a Dropbox problem does not undo the link.
+    const pulled = out.folder ? await dropbox.pullFolder(dropboxDeps, ctx.companyId, id).catch(() => ({ added: 0 })) : { added: 0 };
+    return c.json({ ...out, added: pulled.added });
+  });
+  app.post('/api/projects/:id/dropbox/sync', async (c) => {
+    const ctx = await runsJobs(c);
+    const id = idParam(c, 'project_not_found');
+    if (!(await withTenant(db, ctx, (tx) => tx.query('SELECT 1 FROM projects WHERE id = $1', [id]))).rows.length) throw new HttpError(404, 'project_not_found');
+    const pulled = await dropbox.pullFolder(dropboxDeps, ctx.companyId, id);
+    const copied = await dropbox.copyPending(dropboxDeps, ctx.companyId, 25).catch(() => 0);
+    return c.json({ added: pulled.added, skipped: pulled.skipped, copied });
+  });
+
   // --- Estimate (the bid for a job, on the client's form) -----------------------
   // Money: financials.view to read, financials.edit to change (also enforced by row-level security).
   const lineParam = (c) => {

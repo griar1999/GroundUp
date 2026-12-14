@@ -2425,3 +2425,21 @@ iframe[id^="plaid-link-iframe"], iframe[title="Plaid Link"], iframe[src*="cdn.pl
 }
 html.plaid-open iframe[id^="plaid-link-iframe"], html.plaid-open iframe[title="Plaid Link"], html.plaid-open iframe[src*="cdn.plaid.com"] { display: block; }
 html.plaid-open, html.plaid-open body { overflow: hidden; }
+
+/* Dropbox for a job (jobFilesCard's Dropbox line, jobDropboxPage). */
+.dbx-line { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; border-bottom: 1px solid var(--border); }
+.dbx-line[hidden] { display: none; }
+.dbx-open { flex: 1 1 auto; min-width: 0; min-height: 40px; display: flex; align-items: center; }
+.dbx-open small, .dbx-job small { overflow-wrap: anywhere; }
+.dbx-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); margin: var(--sp-2) 0; }
+.dbx-crumbs .link { min-height: 40px; }
+.dbx-row { display: flex; align-items: center; gap: var(--sp-2); width: 100%; background: none; border: 0; border-bottom: 1px solid var(--border); font: inherit; text-align: left; color: inherit; cursor: pointer; min-height: 48px; }
+.dbx-row:last-child { border-bottom: 0; }
+.dbx-row input[type="checkbox"] { width: 22px; height: 22px; flex: none; }
+.dbx-row.off { opacity: 0.55; cursor: default; }
+.dbx-row > .icon { color: var(--muted); flex: none; }
+.dbx-job { display: grid; gap: var(--sp-2); }
+.dbx-head { display: flex; align-items: center; gap: var(--sp-2); justify-content: space-between; }
+.dbx-add { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-2); padding: var(--sp-3); background: #fff; border: 1px solid var(--border); border-radius: 12px; }
+.dbx-add { margin-bottom: var(--sp-2); }
+.dbx-add label { flex: 1 1 160px; }

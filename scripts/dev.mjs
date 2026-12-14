@@ -168,10 +168,28 @@ const devFetch = async (address, init) => {
   }
   if (url.includes('sheets.googleapis.com') && url.includes('/values/')) return new Response(JSON.stringify({ values: [['Timestamp', 'Check #', 'Amount:', 'Category', 'Payable:', 'Description:', 'Invoice #', 'Project'], ['11/25/2026', '2291', '$7,600.00', 'Subcontractors', 'Sparks Electric', 'Rough-in', '881', 'UPS2318'], ['11/28/2026', '2292', '$950.00', 'Rent', 'Cardinal Capital', '', '', ''], ['', '', '', '', 'No amount', '', '', '']] }), { status: 200 });
   if (url.includes('sheets.googleapis.com')) return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: 'Checks' } }, { properties: { sheetId: 8, title: 'Labor Ledger' } }, { properties: { sheetId: 9, title: 'AMEX Ledger' } }] }), { status: 200 });
+  // Stand-in Dropbox folders and files (a job's Dropbox page; src/services/dropbox.js), read-only.
+  if (url.includes('dropboxapi.com/2/files/list_folder')) {
+    const ask = JSON.parse(init?.body ?? '{}');
+    // A later read (with the cursor) finds nothing new.
+    if (ask.cursor) return new Response(JSON.stringify({ entries: [], cursor: 'dev', has_more: false }), { status: 200 });
+    const path = String(ask.path ?? '').toLowerCase();
+    const inside = DEV_DROPBOX.filter((e) => {
+      const parent = e.path.slice(0, e.path.lastIndexOf('/')).toLowerCase();
+      return ask.recursive ? e.path.toLowerCase().startsWith(`${path}/`) : parent === path;
+    });
+    return new Response(JSON.stringify({ entries: inside.map((e) => ({ '.tag': e.tag, name: e.path.split('/').at(-1), path_display: e.path, path_lower: e.path.toLowerCase(), id: `id:${e.path.toLowerCase()}`, size: e.size ?? 0 })), cursor: 'dev', has_more: false }), { status: 200 });
+  }
+  if (url.includes('content.dropboxapi.com/2/files/download')) return new Response(new TextEncoder().encode('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n'), { status: 200 });
   if (url.includes('userinfo')) return new Response(JSON.stringify({ email: 'dev@example.com' }), { status: 200 });
   if (url.includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Dev Books, Inc' } }), { status: 200 });
   return new Response(JSON.stringify(url.includes('get_current_account') ? { name: { display_name: 'Dev Dropbox' } } : { access_token: 'dev', refresh_token: 'dev', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify' }), { status: 200 });
 };
+const DEV_DROPBOX = [
+  { tag: 'folder', path: '/Jobs' }, { tag: 'folder', path: '/Jobs/UPS 2318' }, { tag: 'folder', path: '/Jobs/UPS 2318/Plans' },
+  { tag: 'file', path: '/Jobs/UPS 2318/Plans/A1 Floor plan.pdf', size: 52000 }, { tag: 'file', path: '/Jobs/UPS 2318/Scope.pdf', size: 8000 },
+  { tag: 'file', path: '/Jobs/UPS 2318/notes.txt', size: 300 }, { tag: 'file', path: '/Readme.pdf', size: 4000 },
+];
 const connectors = createConnectors(
   { CONNECTIONS_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'), DROPBOX_CLIENT_ID: 'dev', DROPBOX_CLIENT_SECRET: 'dev', QUICKBOOKS_CLIENT_ID: 'dev', QUICKBOOKS_CLIENT_SECRET: 'dev', GOOGLE_CLIENT_ID: 'dev', GOOGLE_CLIENT_SECRET: 'dev', MONDAY_CLIENT_ID: 'dev', MONDAY_CLIENT_SECRET: 'dev' },
   devFetch,

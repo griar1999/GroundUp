@@ -167,6 +167,18 @@ function gmailRaw({ to = [], cc = [], bcc = [], subject = '', text = '', html = 
  * environment. `env` holds CONNECTIONS_KEY (base64, 32 bytes) and, per
  * service, its client id and secret; `fetchFn` is replaceable for tests.
  */
+/**
+ * Dropbox's answer to a read, as words for the person. A missing permission (missing_scope) means the Dropbox app in
+ * the Dropbox App Console needs files.metadata.read and files.content.read switched on, then Dropbox connected again.
+ * Dropbox's own words are never shown.
+ */
+function dropboxReadError(status, body) {
+  if (status === 401 && /missing_scope/.test(body)) return new HttpError(502, 'dropbox_permission', 'Dropbox needs permission to read files: switch on files.metadata.read and files.content.read for the Tectura app in the Dropbox App Console, then connect Dropbox again.');
+  if (status === 401) return new HttpError(502, 'connection_failed', 'Dropbox needs to be connected again.');
+  if (status === 409) return new HttpError(404, 'dropbox_not_found', 'That Dropbox folder or file is not there any more.');
+  return new HttpError(502, 'connection_failed', 'Dropbox could not be reached. Try again.');
+}
+
 export function createConnectors(env = {}, fetchFn = fetch) {
   const apps = {
     dropbox: env.DROPBOX_CLIENT_ID && env.DROPBOX_CLIENT_SECRET && {
@@ -204,6 +216,31 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         const res = await fetchFn('https://content.dropboxapi.com/2/files/upload', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/octet-stream', 'dropbox-api-arg': arg }, body: bytes });
         if (!res.ok) throw new HttpError(502, 'connection_failed', res.status === 401 ? 'Dropbox needs to be connected again.' : res.status === 409 ? 'Dropbox refused a file. Check the space left and that the app may add files.' : 'Dropbox could not be reached. It will be tried again.');
         return (await res.json()).path_display ?? path;
+      },
+      // One page of a folder (files/list_folder, or /continue with a cursor): { entries, cursor, hasMore }. Each entry is
+      // { tag: 'file'|'folder', name, path (as Dropbox shows it), pathLower, id, size }. Needs the app's
+      // files.metadata.read permission; without it Dropbox answers 401 and the message says what to switch on.
+      async list(tokens, path, { cursor = null, recursive = false } = {}) {
+        const res = await fetchFn(`https://api.dropboxapi.com/2/files/list_folder${cursor ? '/continue' : ''}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify(cursor ? { cursor } : { path: path === '/' ? '' : path, recursive, include_deleted: false, limit: 500 }),
+        });
+        if (!res.ok) throw dropboxReadError(res.status, await res.text().catch(() => ''));
+        const data = await res.json();
+        return {
+          entries: (data.entries ?? []).filter((e) => e['.tag'] === 'file' || e['.tag'] === 'folder').map((e) => ({ tag: e['.tag'], name: e.name, path: e.path_display, pathLower: e.path_lower, id: e.id, size: e.size ?? 0 })),
+          cursor: data.cursor ?? null,
+          hasMore: Boolean(data.has_more),
+        };
+      },
+      // One file's bytes (files/download: the path or "id:..." travels in a header, as for upload). Needs the app's
+      // files.content.read permission.
+      async download(tokens, pathOrId) {
+        const arg = JSON.stringify({ path: pathOrId }).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+        const res = await fetchFn('https://content.dropboxapi.com/2/files/download', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}`, 'dropbox-api-arg': arg } });
+        if (!res.ok) throw dropboxReadError(res.status, await res.text().catch(() => ''));
+        return new Uint8Array(await res.arrayBuffer());
       },
       // Best effort: the stored tokens are deleted whether or not this answers.
       revoke: (tokens) => fetchFn('https://api.dropboxapi.com/2/auth/token/revoke', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}` } }),

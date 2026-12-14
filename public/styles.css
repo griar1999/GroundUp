@@ -648,7 +648,7 @@ select.month-pick { width: auto; min-height: 44px; font-weight: 600; }
 .recon-edit { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); }
 .recon-edit select[name="qb"], .recon-edit input[name="note"] { grid-column: 1 / -1; }
 .recon-edit > * { min-width: 0; }
-.recon-edit button { grid-column: 1 / -1; justify-self: start; }
+.recon-edit > button { grid-column: 1 / -1; justify-self: start; }
 
 /* Job card on the board (jobCard, jobBody in app.js): name and construction
    date, contract and pay icons, the client's PM and city, the phase, the payment bar, what is
@@ -2363,3 +2363,16 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
 .sec-line { flex-wrap: wrap; }
 .sec-line .what { flex: 1 1 160px; }
 .sec-key { font-size: 14px; word-break: break-all; user-select: all; }
+
+/* Statement line split across jobs (statementScreen): the one-job choice with its Split link, and the job + amount rows. */
+.split-job { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.split-job select { flex: 1 1 auto; min-width: 0; }
+.split-box { grid-column: 1 / -1; display: grid; gap: var(--sp-2); }
+.split-rows { display: grid; gap: var(--sp-2); }
+.split-row { display: grid; grid-template-columns: minmax(0, 1fr) 8.5rem 40px; gap: var(--sp-2); align-items: center; }
+.split-left.flag { color: var(--danger); }
+@media (max-width: 560px) {
+  /* Phones: the job gets its own full line, the amount and remove sit under it. */
+  .split-row { grid-template-columns: minmax(0, 1fr) 40px; }
+  .split-row select { grid-column: 1 / -1; }
+}

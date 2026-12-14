@@ -19,6 +19,7 @@
 
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
+import { CLEARED, lineSplits } from './accounting.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_CENTS = 100_000_000_000;
@@ -134,7 +135,7 @@ export async function autoMatch(tx, companyId) {
 }
 
 // A line is settled when the books or the register have it, or a person has said what it was.
-const SETTLED = `(l.check_id IS NOT NULL OR l.qb_payment_id IS NOT NULL OR l.project_id IS NOT NULL OR l.category <> '' OR l.note <> '')`;
+const SETTLED = `(l.check_id IS NOT NULL OR l.qb_payment_id IS NOT NULL OR l.project_id IS NOT NULL OR l.category <> '' OR l.note <> '' OR EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id))`;
 
 const monthStart = (month) => {
   if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw invalid('Choose a month.');
@@ -159,7 +160,8 @@ export async function overview(tx, month) {
     `SELECT c.id, c.check_number AS "checkNumber", c.payee, to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.amount_cents::float8 AS "amountCents", p.name AS "projectName"
        FROM checks c LEFT JOIN projects p ON p.id = c.project_id
       WHERE c.check_number ~ '^[0-9]+$' AND c.voided_on IS NULL AND c.check_date < ($1::date + interval '1 month')
-        AND NOT EXISTS (SELECT 1 FROM recon_lines l WHERE l.check_id IN (SELECT s.id FROM checks s WHERE s.id = c.id OR (c.check_number <> '' AND s.company_id = c.company_id AND s.check_number = c.check_number AND lower(s.payee) = lower(c.payee))))
+        -- Not cleared, by the one rule shared with the Money screen (accounting.js CLEARED, written to be fast).
+        AND NOT ${CLEARED}
       ORDER BY c.check_date DESC LIMIT 200`,
     [first],
   )).rows;
@@ -256,7 +258,8 @@ export async function labelLikeBefore(tx, companyId) {
   const open = (await tx.query(
     `SELECT l.id, l.description, l.amount_cents::float8 AS amount FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id
       WHERE l.company_id = $1 AND s.closed_at IS NULL AND l.check_number = '' AND l.check_id IS NULL AND l.qb_payment_id IS NULL
-        AND l.project_id IS NULL AND l.category = '' AND l.note = '' AND l.matched_by IS DISTINCT FROM 'person'`,
+        AND l.project_id IS NULL AND l.category = '' AND l.note = '' AND l.matched_by IS DISTINCT FROM 'person'
+        AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id)`,
     [companyId],
   )).rows;
   if (open.length === 0) return 0;
@@ -306,8 +309,11 @@ export async function getStatement(tx, id) {
         AND q.amount_cents = ANY($1::bigint[])`,
     [[...new Set(lines.filter((l) => !l.qbPaymentId).map((l) => l.amountCents))]],
   )).rows;
+  // A line split across jobs (0067): [{ projectId, jobName, cents }], or none.
+  const splits = await lineSplits(tx, lines.map((l) => l.id));
   for (const line of lines) {
     line.candidates = line.qbPaymentId ? [] : free.filter((q) => q.amountCents === line.amountCents && q.txnDate && daysApart(q.txnDate, line.txnDate) <= DAYS).slice(0, 5);
+    line.splits = splits.get(line.id) ?? [];
   }
   return { ...statement, lines };
 }
@@ -331,6 +337,24 @@ export async function setLine(tx, ctx, id, input) {
     if (projectId !== null && (typeof projectId !== 'string' || !UUID.test(projectId) || (await tx.query('SELECT 1 FROM projects WHERE id = $1', [projectId])).rows.length === 0)) throw invalid('Choose one of your jobs.');
     set.project_id = projectId;
   }
+  // Split across jobs (owner, 2026-12-14): [{ projectId, amountCents }], two or more, adding up to the line exactly.
+  // It replaces any single job; choosing a single job (or an empty list) removes the split.
+  let splits = null;
+  if (input?.splits !== undefined) {
+    const parts = Array.isArray(input.splits) ? input.splits : [];
+    if (parts.length === 1 || parts.length > 20) throw invalid('Split between two or more jobs.');
+    for (const part of parts) {
+      if (typeof part?.projectId !== 'string' || !UUID.test(part.projectId) || (await tx.query('SELECT 1 FROM projects WHERE id = $1', [part.projectId])).rows.length === 0) throw invalid('Choose one of your jobs for each part.');
+      // Each share has the line's sign (a deposit's shares are money in) and is whole cents.
+      if (!Number.isInteger(part.amountCents) || part.amountCents === 0 || Math.sign(part.amountCents) !== Math.sign(line.amountCents)) throw invalid('Enter an amount for each job.');
+    }
+    if (parts.length > 0 && parts.reduce((t, p) => t + p.amountCents, 0) !== line.amountCents) throw invalid('The parts must add up to the deposit exactly.');
+    splits = parts;
+    // A split replaces the single job; an empty list only removes the split (the job sent beside it stays).
+    if (parts.length > 0) set.project_id = null;
+  } else if (set.project_id) {
+    splits = [];
+  }
   if (input?.category !== undefined) set.category = text(input.category, 80);
   if (input?.note !== undefined) set.note = text(input.note, 200);
   if (input?.qbPaymentId !== undefined) {
@@ -346,6 +370,13 @@ export async function setLine(tx, ctx, id, input) {
   if (input?.checkId === null) set.check_id = null;
   const names = Object.keys(set);
   await tx.query(`UPDATE recon_lines SET ${names.map((n, i) => `${n} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...Object.values(set)]);
+  if (splits) {
+    await tx.query('DELETE FROM recon_line_splits WHERE line_id = $1', [id]);
+    for (const [position, part] of splits.entries()) {
+      await tx.query('INSERT INTO recon_line_splits (company_id, line_id, project_id, amount_cents, position) VALUES ($1, $2, $3, $4, $5)', [ctx.companyId, id, part.projectId, part.amountCents, position]);
+    }
+    if (splits.length > 0) names.push('splits');
+  }
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'reconcile.line_changed', target: id, detail: { fields: names.filter((n) => n !== 'matched_by') } });
 }
 

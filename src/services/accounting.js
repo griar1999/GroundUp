@@ -26,7 +26,12 @@ const OPEN_LINE = `l.check_id IS NULL AND l.qb_payment_id IS NULL AND l.project_
 // Cleared: a bank line is tied to this check, or to another line of the same check (one check entered as several
 // register lines, same number and payee; owner, 2026-12-13: #3166 was $3,500 + $792 and the bank paid $4,292).
 const SAME_CHECK = `(SELECT s.id FROM checks s WHERE s.id = c.id OR (c.check_number <> '' AND s.company_id = c.company_id AND s.check_number = c.check_number AND lower(s.payee) = lower(c.payee)))`;
-const CLEARED = `EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id IN ${SAME_CHECK})`;
+// Written as two EXISTS, not one with an OR inside: with the OR, Postgres could not use the recon_lines check_id
+// index and took 27 seconds on the real register (owner, 2026-12-14: "Money button is not working"); this form
+// gives the same answer for every check in about 0.1 s.
+const CLEARED = `(EXISTS (SELECT 1 FROM recon_lines x WHERE x.check_id = c.id) OR (c.check_number <> '' AND EXISTS (
+  SELECT 1 FROM checks s JOIN recon_lines x ON x.check_id = s.id
+   WHERE s.company_id = c.company_id AND s.check_number = c.check_number AND lower(s.payee) = lower(c.payee))))`;
 const IN_QB = `(c.check_number <> '' AND EXISTS (SELECT 1 FROM qb_payments q WHERE q.doc_number = c.check_number AND q.amount_cents = -c.amount_cents))`;
 
 /** The first and last day the bank's statements cover (bank accounts only, not cards), or nulls before any upload. */

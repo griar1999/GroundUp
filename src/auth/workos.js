@@ -105,6 +105,32 @@ export function createWorkos({ apiKey, clientId, baseUrl = DEFAULT_BASE_URL, fet
       await request('POST', '/user_management/password_reset', { email });
     },
 
+    /**
+     * Starts setting up an authenticator app. Returns the QR code (a data: image), the secret for typing in by hand,
+     * and the challenge the first code is checked against. WorkOS does not list the app as a second factor until
+     * that first code is right, so an abandoned setup changes nothing.
+     */
+    async enrollAuthenticator(userId, email) {
+      const data = await request('POST', `/user_management/users/${encodeURIComponent(userId)}/auth_factors`, { type: 'totp', totp_issuer: 'Tectura', totp_user: email });
+      return {
+        factorId: data?.authentication_factor?.id ?? '',
+        qrCode: data?.authentication_factor?.totp?.qr_code ?? '',
+        secret: data?.authentication_factor?.totp?.secret ?? '',
+        challengeId: data?.authentication_challenge?.id ?? '',
+      };
+    },
+
+    /** Checks a code from the authenticator app. Returns { valid, factorId }. */
+    async verifyChallenge(challengeId, code) {
+      const data = await request('POST', `/auth/challenges/${encodeURIComponent(challengeId)}/verify`, { code });
+      return { valid: data?.valid === true, factorId: data?.challenge?.authentication_factor_id ?? '' };
+    },
+
+    /** Removes a second factor. */
+    async deleteAuthFactor(factorId) {
+      await request('DELETE', `/auth/factors/${encodeURIComponent(factorId)}`);
+    },
+
     /** Ends the WorkOS-side session without involving the browser. */
     async revokeSession(sessionId) {
       await request('POST', '/user_management/sessions/revoke', { session_id: sessionId });

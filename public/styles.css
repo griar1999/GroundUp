@@ -2357,3 +2357,9 @@ button.mo-pick { justify-content: stretch; grid-template-columns: minmax(0, 1fr)
 .mo-dup { display: grid; gap: var(--sp-1); padding-bottom: var(--sp-2); border-bottom: 1px solid var(--border); }
 .mo-dup > .mo-row { border-bottom: 0; }
 .mo-dup > button.small { justify-self: start; min-height: 44px; }
+
+/* Security screen (#/security): the authenticator QR code and its typed key. */
+.sec-qr { width: 180px; height: 180px; image-rendering: pixelated; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.sec-line { flex-wrap: wrap; }
+.sec-line .what { flex: 1 1 160px; }
+.sec-key { font-size: 14px; word-break: break-all; user-select: all; }

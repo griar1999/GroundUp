@@ -127,7 +127,8 @@ export async function findSession(db, token) {
   return withSystem(db, async (tx) => {
     const row = (
       await tx.query(
-        `SELECT id, auth_subject, email, full_name, two_factor, provider_session_id,
+        `SELECT id, auth_subject, email, full_name, two_factor, provider_session_id, auth_method,
+                extract(epoch FROM now() - created_at) AS signed_in_seconds,
                 extract(epoch FROM now() - last_seen_at) AS idle_seconds
            FROM sessions
           WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
@@ -145,7 +146,35 @@ export async function findSession(db, token) {
       name: row.full_name,
       mfa: row.two_factor === true,
       providerSessionId: row.provider_session_id,
+      authMethod: row.auth_method,
+      // Seconds since the person typed their password (or used their passkey) for this session; the security
+      // settings use it to ask for a fresh sign-in (recentSignIn below).
+      signedInSeconds: Number(row.signed_in_seconds),
     };
+  });
+}
+
+// Changing how someone signs in (their texted-code number, their authenticator app) needs a sign-in within the
+// last 10 minutes, so a browser left signed in cannot be used to move the second step somewhere else.
+export const RECENT_SIGN_IN_SECONDS = 10 * 60;
+export const recentSignIn = (session) => Number.isFinite(session?.signedInSeconds) && session.signedInSeconds <= RECENT_SIGN_IN_SECONDS;
+
+/**
+ * "Sign out everywhere": ends every open session of the person who owns this cookie, on every device, including
+ * this one. Returns the provider's session ids so those can be ended too.
+ */
+export async function revokeAllSessions(db, token) {
+  if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return [];
+  const tokenHash = await sha256Hex(token);
+  return withSystem(db, async (tx) => {
+    const { rows } = await tx.query(
+      `UPDATE sessions SET revoked_at = now()
+        WHERE revoked_at IS NULL
+          AND auth_subject = (SELECT auth_subject FROM sessions WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now())
+        RETURNING provider_session_id`,
+      [tokenHash],
+    );
+    return rows.map((r) => r.provider_session_id).filter(Boolean);
   });
 }
 

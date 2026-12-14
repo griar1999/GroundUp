@@ -70,6 +70,7 @@ import { createMailer, invitationEmail, signingEmail, changesEmail, bidInviteEma
 import * as submittals from './services/submittals.js';
 import * as planSheets from './services/plan-sheets.js';
 import { outboundToday, OUTBOUND_PER_DAY, recordAudit } from './services/audit.js';
+import { recentSignIn } from './auth/sessions.js';
 import * as rfis from './services/rfis.js';
 import { listAudit } from './services/audit.js';
 import { memoryStorage } from './services/storage.js';
@@ -396,14 +397,16 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
 
   // --- Confirming one's own sign-in phone (crew first, owner 2026-12-11) ----------------
   // Someone who came in without a second step (src/auth/routes.js secondStepRequired) confirms their mobile here:
-  // a code is texted (Twilio Verify) and typed back. Once confirmed it is their sign-in number and only an owner can
-  // reset it (POST /api/members/:id/reset-sign-in-phone), so a stolen password cannot move the codes elsewhere.
-  // Sends are limited to 5 an hour per person (audit phone.code_sent).
-  const ownPhone = async (c) => {
+  // a code is texted (Twilio Verify) and typed back. Once confirmed it is their sign-in number. To change it later
+  // (Security screen, body { change: true }) they must have signed in within the last 10 minutes and prove the new
+  // number the same way, so a browser left signed in cannot move the codes elsewhere; an owner can also reset it
+  // (POST /api/members/:id/reset-sign-in-phone). Sends are limited to 5 an hour per person (audit phone.code_sent).
+  const ownPhone = async (c, change = false) => {
     const { user } = await loadIdentity(db, c.get('session'));
     if (!user) throw new HttpError(403, 'no_company', 'Join your company first.');
     const row = (await withSystem(db, (tx) => tx.query('SELECT signin_mobile FROM users WHERE id = $1', [user.id]))).rows[0];
-    if (row?.signin_mobile) throw new HttpError(409, 'phone_confirmed', 'Your sign-in phone is already confirmed. Your company owner can reset it.');
+    if (row?.signin_mobile && !change) throw new HttpError(409, 'phone_confirmed', 'Your sign-in phone is already confirmed. Change it under Security.');
+    if (change && !recentSignIn(c.get('session'))) throw new HttpError(403, 'sign_in_again', 'For your safety, sign out and back in, then change your number within 10 minutes.');
     return user;
   };
   const phoneIn = (value) => {
@@ -412,8 +415,9 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     return to;
   };
   app.post('/api/me/phone/send', async (c) => {
-    const user = await ownPhone(c);
-    const to = phoneIn((await jsonBody(c)).mobile);
+    const body = await jsonBody(c);
+    const user = await ownPhone(c, body.change === true);
+    const to = phoneIn(body.mobile);
     if (!textCodes?.configured) throw new HttpError(503, 'texting_off', 'Texting is not set up for Tectura yet.');
     const recent = (await withSystem(db, (tx) => tx.query("SELECT count(*)::int AS n FROM audit_log WHERE actor_user_id = $1 AND action = 'phone.code_sent' AND created_at > now() - interval '1 hour'", [user.id]))).rows[0].n;
     if (recent >= 5) throw new HttpError(429, 'too_many_codes', 'That is 5 codes this hour. Wait a while and try again.');
@@ -428,18 +432,20 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     return c.json({ sent: true, last: to.slice(-2) });
   });
   app.post('/api/me/phone/check', async (c) => {
-    const user = await ownPhone(c);
     const body = await jsonBody(c);
+    const change = body.change === true;
+    const user = await ownPhone(c, change);
     const to = phoneIn(body.mobile);
     const answer = textCodes?.configured ? await textCodes.check(to, String(body.code ?? '').trim()) : 'wrong';
     if (answer === 'expired') throw new HttpError(400, 'code_expired', 'That code can no longer be used. Text yourself a new one.');
     if (answer !== 'approved') throw new HttpError(400, 'code_wrong', 'That code is not right. Check the text and try again.');
     await withSystem(db, async (tx) => {
-      await tx.query("UPDATE users SET signin_mobile = $2 WHERE id = $1 AND signin_mobile = ''", [user.id, to]);
+      if (change) await tx.query('UPDATE users SET signin_mobile = $2 WHERE id = $1', [user.id, to]);
+      else await tx.query("UPDATE users SET signin_mobile = $2 WHERE id = $1 AND signin_mobile = ''", [user.id, to]);
       // The confirmed number also becomes their Team profile mobile where none was on file.
       await tx.query("UPDATE memberships SET mobile = $2 WHERE user_id = $1 AND status = 'active' AND mobile = ''", [user.id, to]);
       const companyId = (await tx.query("SELECT company_id FROM memberships WHERE user_id = $1 AND status = 'active' ORDER BY created_at LIMIT 1", [user.id])).rows[0]?.company_id;
-      if (companyId) await recordAudit(tx, { companyId, actorUserId: user.id, action: 'phone.confirmed', target: user.email ?? '' });
+      if (companyId) await recordAudit(tx, { companyId, actorUserId: user.id, action: change ? 'phone.changed' : 'phone.confirmed', target: user.email ?? '' });
     });
     return c.json({ confirmed: true });
   });
@@ -519,9 +525,13 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     return c.json({ reset: true });
   });
 
-  app.patch('/api/members/:id', tenant('members.manage', async (c, tx, ctx) => {
+  // A member set to disabled also loses their Gmail connection to this company (connections.dropMemberMail), done as
+  // the system once the change is saved, never inside the company's transaction.
+  app.patch('/api/members/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('members.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const body = await jsonBody(c);
-    return members.updateMember(tx, ctx, idParam(c, 'member_not_found'), {
+    const member = await withTenant(db, ctx, (tx) => members.updateMember(tx, ctx, idParam(c, 'member_not_found'), {
       role: body.role,
       status: body.status,
       title: body.title,
@@ -529,8 +539,13 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
       jobScope: body.jobScope,
       mobile: body.mobile,
       smsOk: body.smsOk,
-    });
-  }));
+    }));
+    if (member.status === 'disabled') {
+      const revoke = await withSystem(db, (sys) => connections.dropMemberMail(sys, { companyId: ctx.companyId, userId: member.userId, actorUserId: ctx.userId }, connectors));
+      if (revoke) await revoke();
+    }
+    return c.json(member);
+  });
 
   app.get('/api/invitations', tenant('members.manage', (c, tx) => members.listInvitations(tx)));
 
@@ -1639,6 +1654,16 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   }));
 
   app.get('/api/projects/:id/invoices', tenant('financials.view', (c, tx) => invoices.listInvoices(tx, idParam(c, 'project_not_found'))));
+  // Ends an invoice's private link now (owner, 2026-12-13); links otherwise last 7 days from sending.
+  app.post('/api/invoices/:id/cancel-link', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const id = idParam(c, 'invoice_not_found');
+    // Row-level security decides whether this person can reach the invoice at all.
+    const seen = await withTenant(db, ctx, (tx) => tx.query('SELECT id FROM invoices WHERE id = $1', [id]));
+    if (seen.rows.length === 0) throw new HttpError(404, 'invoice_not_found');
+    return c.json(await withSystem(db, (sys) => invoices.cancelLink(sys, ctx, id)));
+  });
   // Who at the client an invoice or a document for this job can be e-mailed to (the sender picks when there are several).
   app.get('/api/projects/:id/recipients', tenant('financials.view', (c, tx) => invoices.recipients((sql, args) => tx.query(sql, args), idParam(c, 'project_not_found'))));
   // The addresses picked on the screen, when the request carries any ({ to: [...] }); an invoice sent with no body goes to the usual address.

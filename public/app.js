@@ -1021,6 +1021,7 @@ function moreScreen(me) {
           : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, me.current.companyName))),
         el('ul', { class: 'lines' },
           managesSettings && row('#/settings', 'Settings'),
+          row('#/security', 'Security'),
           me.admin && row('#/admin', 'Tectura admin'),
           el('li', { class: 'install-app', hidden: !installOffer }, el('button', { type: 'button', class: 'line as-row', onclick: installApp }, el('div', { class: 'what' }, el('b', {}, 'Install app')), icon('down'))),
           el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
@@ -1157,6 +1158,7 @@ async function route() {
   try {
     if (section === 'admin' && me.admin) return await adminScreen(me, id);
     if (section === 'more') return moreScreen(me);
+    if (section === 'security') return await securityScreen(me);
     if (section === 'team' && id) return await memberScreen(me, id, message);
     if (section === 'team') return await teamScreen(me, message);
     if (section === 'subs') return await subsScreen(me);
@@ -4389,7 +4391,9 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
           ? `Billed ${day(p.billedOn)}`
           : invoices && p.invoiceStep ? `Invoice when ${p.invoiceStep}` : 'Not billed';
     const part = !p.receivedOn && !inBooks && p.paidCents + books > 0 ? ` · ${dollars(p.paidCents + books)} paid` : '';
-    const state = `${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${part}`;
+    // A sent invoice's link works 7 days from sending unless cancelled (src/services/invoices.js LINK_DAYS).
+    const linkWords = invoice?.status === 'sent' && !p.receivedOn && !inBooks ? (invoice.linkLive ? ` · link until ${day(invoice.linkUntil)}` : ' · link ended') : '';
+    const state = `${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${linkWords}${part}`;
     // The paper plane sends the line's invoice to the client: one that is
     // waiting for approval, or a new one for a line with no step (a change
     // order). Sending one again is kept behind the pencil.
@@ -4407,6 +4411,14 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
             const copied = await navigator.clipboard?.writeText(out.link).then(() => true, () => false);
             toast(copied ? `Invoice ${out.invoice.number} not emailed. Link copied.` : `Invoice ${out.invoice.number} not emailed`);
           });
+        },
+      });
+    // Ends the client's link now; sending again makes a new one.
+    const cancelLink = canEdit && invoice?.linkLive && !p.receivedOn && !inBooks &&
+      iconButton('x', `Cancel the link to invoice ${invoice.number}`, {
+        onclick: () => {
+          if (!confirm(`Cancel the client's link to invoice ${invoice.number}? It stops working now; send the invoice again for a new link.`)) return;
+          act(async () => { await api('POST', `/api/invoices/${invoice.id}/cancel-link`); toast('Link cancelled'); });
         },
       });
     // One tap moves a line on: not billed -> billed -> open the payment form
@@ -4442,7 +4454,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
       { class: 'line' },
       lineSwipe(canEdit, p.title, [
         tick(p.receivedOn || inBooks ? 'done' : p.billedOn ? 'now' : '', label, onTap),
-        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
+        el('div', { class: 'what' }, el('div', { class: 'title' }, el('b', {}, p.title), filed.clip, sendInvoice, cancelLink), el('span', { class: waited > WAITING_DAYS ? 'flag' : '' }, waited > WAITING_DAYS ? `${state} · waiting ${waited} days` : state)),
         el('span', { class: p.receivedOn || inBooks ? 'when amount' : 'when' }, dollars(p.amountCents), part && el('small', {}, `${dollars(p.amountCents - p.paidCents - books)} due`)),
         // A change order's steps take the row's full width under the words and amount, so they stay on one line on a phone.
         p.isChangeOrder && chain(p, inBooks),
@@ -4564,6 +4576,13 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     ? el('a', { class: 'link', href: '#/settings/milestones' }, 'Set up Milestone Payments')
     : missing.length > 0 && el('button', { type: 'button', class: 'link', onclick: () => (ownLines.length === 0 ? fillMilestones() : milestoneSheet(missing, ownLines, baseCents, msTitle, fillMilestones)) }, 'Milestone Payments'));
   const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment]);
+  // The full invoice's client link: until when it works (7 days from sending), with Cancel (owner, 2026-12-13).
+  const fullLink = jobInvoice?.status === 'sent' && received < contract && el('div', { class: 'row amt-ms' },
+    el('span', { class: 'meta' }, `Invoice ${jobInvoice.number} · ${jobInvoice.linkLive ? `link until ${day(jobInvoice.linkUntil)}` : 'link ended'}`),
+    canEdit && jobInvoice.linkLive && el('button', { type: 'button', class: 'link', onclick: () => {
+      if (!confirm(`Cancel the client's link to invoice ${jobInvoice.number}? It stops working now; send the invoice again for a new link.`)) return;
+      act(async () => { await api('POST', `/api/invoices/${jobInvoice.id}/cancel-link`); toast('Link cancelled'); });
+    } }, 'Cancel link'));
   // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };
   // Where the job stands, in one strip (the research: owners want this answer first). Change-order lines raise the
@@ -4599,6 +4618,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     head,
     // On its own line under the heading: squeezed in beside Record Payment it became a one-letter column on a phone.
     fromMilestones && el('div', { class: 'row amt-ms' }, fromMilestones),
+    fullLink,
     strip,
     contractForm,
   );
@@ -8437,7 +8457,8 @@ async function invoiceScreen() {
   try {
     inv = await api('GET', `/api/public/invoice/${encodeURIComponent(token)}`);
   } catch {
-    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'It may have been replaced. Ask the company that sent it for a new link.')));
+    // Links last 7 days and can be cancelled (owner, 2026-12-13); the page cannot tell which, and says so plainly.
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'Invoice links work for 7 days, and a newer link replaces an older one. Ask the company that sent it for a new link.')));
   }
   document.title = `Invoice ${inv.number} · ${inv.companyName}`;
   // Laid out like the invoice the company already sends from its books (approved 2026-12-06): who it is from with
@@ -9997,6 +10018,7 @@ async function settingsScreen(me, message, jumpTo) {
     has('documents') && ['templates', 'Templates', 'Change order, invoice and e-mail wording.', null, '#/settings/templates'],
     me.current.permissions.includes('members.view') && ['team', 'Team', 'People, roles and who sees money.', null, '#/team'],
     ['connections', 'Connections', `QuickBooks, Gmail, Google Drive, Dropbox${connected ? ` · ${connected} connected` : ''}.`, connectionsPanel(linked)],
+    ['security', 'Security', 'Your two-step sign-in (authenticator app or texted codes) and sign out everywhere.', null, '#/security'],
   ].filter(Boolean);
   const open = areas.find(([key, , , cards]) => key === area && cards);
   if (open) {
@@ -11891,6 +11913,141 @@ const PHONE_LATER_KEY = 'tectura.phoneLater';
  * profile number is filled in and can be changed. Once confirmed, a code is texted at every sign-in, and only an
  * owner can reset the number. Twilio's reference shows in the message when a text does not go out.
  */
+// --- Security (#/security): everyone, crew included ------------------------------------------------------
+// The person's own two-step sign-in and devices. Reads GET /auth/security (src/auth/routes.js). Setting up or
+// replacing an authenticator app goes through WorkOS (POST /auth/security/authenticator and /verify); changing
+// the texted-code number proves the new number with a texted code (POST /api/me/phone/send and /check with
+// change: true). The server allows changes only within 10 minutes of signing in, so the screen says so up front
+// instead of letting someone fill in a form that will be refused. "Sign out everywhere" is POST
+// /auth/logout-everywhere.
+async function securityScreen(me) {
+  const back = me.current.permissions.includes('settings.manage') ? { href: '#/settings', label: 'Settings' } : { href: '#/more', label: 'More' };
+  let s;
+  try {
+    s = await api('GET', '/auth/security');
+  } catch (err) {
+    return show(header('Security', me, back), nav('more'), el('main', { class: 'main narrow' }, notice(err.message, 'error')));
+  }
+  const how = { passkey: 'a passkey', text: 'a texted code', authenticator: 'an authenticator app' }[s.signedInWith];
+  const panel = el('div', { class: 'form', hidden: true });
+  const closePanel = () => { panel.hidden = true; panel.replaceChildren(); };
+  const problem = (err) => notice(err.message, 'error');
+
+  // Authenticator app: QR code to scan (or the key to type), then the first 6-digit code confirms it.
+  const setUpApp = async (button) => {
+    button.disabled = true;
+    try {
+      const made = await api('POST', '/auth/security/authenticator', {});
+      const code = el('input', { name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 7, pattern: '[0-9 ]*', required: true });
+      const form = el('form', { class: 'form', onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          await api('POST', '/auth/security/authenticator/verify', { code: code.value });
+          toast('Authenticator app set up');
+          await securityScreen(me);
+        });
+      } },
+      el('b', {}, 'Scan with your authenticator app'),
+      el('p', { class: 'meta' }, 'Use Google Authenticator, Microsoft Authenticator, 1Password or similar. Can’t scan? Type this key instead:'),
+      el('img', { class: 'sec-qr', src: made.qrCode, alt: 'QR code for your authenticator app', width: 180, height: 180 }),
+      el('code', { class: 'sec-key' }, made.secret),
+      el('label', {}, 'Code from the app', code),
+      el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Confirm'), el('button', { type: 'button', onclick: closePanel }, 'Cancel')));
+      panel.replaceChildren(form);
+      panel.hidden = false;
+      code.focus();
+    } catch (err) {
+      panel.replaceChildren(problem(err));
+      panel.hidden = false;
+    }
+    button.disabled = false;
+  };
+
+  const removeApp = async (id) => {
+    if (!confirm('Remove this authenticator app? You will sign in with a texted code instead.')) return;
+    try {
+      await api('DELETE', `/auth/security/authenticator/${encodeURIComponent(id)}`);
+      toast('Authenticator app removed');
+      await securityScreen(me);
+    } catch (err) {
+      panel.replaceChildren(problem(err));
+      panel.hidden = false;
+    }
+  };
+
+  // Texted-code number: the new number is proved with a code before it replaces the old one.
+  const changeNumber = () => {
+    const mobile = el('input', { name: 'mobile', type: 'tel', inputmode: 'tel', autocomplete: 'tel', maxlength: 40, required: true });
+    const code = el('input', { name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 10, pattern: '[0-9]*' });
+    const codeRow = el('label', { hidden: true }, 'Code from the text', code);
+    const status = el('div', {});
+    const confirmButton = el('button', { type: 'submit', class: 'primary', hidden: true }, 'Confirm');
+    const send = el('button', { type: 'button', class: 'primary', onclick: async () => {
+      send.disabled = true; status.replaceChildren();
+      try {
+        const out = await api('POST', '/api/me/phone/send', { mobile: mobile.value, change: true });
+        codeRow.hidden = false; confirmButton.hidden = false; send.textContent = 'Text me a new code'; send.classList.remove('primary');
+        toast(`Code texted to the number ending in ${out.last}`); code.focus();
+      } catch (err) { status.replaceChildren(problem(err)); }
+      send.disabled = false;
+    } }, 'Text me a code');
+    const form = el('form', { class: 'form', onsubmit: (e) => {
+      e.preventDefault();
+      submitting(form, async () => {
+        await api('POST', '/api/me/phone/check', { mobile: mobile.value, code: code.value, change: true });
+        toast('Sign-in number changed');
+        await securityScreen(me);
+      });
+    } },
+    el('label', {}, 'New mobile number', mobile), send, codeRow, status,
+    el('div', { class: 'actions' }, confirmButton, el('button', { type: 'button', onclick: closePanel }, 'Cancel')));
+    panel.replaceChildren(form);
+    panel.hidden = false;
+    mobile.focus();
+  };
+
+  const signOutEverywhere = async (button) => {
+    if (!confirm('Sign out on every phone and computer, including this one?')) return;
+    button.disabled = true;
+    try {
+      const out = await api('POST', '/auth/logout-everywhere', {});
+      localStorage.removeItem(COMPANY_KEY);
+      sessionStorage.removeItem(INVITE_KEY);
+      sessionStorage.removeItem(SETUP_KEY);
+      location.assign(out?.redirect ?? '/');
+    } catch (err) {
+      button.disabled = false;
+      toast(err.message);
+    }
+  };
+
+  const apps = s.authenticators ?? [];
+  const appLine = el('div', { class: 'line sec-line' },
+    el('div', { class: 'what' }, el('b', {}, 'Authenticator app'),
+      el('span', {}, s.authenticators === null ? 'Could not be checked just now' : apps.length ? `Set up${apps[0].since ? ` ${day(apps[0].since)}` : ''}` : 'Not set up')),
+    el('button', { type: 'button', onclick: (e) => setUpApp(e.currentTarget) }, apps.length ? 'Replace' : 'Set up'),
+    ...apps.map((a) => iconButton('trash', 'Remove authenticator app', { onclick: () => removeApp(a.id) })));
+  const textLine = el('div', { class: 'line sec-line' },
+    el('div', { class: 'what' }, el('b', {}, 'Texted codes'),
+      el('span', {}, !s.texting ? 'Texting is not switched on for Tectura yet' : s.textNumberEnd ? `Mobile ending in ${s.textNumberEnd}` : 'No number yet')),
+    s.texting && el('button', { type: 'button', onclick: changeNumber }, s.textNumberEnd ? 'Change number' : 'Add number'));
+
+  show(
+    header('Security', me, back),
+    nav('more'),
+    el('main', { class: 'main narrow' },
+      el('section', { class: 'card form', 'aria-label': 'Two-step sign-in' },
+        el('b', {}, 'Two-step sign-in'),
+        el('p', { class: 'meta' }, `You signed in this time with ${how}.`),
+        !s.recent && el('div', { class: 'notice' }, 'To change these, sign out and back in, then make the change within 10 minutes. ',
+          el('button', { type: 'button', class: 'link', onclick: signOut }, 'Sign out now')),
+        appLine, textLine, panel),
+      el('section', { class: 'card form', 'aria-label': 'Devices' },
+        el('b', {}, 'Devices'),
+        el('p', { class: 'meta' }, 'Lost a phone or used a shared computer? End every Tectura sign-in at once. You will need to sign in again here too.'),
+        el('button', { type: 'button', onclick: (e) => signOutEverywhere(e.currentTarget) }, 'Sign out everywhere'))));
+}
+
 function phoneStep(me) {
   const mobile = el('input', { name: 'mobile', type: 'tel', inputmode: 'tel', autocomplete: 'tel', maxlength: 40, required: true, value: me.phoneOnProfile ?? '' });
   const code = el('input', { name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 10, pattern: '[0-9]*' });

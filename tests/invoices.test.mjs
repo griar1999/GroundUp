@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, testApp, person } from './helpers.mjs';
+import { withSystem } from '../src/db/tenant.js';
 import { createMailer } from '../src/services/email.js';
 import { runReminders, pacificToday, termsDays } from '../src/services/invoices.js';
 
@@ -272,4 +273,26 @@ test('the due date: chosen when sending, from the client\'s terms by default, on
   assert.ok(JSON.stringify(sent.at(-1)).includes(`Due ${words}`), 'the e-mail says when it is due');
   // Sent again without a date: it keeps the one it had.
   assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body.invoice.dueOn, plus(15));
+});
+
+test('an invoice link works for 7 days and can be cancelled; sending again makes a new one', async () => {
+  const { db, call, app, job } = await setup({ mode: 'approval' });
+  const page = (link) => app.request(`http://localhost/api/public/invoice/${link.split('#')[1]}`);
+  const first = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
+  assert.equal((await page(first.link)).status, 200);
+  let mine = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.find((i) => i.id === first.invoice.id);
+  assert.equal(mine.linkLive, true);
+  assert.match(mine.linkUntil, /^\d{4}-\d{2}-\d{2}$/);
+  // Cancelled: the link stops at once; only money editors can cancel; a cancelled link cannot be cancelled again.
+  assert.equal((await call('pam', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 403);
+  assert.equal((await call('alice', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 200);
+  assert.equal((await page(first.link)).status, 404);
+  assert.equal((await call('alice', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 404);
+  // Sending again makes a new link that works; 8 days on it has expired.
+  const again = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
+  assert.equal((await page(again.link)).status, 200);
+  await withSystem(db, (sys) => sys.query("UPDATE invoices SET sent_at = now() - interval '8 days' WHERE id = $1", [again.invoice.id]));
+  assert.equal((await page(again.link)).status, 404, 'expired after 7 days');
+  mine = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.find((i) => i.id === again.invoice.id);
+  assert.equal(mine.linkLive, false);
 });

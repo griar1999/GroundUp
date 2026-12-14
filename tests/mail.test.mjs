@@ -303,3 +303,22 @@ test('files, Bcc, forwarding, reply all and drafts', async () => {
   const log = (await withSystem(db, (tx) => tx.query(`SELECT detail FROM audit_log WHERE action = 'mail.sent' ORDER BY created_at`))).rows;
   assert.deepEqual(log.map((r) => [r.detail.recipients, r.detail.files]), [[2, 1], [1, 1], [1, 0]]);
 });
+
+test('a member set to disabled loses their Gmail connection and mail index; others keep theirs', async () => {
+  const { db, call, connect, asked } = await setup();
+  await connect('pam');
+  await connect('alice');
+  const pam = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'pam@example.com');
+  const gmailOf = (email) => withSystem(db, async (tx) => (await tx.query(
+    "SELECT c.connected_at IS NOT NULL AS on FROM connections c JOIN users u ON u.id = c.user_id WHERE c.provider = 'gmail' AND u.email = $1", [email])).rows[0]?.on ?? false);
+  assert.equal(await gmailOf('pam@example.com'), true);
+  asked.length = 0;
+  assert.equal((await call('alice', 'PATCH', `/api/members/${pam.id}`, { status: 'disabled' })).status, 200);
+  assert.equal(await gmailOf('pam@example.com'), false, 'the disabled member’s mailbox is no longer reachable');
+  assert.equal(await gmailOf('alice@example.com'), true);
+  assert.ok(asked.some((u) => u.includes('revoke')), 'Google is asked to cancel the permission too');
+  const audit = await withSystem(db, async (tx) => (await tx.query("SELECT target FROM audit_log WHERE action = 'connection.disconnected'")).rows.map((r) => r.target));
+  assert.deepEqual(audit, ['Gmail (member deactivated)']);
+  // Saving the same status again finds nothing more to drop.
+  assert.equal((await call('alice', 'PATCH', `/api/members/${pam.id}`, { status: 'disabled' })).status, 200);
+});

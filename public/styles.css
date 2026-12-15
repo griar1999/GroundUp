@@ -2444,5 +2444,7 @@ html.plaid-open, html.plaid-open body { overflow: hidden; }
 .dbx-add { margin-bottom: var(--sp-2); }
 .dbx-add label { flex: 1 1 160px; }
 
-/* The plan set's delete button sits at the end of its name row (plansCard). */
-.plan-row .plan-del { margin-left: auto; flex: none; }
+/* A row that slides left (the Plans tab's plan sets): its delete button is on the right. */
+.jc-swipe.to-left { border-radius: 12px; }
+.jc-swipe.to-left > button.jc-del { left: auto; right: 0; }
+.jc-swipe.to-left > .plan-row { margin: 0; touch-action: pan-y; }

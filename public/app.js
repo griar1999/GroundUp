@@ -2016,12 +2016,12 @@ function recountSteps(job, tasks) {
  * with the Tab key, which uncovers it. Returns the wrapper to put in the list.
  * Used across the app (owner's rule: deleting is always done by sliding).
  */
-function swipeToDelete(row, label, onDelete, { fromInputs = false, toLeft = false } = {}) {
+function swipeToDelete(row, label, onDelete, { fromInputs = false } = {}) {
   const WIDTH = 68; // how far the row slides, which is the button's width
-  // toLeft: the row slides left and the button is on the right (the Plans tab, owner 2026-12-15: "slide left").
-  const way = toLeft ? -1 : 1;
+  // Every row slides LEFT to uncover Delete on its right, as on a phone (owner, 2026-12-15: "make them all slide left").
+  const way = -1;
   const del = el('button', { type: 'button', class: 'jc-del', 'aria-label': label, title: 'Delete', onclick: onDelete }, icon('trash'));
-  const wrap = el('div', { class: `jc-swipe${toLeft ? ' to-left' : ''}` }, del, row);
+  const wrap = el('div', { class: 'jc-swipe' }, del, row);
   let open = false;
   const set = (x, glide) => {
     row.style.transition = glide ? 'transform .15s ease' : 'none';
@@ -3772,12 +3772,13 @@ function swipeRow(canEdit, label, onDelete, tr) {
   const WIDTH = 68;
   const del = el('button', { type: 'button', class: 'jc-del row-del', 'aria-label': label, title: 'Delete', onclick: onDelete }, icon('trash'));
   tr.classList.add('swipe-row');
-  tr.firstElementChild.append(del);
+  // The row slides left like every other (swipeToDelete); the button sits in the last cell, on the right.
+  tr.lastElementChild.append(del);
   let open = false;
   const set = (x, glide) => {
     tr.style.transition = del.style.transition = glide ? 'transform .15s ease' : 'none';
-    tr.style.transform = x > 0 ? `translateX(${x}px)` : '';
-    del.style.transform = x > 0 ? `translateX(${-x}px)` : '';
+    tr.style.transform = x > 0 ? `translateX(${-x}px)` : '';
+    del.style.transform = x > 0 ? `translateX(${x}px)` : '';
     tr.classList.toggle('sliding', x > 0);
   };
   const shut = (e) => {
@@ -3803,14 +3804,14 @@ function swipeRow(canEdit, label, onDelete, tr) {
       if (sideways === null && Math.abs(dx) + Math.abs(dy) > 8) sideways = Math.abs(dx) > Math.abs(dy);
       if (!sideways) return;
       e.preventDefault();
-      set(Math.max(0, Math.min(WIDTH + 12, from + dx)), false);
+      set(Math.max(0, Math.min(WIDTH + 12, from - dx)), false);
     };
     const end = (e) => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
       if (!sideways) return;
-      if (from + (e.clientX - down.clientX) > WIDTH / 2) show(); else shut();
+      if (from - (e.clientX - down.clientX) > WIDTH / 2) show(); else shut();
     };
     window.addEventListener('pointermove', move, { passive: false });
     window.addEventListener('pointerup', end);
@@ -3821,7 +3822,7 @@ function swipeRow(canEdit, label, onDelete, tr) {
 
 /**
  * A Settings row made of text boxes, made slidable: on a phone the row slides
- * right (from anywhere, boxes included) to uncover delete. The row's own
+ * left (from anywhere, boxes included) to uncover delete. The row's own
  * trash is kept in the page but never shown (class mouse-only): it holds the
  * delete action that the slide-out button presses.
  */
@@ -3909,7 +3910,7 @@ function plansCard(me, job, jobFiles, labels, reload) {
     el('div', { class: 'bud-row' }, el('b', {}, 'Plans'), el('span', { class: 'meta' }, sets.length ? `${sets.length} plan ${sets.length === 1 ? 'set' : 'sets'}` : '')),
     problem,
     !label ? el('p', { class: 'meta' }, 'Add a label named Plans in Settings to keep plan sets here.')
-      : sets.length ? el('div', { class: 'rfi-list' }, sets.map((f) => (mayDelete ? swipeToDelete(card(f), `Delete ${f.fileName}`, () => remove(f), { toLeft: true }) : card(f))))
+      : sets.length ? el('div', { class: 'rfi-list' }, sets.map((f) => (mayDelete ? swipeToDelete(card(f), `Delete ${f.fileName}`, () => remove(f)) : card(f))))
         : el('p', { class: 'meta' }, 'No plans on this job yet. Add the plan set to read and measure it here, and ask questions about it.'),
     add && el('label', { class: 'button sm-upload' }, icon('up'), ' Add a plan set (PDF)', add));
 }
@@ -7742,7 +7743,7 @@ function filesCard(o) {
     return el(
       'li',
       {},
-      // A file this person may remove slides to the right to uncover its delete button.
+      // A file this person may remove slides to the left to uncover its delete button.
       lineSwipe(o.canRemove(file), file.fileName, [el('button', { type: 'button', class: 'file-open', 'aria-label': `Open ${file.fileName}`, onclick: open }, mark, words)], async () => {
         if (!confirm(`Remove "${file.fileName}"?`)) return;
         try {
@@ -11415,14 +11416,15 @@ function mailWhen(iso) {
 }
 
 /**
- * Two-way swipe on a list row (Mail): drag right past a third of the row (or 110px) to run `onRight` (delete,
- * red behind the row), left to run `onLeft` (archive, green). A short drag springs back. A drag never counts as
+ * Two-way swipe on a list row (Mail): drag left past a third of the row (or 110px) to run `onLeft` (delete,
+ * red behind the row), right to run `onRight` (archive, green). Left deletes, as every slide-to-delete row in the
+ * app does (owner, 2026-12-15). A short drag springs back. A drag never counts as
  * a tap, so the row's link does not open. Pointer events, so it works with a finger or a mouse.
  */
 function mailSwipe(row, onRight, onLeft) {
   const wrap = el('div', { class: 'mail-swipe' },
-    el('span', { class: 'ms-right', 'aria-hidden': 'true' }, icon('trash'), 'Delete'),
-    el('span', { class: 'ms-left', 'aria-hidden': 'true' }, 'Archive', icon('archive')),
+    el('span', { class: 'ms-right', 'aria-hidden': 'true' }, icon('archive'), 'Archive'),
+    el('span', { class: 'ms-left', 'aria-hidden': 'true' }, 'Delete', icon('trash')),
     row);
   let from = null; let dx = 0; let sideways = null; let dragged = false;
   const place = (x, glide) => { row.style.transition = glide ? 'transform .18s ease' : 'none'; row.style.transform = x ? `translateX(${x}px)` : ''; wrap.dataset.dir = x > 0 ? 'right' : x < 0 ? 'left' : ''; };
@@ -11472,7 +11474,7 @@ async function mailScreen(me, id) {
   };
   const row = (t) => {
     const node = mailRow(t);
-    return mailView.folder === 'trash' && !mailView.q ? node : mailSwipe(node, () => act(t, node, 'trash', 'Deleted'), () => act(t, node, 'archive', 'Archived'));
+    return mailView.folder === 'trash' && !mailView.q ? node : mailSwipe(node, () => act(t, node, 'archive', 'Archived'), () => act(t, node, 'trash', 'Deleted'));
   };
   const mailRow = (t) => el(
     'a',

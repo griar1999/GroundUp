@@ -112,6 +112,7 @@ test('bank feed: connect, sync after the last statement, no doubles, changes and
 
 test('bank feed: when the bank changes data mid-read, the read starts over and nothing is doubled', async () => {
   const { db, call, fake } = await setup();
+  fake.plaid.retryWaitMs = 0;
   const t = (id, day) => ({ transaction_id: id, account_id: 'acc-chk', amount: 10, date: day, name: id, pending: false });
   fake.state.pages.push(
     { added: [t('t1', '2026-12-01')], modified: [], removed: [], next_cursor: 'p1', has_more: true },
@@ -126,6 +127,14 @@ test('bank feed: when the bank changes data mid-read, the read starts over and n
   const stored = (await db.query('SELECT sync_cursor, last_error FROM plaid_items')).rows[0];
   assert.deepEqual([stored.sync_cursor, stored.last_error], ['p2', '']);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM recon_lines WHERE plaid_txn_id IS NOT NULL')).rows[0].n, 2);
+
+  // Still changing after five tries: the person is told it is still loading, in plain words.
+  for (let i = 0; i < 5; i++) fake.state.pages.push({ error: 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' });
+  const id = (await call('alice', 'GET', '/api/plaid')).body.items[0].id;
+  const failed = await call('alice', 'POST', `/api/plaid/items/${id}/sync`);
+  assert.equal(failed.status, 503);
+  assert.match((await call('alice', 'GET', '/api/plaid')).body.items[0].lastError, /still sending its history.*Press Sync again/);
+  assert.equal((await db.query('SELECT sync_cursor FROM plaid_items')).rows[0].sync_cursor, 'p2', 'the saved place is kept');
 });
 
 test('bank feed: not offered without Plaid keys', async () => {

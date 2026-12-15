@@ -3893,8 +3893,16 @@ function plansCard(me, job, jobFiles, labels, reload) {
     try { await uploadFile(`/api/projects/${job.id}/files`, null, file, [label.id]); toast(`${file.name} added to Plans`); await reload(); } catch (err) { fail(err); }
   } });
   const open = (f) => openPlans(f, job, labels ?? []).catch(fail);
+  // Deleting a plan set (owner, 2026-12-15): people who run jobs, as for any job file (the server checks again,
+  // DELETE /api/files/:id). The plan viewer's saved measurements go with it.
+  const mayDelete = me.current.permissions.includes('projects.edit');
+  const remove = async (f) => {
+    if (!confirm(`Delete the plan set "${f.fileName}"?`)) return;
+    try { await api('DELETE', `/api/files/${f.id}`); toast(`${f.fileName} deleted`); await reload(); } catch (err) { fail(err); }
+  };
   const card = (f) => el('div', { class: 'card rfi-row plan-row', role: 'button', tabindex: '0', 'aria-label': `Open the plans ${f.fileName}`, onclick: () => open(f), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(f); } } },
-    el('div', { class: 'bud-row' }, el('span', { class: 'file-icon pdf' }, icon('file')), el('b', { class: 'rfi-name' }, f.fileName)),
+    el('div', { class: 'bud-row' }, el('span', { class: 'file-icon pdf' }, icon('file')), el('b', { class: 'rfi-name' }, f.fileName),
+      mayDelete && iconButton('trash', `Delete ${f.fileName}`, { class: 'del plan-del', onclick: (e) => { e.stopPropagation(); remove(f); }, onkeydown: (e) => e.stopPropagation() })),
     el('div', { class: 'bud-meta' }, [f.addedOn && `Added ${day(f.addedOn)}`, f.addedBy, `${(f.sizeBytes / 1024 / 1024).toFixed(1)} MB`].filter(Boolean).join(' · ')));
   return el('section', { class: 'card', 'aria-label': 'Plans' },
     el('div', { class: 'bud-row' }, el('b', {}, 'Plans'), el('span', { class: 'meta' }, sets.length ? `${sets.length} plan ${sets.length === 1 ? 'set' : 'sets'}` : '')),

@@ -2443,3 +2443,6 @@ html.plaid-open, html.plaid-open body { overflow: hidden; }
 .dbx-add { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-2); padding: var(--sp-3); background: #fff; border: 1px solid var(--border); border-radius: 12px; }
 .dbx-add { margin-bottom: var(--sp-2); }
 .dbx-add label { flex: 1 1 160px; }
+
+/* The plan set's delete button sits at the end of its name row (plansCard). */
+.plan-row .plan-del { margin-left: auto; flex: none; }

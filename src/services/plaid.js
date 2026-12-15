@@ -163,9 +163,23 @@ export async function syncItem(sys, companyId, itemUuid, plaid, connectors) {
   };
   let cursor = item.sync_cursor;
   let added = 0;
+  // When the bank's data changes while the pages are being read (common right after a bank is linked, while Plaid is
+  // still loading its history), Plaid answers TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION and asks for the whole read
+  // again from where it started. Re-reading is safe: an added line is kept once (ON CONFLICT on plaid_txn_id), and
+  // changes and removals give the same result twice.
+  const readPage = async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await plaid.sync(accessToken, cursor);
+      } catch (err) {
+        if (err.plaidCode !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' || attempt >= 3) throw err;
+        cursor = item.sync_cursor;
+      }
+    }
+  };
   try {
     for (let page = 0; page < 40; page++) {
-      const data = await plaid.sync(accessToken, cursor);
+      const data = await readPage();
       for (const t of data.added ?? []) {
         const recon = accounts.get(t.account_id);
         if (!recon || t.pending || !t.date || t.date < startOf.get(recon)) continue;

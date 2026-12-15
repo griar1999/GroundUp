@@ -24,7 +24,12 @@ function fakePlaid() {
     if (path === '/item/public_token/exchange') return ok({ access_token: 'access-sandbox-secret', item_id: 'item-1' });
     if (path === '/accounts/get') return ok({ item: { institution_id: 'ins_1' }, accounts: [{ account_id: 'acc-chk', name: 'Checking', mask: '4784', type: 'depository' }] });
     if (path === '/institutions/get_by_id') return ok({ institution: { name: 'Bank of the Sierra' } });
-    if (path === '/transactions/sync') return ok(state.pages.shift() ?? { added: [], modified: [], removed: [], next_cursor: body.cursor ?? 'c0', has_more: false });
+    if (path === '/transactions/sync') {
+      const page = state.pages.shift() ?? { added: [], modified: [], removed: [], next_cursor: body.cursor ?? 'c0', has_more: false };
+      // A page given as { error } answers as Plaid does with that error code.
+      if (page.error) return new Response(JSON.stringify({ error_code: page.error, error_message: 'Underlying transaction data changed since last page was fetched. Please restart pagination from last update.' }), { status: 400 });
+      return ok(page);
+    }
     if (path === '/item/remove') return ok({});
     return new Response('{}', { status: 404 });
   };
@@ -103,6 +108,24 @@ test('bank feed: connect, sync after the last statement, no doubles, changes and
   assert.ok(fake.seen.some((s) => s.path === '/item/remove' && s.body.access_token === 'access-sandbox-secret'), 'Plaid is told to forget the access');
   assert.equal((await call('alice', 'GET', '/api/plaid')).body.items.length, 0);
   assert.equal((await lines()).length, 1, 'lines already in Reconcile stay');
+});
+
+test('bank feed: when the bank changes data mid-read, the read starts over and nothing is doubled', async () => {
+  const { db, call, fake } = await setup();
+  const t = (id, day) => ({ transaction_id: id, account_id: 'acc-chk', amount: 10, date: day, name: id, pending: false });
+  fake.state.pages.push(
+    { added: [t('t1', '2026-12-01')], modified: [], removed: [], next_cursor: 'p1', has_more: true },
+    { error: 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' },
+    { added: [t('t1', '2026-12-01')], modified: [], removed: [], next_cursor: 'p1', has_more: true },
+    { added: [t('t2', '2026-12-02')], modified: [], removed: [], next_cursor: 'p2', has_more: false },
+  );
+  const made = await call('alice', 'POST', '/api/plaid/items', { publicToken: 'public-sandbox-1234567' });
+  assert.equal(made.status, 200);
+  assert.equal(made.body.added, 2, 'both lines, once each');
+  assert.deepEqual(fake.seen.filter((x) => x.path === '/transactions/sync').map((x) => x.body.cursor ?? null), [null, 'p1', null, 'p1'], 'the read started over from the beginning');
+  const stored = (await db.query('SELECT sync_cursor, last_error FROM plaid_items')).rows[0];
+  assert.deepEqual([stored.sync_cursor, stored.last_error], ['p2', '']);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM recon_lines WHERE plaid_txn_id IS NOT NULL')).rows[0].n, 2);
 });
 
 test('bank feed: not offered without Plaid keys', async () => {

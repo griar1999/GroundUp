@@ -164,15 +164,19 @@ export async function syncItem(sys, companyId, itemUuid, plaid, connectors) {
   let cursor = item.sync_cursor;
   let added = 0;
   // When the bank's data changes while the pages are being read (common right after a bank is linked, while Plaid is
-  // still loading its history), Plaid answers TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION and asks for the whole read
-  // again from where it started. Re-reading is safe: an added line is kept once (ON CONFLICT on plaid_txn_id), and
-  // changes and removals give the same result twice.
+  // still loading up to two years of history), Plaid answers TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION and asks for
+  // the whole read again from where it started. It waits a little longer each time (2, 4, 8, 16 seconds), since an
+  // instant retry tends to meet the same loading. Re-reading is safe: an added line is kept once (ON CONFLICT on
+  // plaid_txn_id), and changes and removals give the same result twice.
+  const pause = plaid.retryWaitMs ?? 2000;
   const readPage = async () => {
     for (let attempt = 0; ; attempt++) {
       try {
         return await plaid.sync(accessToken, cursor);
       } catch (err) {
-        if (err.plaidCode !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' || attempt >= 3) throw err;
+        if (err.plaidCode !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION') throw err;
+        if (attempt >= 4) throw new HttpError(503, 'plaid_still_loading', `The bank is still sending its history to Plaid (tried ${new Date().toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' })}). Press Sync again in a few minutes; it is also tried every night.`);
+        if (pause) await new Promise((done) => setTimeout(done, pause * 2 ** attempt));
         cursor = item.sync_cursor;
       }
     }

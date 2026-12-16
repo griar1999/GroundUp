@@ -7,8 +7,8 @@
 // themselves are in src/services/mail.js; Gmail's calls are the `gmail`
 // connector in src/services/connections.js.
 // Reads/writes: mail_threads, mail_sync (the caller's own rows only, through
-// row-level security). Reads: projects (to file mail under a job by its
-// subject), connections (the caller's own Gmail tokens, via mail.js),
+// row-level security). Reads: projects (to file mail under a job by its name or
+// store number, src/services/mailjobs.js), connections (the caller's own Gmail tokens, via mail.js),
 // invoices (the ones a row names, for its chip; src/services/mailhints.js
 // works out each row's badge, date tile and invoice from its words).
 //
@@ -26,6 +26,10 @@ import { HttpError } from '../errors.js';
 import { withTenant } from '../db/tenant.js';
 import { mailbox, readMail } from './mail.js';
 import { hintsFor, invoiceNumbers } from './mailhints.js';
+import { jobFor } from './mailjobs.js';
+
+// The company's open jobs, for filing mail (src/services/mailjobs.js reads their names and job numbers).
+const JOBS_SQL = 'SELECT id, name, job_number AS "jobNumber" FROM projects WHERE archived_at IS NULL';
 
 // Conversations read from Gmail per call (each is one request to Gmail).
 const BUDGET = 30;
@@ -56,9 +60,9 @@ async function store(tx, ctx, jobs, id, meta) {
     await tx.query('DELETE FROM mail_threads WHERE gmail_thread_id = $1', [id]);
     return;
   }
-  // Filed under the job its subject names; longest names first so "UPS 66260" is not taken for "UPS 6626".
+  // Filed under the job its subject or preview line names: the job's name, or its store number (src/services/mailjobs.js).
   const subject = String(meta.subject ?? '').slice(0, 300);
-  const job = jobs.find((j) => j.name.length >= 3 && subject.toLowerCase().includes(j.name.toLowerCase()));
+  const job = jobFor(jobs, { subject, snippet: meta.snippet, addresses: meta.addresses });
   await tx.query(
     `INSERT INTO mail_threads (company_id, user_id, gmail_thread_id, subject, snippet, senders, addresses, last_at, message_count, unread, starred, labels, project_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
@@ -72,6 +76,20 @@ async function store(tx, ctx, jobs, id, meta) {
   );
 }
 
+/** Files the newest unfiled conversations that now match a job; a person's own choice (filed) is left alone. */
+async function refile(tx, jobs) {
+  if (jobs.length === 0) return 0;
+  const open = (await tx.query('SELECT gmail_thread_id AS id, subject, snippet, addresses FROM mail_threads WHERE NOT filed AND project_id IS NULL ORDER BY last_at DESC LIMIT 400')).rows;
+  let filed = 0;
+  for (const t of open) {
+    const job = jobFor(jobs, t);
+    if (!job) continue;
+    await tx.query('UPDATE mail_threads SET project_id = $2 WHERE gmail_thread_id = $1 AND NOT filed AND project_id IS NULL', [t.id, job.id]);
+    filed += 1;
+  }
+  return filed;
+}
+
 /**
  * Brings the index a step closer to Gmail: first what changed since the last
  * sync, then (until it is done) the next piece of older mail.
@@ -83,8 +101,11 @@ export async function syncMailbox(deps, ctx) {
   const { app, tokens } = box;
   const tenant = (fn) => withTenant(deps.db, ctx, fn);
   let state = (await tenant((tx) => tx.query('SELECT history_id, backfill_token, backfill_done, attachment_token, attachment_done FROM mail_sync'))).rows[0];
-  const jobs = (await tenant((tx) => tx.query('SELECT id, name FROM projects WHERE archived_at IS NULL ORDER BY length(name) DESC'))).rows;
+  const jobs = (await tenant((tx) => tx.query(JOBS_SQL))).rows;
   let left = BUDGET;
+  // Mail already in the list that no person filed and no job matched yet is looked at again (a job made after the
+  // mail came, or the store-number matching added 2026-12-16). Reads the index only, a few hundred rows.
+  await tenant((tx) => refile(tx, jobs));
 
   // The first sync notes where "now" is before reading anything, so nothing that arrives meanwhile is missed.
   if (!state || !state.history_id) {
@@ -182,7 +203,7 @@ export async function listMailbox(deps, ctx, { folder = 'inbox', before = null, 
     const found = await app.threadIds(tokens, { q: words, max: BUDGET });
     const metas = await Promise.all(found.ids.map((id) => app.threadMeta(tokens, id)));
     return tenant(async (tx) => {
-      const jobs = (await tx.query('SELECT id, name FROM projects WHERE archived_at IS NULL ORDER BY length(name) DESC')).rows;
+      const jobs = (await tx.query(JOBS_SQL)).rows;
       for (const [i, id] of found.ids.entries()) await store(tx, ctx, jobs, id, metas[i]);
       const { rows } = await tx.query(`SELECT ${ROW} FROM mail_threads t WHERE t.gmail_thread_id = ANY($1) ORDER BY t.last_at DESC`, [found.ids]);
       return { connected, threads: await withHints(tx, rows), more: false, counts: await counts(tx) };

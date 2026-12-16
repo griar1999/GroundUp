@@ -130,8 +130,11 @@ export async function paymentInReach(tx, paymentId) {
 export async function recipients(query, projectId) {
   const job = (await query(
     `SELECT pr.client_name AS "clientName", pr.client_email AS "clientEmail", pr.client_pm AS "clientPm", pr.client_pm_email AS "clientPmEmail",
-            cl.id AS "clientId", cl.name, cl.email, cl.billing_email AS "billingEmail"
-       FROM projects pr LEFT JOIN clients cl ON cl.id = pr.client_id WHERE pr.id = $1`,
+            cl.id AS "clientId", cl.name, cl.email, cl.billing_email AS "billingEmail",
+            k.name AS "coordinatorName", k.email AS "coordinatorEmail"
+       FROM projects pr LEFT JOIN clients cl ON cl.id = pr.client_id
+       LEFT JOIN coordinators k ON k.id = pr.coordinator_id AND k.company_id = pr.company_id
+      WHERE pr.id = $1`,
     [projectId],
   )).rows[0];
   if (!job) throw new HttpError(404, 'project_not_found');
@@ -142,6 +145,8 @@ export async function recipients(query, projectId) {
     { name: job.clientName, email: job.clientEmail, what: 'Client' },
     ...contacts.map((k) => ({ name: k.name, email: k.email, what: k.title || 'Contact' })),
     { name: job.clientPm, email: job.clientPmEmail, what: 'Client PM' },
+    // The job's project coordinator (0039; owner, 2026-12-16: "show PM or PC emails as well").
+    { name: job.coordinatorName, email: job.coordinatorEmail, what: 'Project coordinator' },
   ];
   const seen = new Set();
   return list.filter((r) => {

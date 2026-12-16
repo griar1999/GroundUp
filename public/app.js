@@ -8020,7 +8020,8 @@ async function saveThumb(fileId, blob) {
 const galleryCache = new Map();
 async function galleryPhoto(file) {
   if (galleryCache.has(file.id)) return galleryCache.get(file.id);
-  const res = await fetch(`/api/files/${file.id}/file`, { headers: withCompany() });
+  // file.src: a photo from somewhere else than job files (an e-mail's attachment); its address is its id.
+  const res = await fetch(file.src ?? `/api/files/${file.id}/file`, { headers: withCompany() });
   if (!res.ok) throw new Error('The photo could not be opened.');
   const url = await asDataUrl(await res.blob());
   // A handful of full photos is plenty to swipe back and forth; older ones are let go.
@@ -11676,6 +11677,7 @@ function mailCard(path, subject = '', opts = {}) {
         } }),
       ),
     );
+    card.classList.remove('mail-conv');
     card.replaceChildren(form);
     if (!(m.to ?? []).length) form.to.focus(); else if (!m.subject) form.subject.focus(); else setTimeout(() => editor.focus(), 300);
     // The person's signature goes at the foot, two lines down, with the cursor left at the top to
@@ -11711,14 +11713,27 @@ function mailCard(path, subject = '', opts = {}) {
       card.removeAttribute('aria-busy');
       return fail(err);
     }
+    // The conversation in the Mail list's look (owner, 2026-12-16): the subject with the job and invoice chips and a
+    // date tile under it, each message with its sender's coloured initial, photos as a grid of pictures that open the
+    // gallery, other files as tiles, and Reply, Reply all and Forward as buttons along the bottom.
+    const h = thread.row?.hints ?? {};
+    allPhotos.length = 0;
+    const chips = [
+      thread.row?.jobName && el('a', { class: 'mr-chip', href: `#/jobs/${thread.row.projectId}` }, thread.row.jobName),
+      h.invoice && el('a', { class: 'mr-chip money', href: `#/invoices/${h.invoice.id}` }, `Invoice ${h.invoice.number}${h.invoice.linkLive ? '' : ' · closed'}`),
+      h.date && el('span', { class: 'mr-chip date' }, `${h.date.word} ${new Date(`${h.date.day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' })}`),
+    ].filter(Boolean);
+    const replyBar = el('div', { class: 'mail-replybar', role: 'toolbar', 'aria-label': 'Answer' },
+      el('button', { type: 'button', class: 'mrb-btn primary', onclick: () => reply(thread, false) }, icon('reply'), el('span', {}, 'Reply')),
+      // Reply all only when there is someone besides the sender to include.
+      thread.replyAllCc.length > 0 && el('button', { type: 'button', class: 'mrb-btn', onclick: () => reply(thread, true) }, icon('replyAll'), el('span', {}, 'Reply all')),
+      el('button', { type: 'button', class: 'mrb-btn', onclick: () => forward(thread) }, icon('forward'), el('span', {}, 'Forward')));
+    card.classList.add('mail-conv');
     card.replaceChildren(
       head(
-        iconButton('left', 'Back to conversations', { onclick: home }),
-        el('b', { class: 'mail-subject' }, thread.subject || 'No subject'),
-        iconButton('reply', 'Reply', { onclick: () => reply(thread, false) }),
-        // Reply all only when there is someone besides the sender to include.
-        thread.replyAllCc.length > 0 && iconButton('replyAll', 'Reply all', { onclick: () => reply(thread, true) }),
-        iconButton('forward', 'Forward', { onclick: () => forward(thread) }),
+        // In the Mail section the header's back arrow leads to the list; the E-mail tabs need this one.
+        !opts.thread && iconButton('left', 'Back to conversations', { onclick: home }),
+        el('div', { class: 'mc-title' }, el('b', { class: 'mail-subject' }, thread.subject || 'No subject'), chips.length > 0 && el('div', { class: 'mr-chips' }, chips)),
       ),
       ...thread.messages.map((m) => {
         const at = `${readAt}/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(m.id)}`;
@@ -11731,26 +11746,48 @@ function mailCard(path, subject = '', opts = {}) {
         }
         // Pictures from the internet stay off until asked for: loading them tells the sender the mail was opened.
         const pictures = frame && m.remoteImages && iconButton('image', 'Show pictures', { onclick: () => { frame.src = `${at}/html?images=1`; pictures.hidden = true; } });
+        const who = m.draft ? 'Draft' : m.sent ? 'You' : m.from;
+        const avatar = el('span', { class: 'mr-av mm-av', 'aria-hidden': 'true' }, (String(who).match(/[A-Za-z0-9]/)?.[0] ?? '?').toUpperCase());
+        avatar.style.backgroundColor = m.sent ? 'var(--green)' : mailColour(who);
+        // Photos as pictures (tap: the gallery, through all the conversation's photos); the rest as tiles to open.
+        const isPhoto = (f) => /^image\/(jpeg|png|webp|gif)$/i.test(f.mime);
+        const photos = m.files.filter(isPhoto).map((f) => ({ id: `${at}/files/${f.index}`, src: `${at}/files/${f.index}`, fileName: f.name, mime: f.mime }));
+        const others = m.files.filter((f) => !isPhoto(f));
+        const grid = photos.length > 0 && el('div', { class: 'mm-photos' }, photos.map((p, i) => {
+          const tile = el('button', { type: 'button', class: 'mm-photo', 'aria-label': `Open ${p.fileName}`, onclick: () => openGallery(allPhotos, allPhotos.indexOf(p), { caption: (x) => el('span', {}, el('b', {}, x.fileName)) }) });
+          mailPicture(p.src).then((url) => { if (url) { thumbCache.set(p.id, url); tile.replaceChildren(el('img', { src: url, alt: '' })); } });
+          return tile;
+        }));
+        allPhotos.push(...photos);
         return el(
           'article',
-          { class: m.sent ? 'mail-msg me' : 'mail-msg' },
+          { class: m.sent ? 'mail-msg mm me' : 'mail-msg mm' },
           el(
             'div',
-            { class: 'mail-from' },
-            el('small', {}, [m.draft ? 'Draft' : m.sent ? 'You' : m.from, when(m.at)].filter(Boolean).join(' · ')),
+            { class: 'mail-from mm-from' },
+            avatar,
+            el('span', { class: 'mm-who' }, el('b', {}, who), el('small', {}, [when(m.at), m.sent && m.to && `to ${m.to}`].filter(Boolean).join(' · '))),
             pictures,
             // An unsent message opens in the writing form again, to be finished and sent.
             m.draft?.id && iconButton('pencil', 'Edit draft', { onclick: () => write({ to: m.to ? m.to.split(', ') : [], cc: m.cc, bcc: m.draft.bcc, subject: m.draft.subject, html: m.draft.html || asHtml(m.text), thread: thread.messages.some((x) => !x.draft) ? thread : null, draftId: m.draft.id }) }),
           ),
           frame || el('p', {}, m.text),
-          m.files.length > 0 && el('div', { class: 'mail-files' }, m.files.map((f) => el('a', { class: 'mail-file', href: `${at}/files/${f.index}`, target: '_blank', rel: 'noopener' }, icon('clip'), el('span', {}, f.name)))),
+          grid,
+          others.length > 0 && el('div', { class: 'mail-files mm-files' }, others.map((f) => {
+            const pdf = f.mime === 'application/pdf' || /\.pdf$/i.test(f.name);
+            return el('a', { class: 'mail-file mm-file', href: `${at}/files/${f.index}`, target: '_blank', rel: 'noopener' }, el('span', { class: pdf ? 'mm-kind pdf' : 'mm-kind' }, pdf ? 'PDF' : icon('file')), el('span', {}, f.name));
+          })),
         );
       }),
+      replyBar,
     );
     card.removeAttribute('aria-busy');
   };
+  // Every photo of the open conversation, in order, for the gallery.
+  const allPhotos = [];
 
   async function list() {
+    card.classList.remove('mail-conv');
     card.setAttribute('aria-busy', 'true');
     let got;
     try {
@@ -11875,6 +11912,24 @@ const keepThumb = (id, url, photos) => {
   while (mailThumbs.size > 120) mailThumbs.delete(mailThumbs.keys().next().value);
   try { localStorage.setItem(MAIL_THUMBS, JSON.stringify(Object.fromEntries(mailThumbs))); } catch { /* storage full: shown this time only */ }
 };
+/** A small picture (160px) of one e-mail photo, read with the company header; kept for this visit. */
+const mailPictures = new Map();
+function mailPicture(src) {
+  if (!mailPictures.has(src)) {
+    mailPictures.set(src, (async () => {
+      const res = await fetch(src, { headers: withCompany() });
+      if (!res.ok) return null;
+      const picture = await createImageBitmap(await res.blob());
+      const side = 160;
+      const canvas = el('canvas', { width: side, height: side });
+      const scale = Math.max(side / picture.width, side / picture.height);
+      canvas.getContext('2d').drawImage(picture, (side - picture.width * scale) / 2, (side - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
+      return canvas.toDataURL('image/jpeg', 0.75);
+    })().catch(() => null));
+  }
+  return mailPictures.get(src);
+}
+
 async function mailThumb(threadId) {
   const kept = mailThumbs.get(threadId);
   if (kept?.url) return kept;
@@ -12096,7 +12151,7 @@ async function mailThreadScreen(me, id) {
       iconButton('mail', 'Mark unread', { onclick: () => act('unread', 'Marked unread') }),
       iconButton('star', row.starred ? 'Remove star' : 'Star', { class: row.starred ? 'on' : '', 'aria-pressed': String(row.starred), onclick: () => act(row.starred ? 'unstar' : 'star') }),
       jobs.length > 0 && el('span', { class: row.projectId ? 'icon-btn pick-over on' : 'icon-btn pick-over', title: 'File under a job' }, icon('tag'), pick),
-      row.jobName && el('a', { class: 'mail-job', href: `#/jobs/${row.projectId}` }, row.jobName),
+      // The job itself shows as a chip under the subject (mailCard), so it is not repeated here.
     ].filter(Boolean));
   };
   const card = mailCard('/api/mail', '', { sendPath: '/api/mail/send', readPath: '/api/mail/threads', thread: id, onBack: back, onOpen: (thread, tools) => drawActions(thread.row, tools) });

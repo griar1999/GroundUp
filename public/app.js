@@ -5833,8 +5833,8 @@ async function proposalSheet(job, e, at, reload) {
     el('div', { class: 'row' }, el('b', {}, wording.title), el('span', { class: 'spacer' }), el('b', {}, dollars(wording.totalCents))),
     el('pre', { class: 'prop-text' }, wording.body),
     el('div', { class: 'est-grid2' },
-      el('label', {}, 'Client', el('input', { name: 'recipientName', maxlength: 120, value: job.clientPm || job.clientName || '', autocomplete: 'off' })),
-      el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, value: job.clientPmEmail || job.clientEmail || '', autocomplete: 'off' }))),
+      el('label', {}, 'Name', el('input', { name: 'recipientName', maxlength: 120, value: job.clientPm || job.clientName || '', autocomplete: 'off' })),
+      el('label', {}, 'Email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, value: job.clientPmEmail || job.clientEmail || '', autocomplete: 'off' }))),
     e.proposal && e.proposal.status === 'sent' && el('p', { class: 'meta' }, 'Sending cancels the proposal already sent.'),
     el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
   f.addEventListener('submit', (ev) => {
@@ -8567,9 +8567,10 @@ function documentFields(job, documents, templates, money, payments) {
     el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
     el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
     sendToLabel,
-    el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
+    // Name and Email (owner, 2026-12-16): who signs may be the client, its PM or the project coordinator.
+    el('label', {}, 'Name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
     // Filled in from the job or the Send to picker; with an address Tectura emails the signing link itself.
-    el('label', {}, 'Client’s email', emailBox),
+    el('label', {}, 'Email', emailBox),
     el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
     el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 6, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
   ];
@@ -8783,7 +8784,7 @@ async function documentScreen(me, jobId, id) {
         ),
         el('span', { class: doc.status === 'signed' ? 'banner ok' : doc.status === 'void' ? 'banner late' : 'banner' }, documentState(doc)),
         problem,
-        el('div', { class: 'facts' }, fact('Client', doc.recipientName), fact('Client’s email', doc.recipientEmail), fact('Amount', doc.amountCents !== null && changeWords(doc.amountCents)), fact('Sent', day(doc.sentOn)), fact('PDF', doc.hasFile && doc.fileName)),
+        el('div', { class: 'facts' }, fact('Name', doc.recipientName), fact('Email', doc.recipientEmail), fact('Amount', doc.amountCents !== null && changeWords(doc.amountCents)), fact('Sent', day(doc.sentOn)), fact('PDF', doc.hasFile && doc.fileName)),
         doc.body && el('p', { class: 'notes' }, doc.body),
         doc.hasFile && el('button', { type: 'button', class: 'link', onclick: (e) => openPdf().catch((err) => e.target.after(notice(err.message, 'error'))) }, 'Open the PDF'),
         link && emailedTo.has(doc.id) && notice(`Emailed to ${emailedTo.get(doc.id)}. The link below is the same one.`),

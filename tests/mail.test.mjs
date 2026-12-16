@@ -229,6 +229,16 @@ test('cleanHtml removes what could act, keeps what formats', async () => {
   assert.match(body, /tracker\.example/);
 });
 
+test('a message is shown in Tectura\'s reading style, with mail programs\' empty paragraphs taken out', async () => {
+  const { cleanHtml, tidyGaps } = await import('../src/services/mail.js');
+  // Outlook's blank lines: empty paragraphs (with <o:p>), several in a row, at the start and the end.
+  assert.equal(tidyGaps('<p class=MsoNormal><o:p>&nbsp;</o:p></p><p>Hello,</p><p class=MsoNormal><o:p>&nbsp;</o:p></p><p>&nbsp;</p><div><br></div><p>Line<br>two</p><p>&nbsp;</p>'), '<p>Hello,</p><p></p><p>Line<br>two</p>');
+  const out = cleanHtml('<p style="font-family:Calibri;background:yellow"><b>Bid form</b></p>');
+  assert.match(out, /<div class="tectura-mail"><p style="font-family:Calibri;background:yellow"><b>Bid form<\/b><\/p><\/div>/, 'the sender\'s own emphasis stays');
+  assert.match(out, /font-family:inherit!important/, 'Tectura\'s typeface over the mail program\'s');
+  assert.match(out, /\.tectura-mail\{max-width:720px\}/, 'a readable line length');
+});
+
 test('a formatted message is allow-listed before it is sent; a signature before it is kept', async () => {
   const { call, connect, job, sentRaw } = await setup();
   await connect('alice');

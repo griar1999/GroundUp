@@ -13,7 +13,11 @@
 // When two jobs share the number (a UPS Store 0250 and a Little Caesars 0250), the brand decides: words in the
 // subject, preview or the senders' addresses (UPS, TUPSS, The UPS Store, upsstore.com, Little Caesars). Still more
 // than one: no job (a wrong label is worse than none). So too when the words name two or more different jobs.
-// Read only: the full message text is not fetched, the index's subject and preview line are enough.
+// jobFor works from the index alone (subject and preview line). jobInText (owner, 2026-12-16: "Read the full email
+// body to find the job too") applies the same rules to a conversation's full text, minus quoted earlier mail, for the
+// conversations jobFor could not place; src/services/mailbox.js reads that text from Gmail a few at a time.
+// mailFiles picks which files of a conversation filed under a job are saved into the job's Files (owner,
+// 2026-12-16: "if invoices or images or files are attached placed them in under the FILE and dropbox folder").
 
 const BRANDS = [
   ['ups', /\b(tupss|the\s*ups\s*store|ups\s*store|upsstore|theupsstore|ups)\b/i],
@@ -65,4 +69,80 @@ export function jobFor(jobs, row) {
     if (named.size > 1) return null;
   }
   return null;
+}
+
+/**
+ * The part of a message its sender wrote: quoted earlier mail is cut, so a reply that quotes a thread about another
+ * store does not count that store. Cuts at "On ... wrote:", "-----Original Message-----", an Outlook "From: ... Sent:"
+ * block, and drops lines starting with ">".
+ */
+export function ownText(text) {
+  const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  for (const [i, line] of lines.entries()) {
+    const t = line.trim();
+    if (/^-{2,}\s*original message\s*-{2,}$/i.test(t) || /^_{10,}$/.test(t)) break;
+    if (/^on\b.{0,200}\bwrote:$/i.test(t) || (/^on\b/i.test(t) && /wrote:$/i.test(`${t} ${String(lines[i + 1] ?? '').trim()}`) && t.length < 200)) break;
+    if (/^from:\s/i.test(t) && lines.slice(i + 1, i + 4).some((l) => /^(sent|date):\s/i.test(l.trim()))) break;
+    if (t.startsWith('>')) continue;
+    out.push(line);
+  }
+  return out.join('\n').slice(0, 20000);
+}
+
+/**
+ * The job some full text is about, by the same rules as jobFor: a job's whole name, else its store number standing on
+ * its own (brand from the text and the addresses on a tie). Two or more different jobs named: none.
+ */
+export function jobInText(jobs, text, addresses = []) {
+  const words = String(text ?? '');
+  const lower = words.toLowerCase();
+  // Whole names; a name inside a longer one that also matched ("UPS 662" in "UPS 6626") does not count apart.
+  const names = [...jobs].filter((j) => j.name.length >= 3 && lower.includes(j.name.toLowerCase()));
+  const whole = names.filter((j) => !names.some((o) => o !== j && o.name.length > j.name.length && o.name.toLowerCase().includes(j.name.toLowerCase())));
+  if (whole.length === 1) return whole[0];
+  if (whole.length > 1) return null;
+  const keyed = jobs.map((j) => ({ job: j, key: jobKey(j) })).filter((x) => x.key);
+  const brands = brandsIn(`${words} ${addresses.join(' ')}`);
+  const named = new Map();
+  for (const number of new Set(numbersIn(words))) {
+    let found = keyed.filter((x) => x.key.number === number);
+    if (found.length > 1) found = found.filter((x) => !x.key.brand || brands.has(x.key.brand));
+    if (found.length > 1) found = found.filter((x) => x.key.brand && brands.has(x.key.brand));
+    if (found.length === 1) named.set(found[0].job.id, found[0].job);
+  }
+  return named.size === 1 ? [...named.values()][0] : null;
+}
+
+// What a job file may be (src/services/files.js checks the bytes again), by Gmail's type or the file name.
+const SAVEABLE = /^(application\/pdf|image\/(jpeg|jpg|png)|application\/vnd\.openxmlformats-officedocument\.(spreadsheetml\.sheet|wordprocessingml\.document)|application\/(vnd\.ms-excel|msword)|text\/csv)$/;
+const SAVEABLE_NAME = /\.(pdf|jpe?g|png|xlsx?|docx?|csv)$/i;
+// Pictures smaller than this are logos and signature icons, not photos of the work.
+export const MIN_PHOTO_BYTES = 20 * 1024;
+const MAX_BYTES = 25 * 1024 * 1024;
+
+/**
+ * The files of a conversation worth saving to its job: [{ message, file, ref, kind }]. Only mail that came in (not
+ * the person's own sent mail or drafts, which are mostly files already in Tectura); not pictures shown inside the
+ * message (signatures, logos) or small ones; only what a job file may be, 25 MB at most. kind: 'invoice' (a PDF named
+ * like an invoice, or a PDF in a conversation whose subject says invoice), 'photo' or 'other', for its label.
+ * ref: the message's Message-ID header (the same in every mailbox it reached) and the file's place in it.
+ */
+export function mailFiles(messages, subject = '') {
+  const out = [];
+  for (const m of messages ?? []) {
+    if (m.sent || m.draft) continue;
+    for (const f of m.files ?? []) {
+      const name = String(f.name ?? '');
+      if (!SAVEABLE.test(f.mime) && !SAVEABLE_NAME.test(name)) continue;
+      if (f.size > MAX_BYTES) continue;
+      const photo = /^image\//.test(f.mime) || /\.(jpe?g|png)$/i.test(name);
+      if (photo && (f.size < MIN_PHOTO_BYTES || (f.cid && String(m.html ?? '').includes(`cid:${f.cid}`)))) continue;
+      const pdf = f.mime === 'application/pdf' || /\.pdf$/i.test(name);
+      const invoice = pdf && (/invoice|\binv\b|\binv[-_#\s]?\d/i.test(name) || /\binvoice/i.test(subject));
+      const ref = `${String(m.messageId || m.id).replace(/[<>\s]/g, '').slice(0, 500)}#${f.index}`;
+      out.push({ message: m, file: f, ref, kind: invoice ? 'invoice' : photo ? 'photo' : 'other' });
+    }
+  }
+  return out;
 }

@@ -15,8 +15,13 @@
 // Rules:
 //   * A mailbox is personal: every query here runs as the signed-in person,
 //     and row-level security shows them only their own rows.
-//   * The index holds headers, Gmail's preview line and flags. Message text
-//     and attachments are never stored.
+//   * The index holds headers, Gmail's preview line and flags. Message text is
+//     never stored. It is read (readBodies, a few conversations a sync) only to
+//     find the job, and the files that came with a conversation filed under a
+//     job are saved into that job's Files (owner, 2026-12-16), where the job's
+//     own rules decide who sees them (Invoices needs money access) and they are
+//     copied to Dropbox like any job file. Mail stays personal; a saved file is
+//     the job's.
 //   * Gmail is the source of truth. A sync is done in small pieces (BUDGET
 //     conversations a call) because a request may only make a limited number
 //     of calls to Gmail; the screen asks again while there is more.
@@ -26,7 +31,8 @@ import { HttpError } from '../errors.js';
 import { withTenant } from '../db/tenant.js';
 import { mailbox, readMail } from './mail.js';
 import { hintsFor, invoiceNumbers } from './mailhints.js';
-import { jobFor } from './mailjobs.js';
+import { jobFor, jobInText, ownText, mailFiles } from './mailjobs.js';
+import { addFile } from './files.js';
 
 // The company's open jobs, for filing mail (src/services/mailjobs.js reads their names and job numbers).
 const JOBS_SQL = 'SELECT id, name, job_number AS "jobNumber" FROM projects WHERE archived_at IS NULL';
@@ -88,6 +94,85 @@ async function refile(tx, jobs) {
     filed += 1;
   }
   return filed;
+}
+
+// Conversations read in full per sync, and files saved per sync: each is one request to Gmail, on top of BUDGET.
+const DEEP = 6;
+const SAVES = 6;
+// How far back mail is read in full on its own (from the mailbox's newest mail); a conversation a person files under a
+// job is read whatever its age.
+const DEEP_DAYS = 90;
+
+/** The company's labels for files saved from mail: Invoices (by name), Site photos and Other (by their old folders). */
+async function mailLabels(tx) {
+  const rows = (await tx.query(`SELECT id, name, legacy_folder AS "legacyFolder" FROM file_labels ORDER BY sort_order`)).rows;
+  const other = rows.find((l) => l.legacyFolder === 'other') ?? null;
+  return {
+    invoice: rows.find((l) => /^invoices?$/i.test(l.name.trim())) ?? other,
+    photo: rows.find((l) => l.legacyFolder === 'photos') ?? other,
+    other,
+  };
+}
+
+/**
+ * Reads a few conversations in full (newest first; new ones, ones changed since, ones just filed by a person):
+ *   * not filed and no job yet: looks for the job in what the senders wrote (src/services/mailjobs.js jobInText);
+ *   * under a job: saves the files that came with it into the job's Files, once each (files.mail_ref, 0071).
+ * A file this person may not add (a crew member and an invoice) or that is not a job file type is skipped. One
+ * conversation going wrong does not stop the rest; it is tried again next time.
+ * @returns {number} files saved
+ */
+async function readBodies(deps, ctx, box, jobs) {
+  const tenant = (fn) => withTenant(deps.db, ctx, fn);
+  const due = (await tenant((tx) => tx.query(
+    `SELECT gmail_thread_id AS id, subject, addresses, project_id AS "projectId", filed FROM mail_threads
+      WHERE (body_checked_at IS NULL OR updated_at > body_checked_at)
+        AND (last_at > (SELECT max(last_at) FROM mail_threads) - make_interval(days => $1) OR filed)
+        AND NOT 'TRASH' = ANY(labels) AND NOT 'SPAM' = ANY(labels)
+      ORDER BY last_at DESC LIMIT $2`,
+    [DEEP_DAYS, DEEP],
+  ))).rows;
+  let saves = SAVES;
+  let saved = 0;
+  for (const t of due) {
+    try {
+      const messages = (await box.app.thread(box.tokens, t.id)) ?? [];
+      let projectId = t.projectId;
+      if (!projectId && !t.filed && jobs.length > 0) {
+        const text = messages.filter((m) => !m.draft).map((m) => ownText(m.text)).join('\n');
+        projectId = jobInText(jobs, text, t.addresses ?? [])?.id ?? null;
+      }
+      let done = true;
+      if (projectId && deps.files) {
+        const wanted = mailFiles(messages, t.subject);
+        const have = wanted.length === 0 ? new Set() : new Set((await tenant((tx) => tx.query('SELECT mail_ref FROM files WHERE mail_ref = ANY($1)', [wanted.map((w) => w.ref)]))).rows.map((r) => r.mail_ref));
+        for (const w of wanted.filter((x) => !have.has(x.ref))) {
+          if (saves === 0) { done = false; break; }
+          saves -= 1;
+          const bytes = await box.app.attachment(box.tokens, w.message.id, w.file.attachmentId);
+          if (!bytes) continue;
+          const ok = await tenant(async (tx) => {
+            const label = (await mailLabels(tx))[w.kind];
+            if (!label) return false;
+            await addFile(tx, ctx, { kind: 'job', id: projectId }, { labelIds: [label.id], fileName: w.file.name, bytes, mailRef: w.ref }, deps.files);
+            return true;
+          }).catch(() => false); // not allowed for this person, not a job file after all, or already saved by someone else
+          if (ok) saved += 1;
+        }
+      }
+      // Only marked read once all its files are in; a job found here is set unless a person chose meanwhile.
+      await tenant((tx) => tx.query(
+        `UPDATE mail_threads SET body_checked_at = CASE WHEN $3 THEN now() ELSE body_checked_at END,
+                project_id = CASE WHEN filed THEN project_id ELSE COALESCE(project_id, $2) END
+          WHERE gmail_thread_id = $1`,
+        [t.id, projectId, done],
+      ));
+      if (!done) break;
+    } catch {
+      // Gmail refused or the conversation is gone: left for the next sync.
+    }
+  }
+  return saved;
 }
 
 /**
@@ -156,7 +241,10 @@ export async function syncMailbox(deps, ctx) {
     });
     state.attachment_done = state.backfill_done && page.next === null;
   }
-  return { connected: true, more: !state.backfill_done || !state.attachment_done };
+  // The full text and files of a few conversations (see readBodies). A problem here never fails the sync.
+  const saved = await readBodies(deps, ctx, box, jobs).catch(() => 0);
+  const more = !state.backfill_done || !state.attachment_done;
+  return saved > 0 ? { connected: true, more, saved } : { connected: true, more };
 }
 
 /** The person's own signature (typed on their Gmail connection's screen), put at the foot of what they write. */
@@ -259,7 +347,8 @@ export async function changeThread(deps, ctx, threadId, input) {
     await tenant(async (tx) => {
       // The job is looked up under row-level security, so only a job of this company can be chosen.
       if (projectId && (await tx.query('SELECT 1 FROM projects WHERE id = $1', [String(projectId)])).rows.length === 0) throw new HttpError(404, 'project_not_found');
-      await tx.query('UPDATE mail_threads SET project_id = $2, filed = $3 WHERE gmail_thread_id = $1', [threadId, projectId, projectId !== null]);
+      // Filed under a job: read again at the next sync so the files that came with it go into that job's Files.
+      await tx.query('UPDATE mail_threads SET project_id = $2, filed = $3, body_checked_at = CASE WHEN $3 THEN NULL ELSE body_checked_at END WHERE gmail_thread_id = $1', [threadId, projectId, projectId !== null]);
     });
   }
   if (input.action !== undefined) {

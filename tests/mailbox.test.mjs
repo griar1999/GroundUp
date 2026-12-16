@@ -24,6 +24,7 @@ function fakeGmail() {
     g.asked.push(u);
     const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
     if (u.includes('/messages/send')) { g.sent.push(Buffer.from(JSON.parse(init.body).raw, 'base64url').toString('utf8')); return json({ id: 's1', threadId: 'ts1' }); }
+    if (u.includes('/attachments/')) return json({ data: b64url('%PDF-1.4 a test file') });
     if (u.includes('/profile')) return json({ emailAddress: 'alice@example.com', historyId: String(g.historyId) });
     if (u.includes('/history?')) {
       if (g.expired) return json({}, 404);
@@ -103,7 +104,8 @@ test('the index follows Gmail and the list is cut by folder', async () => {
   assert.match(url.searchParams.get('scope'), /gmail\.modify/);
   // The full-mailbox scope, which could delete mail for good, is never asked for.
   assert.doesNotMatch(url.searchParams.get('scope'), /mail\.google\.com/);
-  assert.deepEqual(await syncAll('alice'), { connected: true, more: false });
+  // The PDF that came with the conversation about UPS 6626 is saved into that job's Files (Other label).
+  assert.deepEqual(await syncAll('alice'), { connected: true, more: false, saved: 1 });
 
   const inbox = (await call('alice', 'GET', '/api/mail?folder=inbox')).body;
   assert.deepEqual(inbox.threads.map((t) => t.id), ['t1', 't3']);
@@ -117,8 +119,8 @@ test('the index follows Gmail and the list is cut by folder', async () => {
   }
   assert.equal((await call('alice', 'GET', '/api/mail?folder=nope')).status, 400);
   assert.deepEqual((await call('alice', 'GET', '/api/mail/count')).body, { unread: 2 });
-  // Only headers were asked of Gmail for the index.
-  assert.ok(g.asked.filter((u) => /\/threads\/t\d/.test(u)).every((u) => u.includes('format=metadata')));
+  // The index is built from headers; the full text is read only by the few-a-sync reading for jobs and files.
+  assert.ok(g.asked.filter((u) => /\/threads\/t\d/.test(u) && !u.includes('format=full')).every((u) => u.includes('format=metadata')));
 
   // New mail and mail removed in Gmail arrive with the next sync.
   g.put('t5', [{ at: Date.UTC(2026, 11, 5, 18), labels: ['INBOX', 'UNREAD'], subject: 'UPS 0693 fixtures', from: 'Sample Franchisee <owner@example.com>', snippet: 'Tuesday' }]);
@@ -144,7 +146,9 @@ test('a large mailbox is read a piece at a time', async () => {
   const once = (await call('alice', 'POST', '/api/mail/sync')).body;
   assert.equal(once.more, true);
   // One call reads at most 30 conversations from Gmail.
-  assert.ok(g.asked.filter((u) => /\/threads\/[^?]+\?format/.test(u)).length <= 30);
+  assert.ok(g.asked.filter((u) => /\/threads\/[^?]+\?format=metadata/.test(u)).length <= 30);
+  // Plus at most 6 conversations read in full.
+  assert.ok(g.asked.filter((u) => /\/threads\/[^?]+\?format=full/.test(u)).length <= 6);
   await syncAll('alice');
   assert.equal((await call('alice', 'GET', '/api/mail?folder=all')).body.threads.length, 50);
   const page = (await call('alice', 'GET', '/api/mail?folder=all')).body;
@@ -259,4 +263,43 @@ test('Metivo’s own e-mails go from the company’s chosen mailbox, and only ow
   await call('alice', 'DELETE', '/api/connections/gmail');
   assert.equal((await invite('new5@example.com')).emailed, false);
   assert.equal(sent.length, 1);
+});
+
+test('the full text finds the job, and files that came with it go into the job once', async () => {
+  const { g, call, connect, job, other, syncAll } = await setup();
+  await connect('alice');
+  // Subject and preview name no job; the text does (the quoted earlier mail about UPS 6626 does not count).
+  g.put('b1', [{ at: Date.UTC(2026, 11, 10, 17), labels: ['INBOX', 'UNREAD'], subject: 'Tile delivery', from: 'Supplier <s@example.com>', snippet: 'Hello',
+    text: 'Hello, the tile for store 0693 ships Tuesday. Invoice attached.\n\nOn Mon, Dec 7, 2026 at 9:00 AM Alice <alice@example.com> wrote:\n> Also UPS 6626?', files: ['INV-2231.pdf'] }]);
+  // Two different jobs named in the text: filed under neither.
+  g.put('b2', [{ at: Date.UTC(2026, 11, 10, 16), labels: ['INBOX'], subject: 'References', from: 'x@example.com', snippet: 'Past work', text: 'We did UPS 6626 and UPS 0693.' }]);
+  await syncAll('alice');
+  const rows = Object.fromEntries((await call('alice', 'GET', '/api/mail?folder=all')).body.threads.map((t) => [t.id, t.projectId]));
+  assert.equal(rows.b1, other.id);
+  assert.equal(rows.b2, null);
+  // The invoice is in UPS 0693's Files under Invoices; t1's PDF is in UPS 6626's under Other.
+  const files = (await call('alice', 'GET', `/api/projects/${other.id}/files`)).body;
+  const list = Array.isArray(files) ? files : files.files;
+  assert.deepEqual(list.map((f) => f.fileName), ['INV-2231.pdf']);
+  const labels = (await call('alice', 'GET', '/api/file-labels')).body;
+  const invoices = (Array.isArray(labels) ? labels : labels.labels).find((l) => l.name === 'Invoices');
+  assert.ok(JSON.stringify(list[0]).includes(invoices.id));
+  const jobFiles = (await call('alice', 'GET', `/api/projects/${job.id}/files`)).body;
+  assert.deepEqual((Array.isArray(jobFiles) ? jobFiles : jobFiles.files).map((f) => f.fileName), ['schedule.pdf']);
+
+  // A new message in the conversation reads it again; the same file is not saved twice.
+  g.put('b1', [
+    { at: Date.UTC(2026, 11, 10, 17), labels: ['INBOX'], subject: 'Tile delivery', from: 'Supplier <s@example.com>', snippet: 'Hello', text: 'store 0693', files: ['INV-2231.pdf'] },
+    { at: Date.UTC(2026, 11, 11, 17), labels: ['INBOX'], subject: 'Re: Tile delivery', from: 'Supplier <s@example.com>', snippet: 'Thanks', text: 'Thanks' }]);
+  await syncAll('alice');
+  const again = (await call('alice', 'GET', `/api/projects/${other.id}/files`)).body;
+  assert.equal((Array.isArray(again) ? again : again.files).length, 1);
+
+  // Filed by hand: its files go into that job at the next sync, and the reading never changes a person's choice.
+  await call('alice', 'PATCH', '/api/mail/threads/b2', { projectId: job.id });
+  g.put('b2', [{ at: Date.UTC(2026, 11, 10, 16), labels: ['INBOX'], subject: 'References', from: 'x@example.com', snippet: 'Past work', text: 'Only UPS 0693 now.', files: ['photo-sheet.pdf'] }]);
+  await syncAll('alice');
+  assert.equal((await call('alice', 'GET', '/api/mail?folder=all')).body.threads.find((t) => t.id === 'b2').projectId, job.id);
+  const now = (await call('alice', 'GET', `/api/projects/${job.id}/files`)).body;
+  assert.deepEqual((Array.isArray(now) ? now : now.files).map((f) => f.fileName).sort(), ['photo-sheet.pdf', 'schedule.pdf']);
 });

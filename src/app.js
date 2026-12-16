@@ -1140,7 +1140,19 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   });
   // The Mail section (src/services/mailbox.js): the person's own mailbox, from their own index.
   // sync brings the index a step closer to Gmail; the screen calls it again while `more` is true.
-  app.post('/api/mail/sync', async (c) => c.json(await mailbox.syncMailbox({ db, connectors }, await mailPerson(c))));
+  // A sync may save a conversation's files into its job (src/services/mailbox.js readBodies); those then go to the
+  // company's Dropbox like any job file, after the answer (waitUntil) so the Mail screen does not wait.
+  app.post('/api/mail/sync', async (c) => {
+    const ctx = await mailPerson(c);
+    const out = await mailbox.syncMailbox({ db, connectors, files }, ctx);
+    if (out.saved > 0) {
+      const copy = dropbox.copyPending({ db, connectors, files }, ctx.companyId, 6).catch(() => {});
+      let later = null;
+      try { later = c.executionCtx; } catch { later = null; }
+      if (later?.waitUntil) later.waitUntil(copy); else await copy;
+    }
+    return c.json(out);
+  });
   app.get('/api/mail/count', tenant('projects.edit', (c, tx) => mailbox.unreadCount(tx)));
   app.get('/api/mail/signature', tenant('projects.edit', (c, tx) => mailbox.signature(tx)));
   app.get('/api/mail', async (c) => c.json(await mailbox.listMailbox({ db, connectors }, await mailPerson(c), { folder: c.req.query('folder') || 'inbox', before: c.req.query('before') || null, q: c.req.query('q') || '' })));

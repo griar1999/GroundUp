@@ -178,7 +178,7 @@ export async function listClientFiles(tx, clientId) {
 /**
  * Stores one file in a folder of a job or a client.
  * @param owner { kind: 'job'|'client', id }
- * @param input { folder, fileName, bytes: Uint8Array }
+ * @param input { folder, fileName, bytes: Uint8Array, labelIds?, mailRef? }
  * @param store where the bytes go (src/services/storage.js)
  */
 export async function addFile(tx, ctx, owner, input, store) {
@@ -213,9 +213,10 @@ export async function addFile(tx, ctx, owner, input, store) {
   await store.put(key, bytes, mime);
   try {
     await tx.query(
-      `INSERT INTO files (id, company_id, ${owner.kind === 'client' ? 'client_id' : 'project_id'}, folder, access, file_name, mime, size_bytes, storage_key, uploaded_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [id, ctx.companyId, owner.id, folder, access, fileName, mime, bytes.length, key, ctx.userId],
+      `INSERT INTO files (id, company_id, ${owner.kind === 'client' ? 'client_id' : 'project_id'}, folder, access, file_name, mime, size_bytes, storage_key, uploaded_by, mail_ref)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      // mail_ref: the e-mail file this came from, when Mail saved it (src/services/mailbox.js); once per company (0071).
+      [id, ctx.companyId, owner.id, folder, access, fileName, mime, bytes.length, key, ctx.userId, input.mailRef ? String(input.mailRef).slice(0, 600) : null],
     );
     for (const l of labels) await tx.query('INSERT INTO file_label_links (company_id, file_id, label_id) VALUES ($1, $2, $3)', [ctx.companyId, id, l.id]);
   } catch (err) {

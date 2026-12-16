@@ -2467,3 +2467,12 @@ dialog.gallery::backdrop { background: #0b0f0c; }
 .gal-cap b { display: block; overflow-wrap: anywhere; }
 .gal-cap small { display: block; color: rgba(255, 255, 255, .72); margin-top: 2px; }
 dialog.gallery :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.pay-head .head-add { margin-right: auto; }
+.pay-head .jc-lab, .pay-head .pay-sumup { white-space: nowrap; }
+/* On the narrowest phones the Amount heading's Record Payment button drops under the title instead of pushing every
+   card past the screen edge (it made the Money tab 370px wide at 320). */
+@media (max-width: 380px) {
+  .panel[aria-label="Money"] .head > .row:has(.pay-rec) { flex-wrap: wrap; }
+  .panel[aria-label="Money"] .head > .row { gap: var(--sp-1); }
+}
+.pay-head { flex-wrap: wrap; }

@@ -1506,6 +1506,8 @@ const ICONS = {
   left: 'M15 6l-6 6 6 6',
   chevRight: 'M9 6l6 6-6 6',
   chevLeft: 'M15 6l-6 6 6 6',
+  menu: 'M4 7h16M4 12h11M4 17h16',
+  box: 'M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10',
   jobs: 'M4 8h16v11H4zM9 8V5h6v3',
   calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
   person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
@@ -11834,14 +11836,69 @@ function mailSwipe(row, onRight, onLeft) {
   return wrap;
 }
 
+// The mail list's look (owner, 2026-12-16, from a design they sent, mockups approved): one row on top (Folders behind
+// the menu icon, the search box, the mailbox's initial), mail grouped by when it came (this morning, afternoon or
+// evening, yesterday, earlier this week, then by month), each row with a coloured initial and a small badge for what
+// it is about, an orange dot while unread, the job and invoice chips, and on the right a picture of its first photo
+// (with how many), a PDF tile, or a date tile for a delivery, a meeting or an invoice's due date. Compose floats above
+// the bottom bar. The hints come with the list (src/services/mailhints.js); the photo tile is read once per
+// conversation as it scrolls into view (GET /api/mail/threads/:id/files, then the photo itself) and kept on this
+// device as a small picture.
+
+/**
+ * Which group a conversation falls in: This morning / afternoon / evening, Yesterday, Earlier this week, then the
+ * month. In the device's own time, the same clock the times on the rows use.
+ */
+function mailGroup(iso) {
+  const at = new Date(iso);
+  const now = new Date();
+  const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((midnight(now) - midnight(at)) / 86_400_000);
+  if (days <= 0) return at.getHours() < 12 ? 'This morning' : at.getHours() < 17 ? 'This afternoon' : 'This evening';
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return 'Earlier this week';
+  return at.toLocaleString('en-US', { month: 'long', ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+}
+
+/** A steady colour for a sender's initial, from their name. */
+const MAIL_COLOURS = ['#2f6b3c', '#b45309', '#1d4ed8', '#7c3aed', '#be185d', '#0f766e', '#b91c1c', '#4b5563', '#a16207', '#4338ca'];
+const mailColour = (name) => MAIL_COLOURS[[...String(name)].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7) % MAIL_COLOURS.length];
+
+// Photo tiles: the conversation's files once read, and its first photo as a small picture, kept on this device.
+const mailFiles = new Map();
+const MAIL_THUMBS = 'tectura.mailThumbs';
+const mailThumbs = (() => { try { return new Map(Object.entries(JSON.parse(localStorage.getItem(MAIL_THUMBS) ?? '{}'))); } catch { return new Map(); } })();
+// Each kept as { url, photos } (the small picture and how many photos the conversation has).
+const keepThumb = (id, url, photos) => {
+  mailThumbs.set(id, { url, photos });
+  // The newest 120 are kept, so the store stays small.
+  while (mailThumbs.size > 120) mailThumbs.delete(mailThumbs.keys().next().value);
+  try { localStorage.setItem(MAIL_THUMBS, JSON.stringify(Object.fromEntries(mailThumbs))); } catch { /* storage full: shown this time only */ }
+};
+async function mailThumb(threadId) {
+  const kept = mailThumbs.get(threadId);
+  if (kept?.url) return kept;
+  if (!mailFiles.has(threadId)) mailFiles.set(threadId, api('GET', `/api/mail/threads/${encodeURIComponent(threadId)}/files`).catch(() => null));
+  const files = await mailFiles.get(threadId);
+  if (!files?.first) return files;
+  const res = await fetch(`/api/mail/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(files.first.messageId)}/files/${files.first.index}`, { headers: withCompany() });
+  if (!res.ok) return files;
+  const picture = await createImageBitmap(await res.blob());
+  const side = 112;
+  const canvas = el('canvas', { width: side, height: side });
+  const scale = Math.max(side / picture.width, side / picture.height);
+  canvas.getContext('2d').drawImage(picture, (side - picture.width * scale) / 2, (side - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
+  const url = canvas.toDataURL('image/jpeg', 0.72);
+  keepThumb(threadId, url, files.photos);
+  return { ...files, url };
+}
+
 async function mailScreen(me, id) {
   if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
   clearInterval(mailTimer);
   if (id) return mailThreadScreen(me, id);
 
   const list = el('section', { class: 'card job-sum mail-list', 'aria-label': 'Conversations', 'aria-busy': 'true' });
-  // The folders behind a filter icon in the search box (a row of chips slid sideways on a phone).
-  const chips = el('span', { class: 'filter-slot' });
   let shown = [];
   let more = false;
   // Swiping a conversation: to the right deletes it (Gmail's trash), to the left archives it; Undo brings it back
@@ -11858,30 +11915,101 @@ async function mailScreen(me, id) {
     const node = mailRow(t);
     return mailView.folder === 'trash' && !mailView.q ? node : mailSwipe(node, () => act(t, node, 'archive', 'Archived'), () => act(t, node, 'trash', 'Deleted'));
   };
-  const mailRow = (t) => el(
-    'a',
-    { class: t.unread ? 'mail-row unread' : 'mail-row', href: `#/mail/${encodeURIComponent(t.id)}` },
-    el('span', { class: 'mail-who' }, t.senders || 'No sender', t.count > 1 && el('small', {}, ` ${t.count}`)),
-    el('span', { class: 'mail-when' }, mailWhen(t.at)),
-    el('span', { class: 'mail-sub' }, t.subject || 'No subject', t.jobName && el('span', { class: 'mail-job' }, t.jobName)),
-    el('span', { class: 'mail-marks' }, t.starred && el('span', { class: 'mail-star', 'aria-label': 'Starred' }, icon('star')), t.hasAttachment && el('span', { 'aria-label': 'Has attachments' }, icon('clip'))),
-    el('span', { class: 'mail-snip' }, t.snippet),
-  );
+  const BADGES = { security: 'shield', money: 'money', delivery: 'box', meeting: 'calendar', photo: 'image', document: 'file' };
+  const mailRow = (t) => {
+    const who = (t.senders || 'No sender').split(',')[0].trim();
+    const h = t.hints ?? {};
+    const badge = el('span', { class: 'mr-badge', hidden: !BADGES[h.kind] }, BADGES[h.kind] && icon(BADGES[h.kind]));
+    const avatar = el('span', { class: 'mr-av', 'aria-hidden': 'true' }, (who.match(/[A-Za-z0-9]/)?.[0] ?? '?').toUpperCase(), badge);
+    // Set through the script, not a style attribute: the page's Content-Security-Policy allows no inline styles.
+    avatar.style.backgroundColor = mailColour(who);
+    // The tile on the right: a date tile when the words give one; otherwise a photo or PDF tile once the files are read.
+    const tile = el('span', { class: 'mr-tile', hidden: true });
+    if (h.date) {
+      const d = new Date(`${h.date.day}T12:00:00Z`);
+      tile.hidden = false;
+      tile.className = 'mr-tile mr-date';
+      tile.setAttribute('aria-label', `${h.date.word} ${d.toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' })}`);
+      tile.append(el('small', {}, d.toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short' })), el('b', {}, String(d.getUTCDate())), el('small', { class: 'mr-word' }, h.date.word));
+    } else if (t.hasAttachment) {
+      tileQueue.push([t, tile, badge]);
+    }
+    const node = el(
+      'a',
+      { class: t.unread ? 'mail-row mr unread' : 'mail-row mr', href: `#/mail/${encodeURIComponent(t.id)}` },
+      avatar,
+      el('span', { class: 'mr-txt' },
+        el('span', { class: 'mr-top' },
+          el('span', { class: 'mail-who' }, t.senders || 'No sender', t.count > 1 && el('small', {}, ` ${t.count}`)),
+          el('span', { class: 'mail-when' }, t.unread && el('i', { class: 'mr-dot', 'aria-label': 'Unread' }), t.starred && el('span', { class: 'mail-star', 'aria-label': 'Starred' }, icon('star')), mailWhen(t.at))),
+        el('span', { class: 'mail-sub' }, t.subject || 'No subject'),
+        el('span', { class: 'mail-snip' }, t.snippet),
+        (t.jobName || h.invoice) && el('span', { class: 'mr-chips' },
+          t.jobName && el('span', { class: 'mr-chip' }, t.jobName),
+          h.invoice && el('span', { class: 'mr-chip money' }, `Invoice ${h.invoice.number}${h.invoice.linkLive ? '' : ' · closed'}`))),
+      tile,
+    );
+    return node;
+  };
+  // Photo and PDF tiles are read as their rows come into view, a few at a time.
+  let tileQueue = [];
+  const watcher = 'IntersectionObserver' in window ? new IntersectionObserver((seen) => {
+    for (const e of seen) {
+      if (!e.isIntersecting) continue;
+      watcher.unobserve(e.target);
+      const job = e.target._tile;
+      if (job) fillTile(...job);
+    }
+  }, { rootMargin: '200px' }) : null;
+  const fillTile = async (t, tile, badge) => {
+    const got = await mailThumb(t.id).catch(() => null);
+    if (!got || !tile.isConnected) return;
+    if (got.url) {
+      tile.hidden = false;
+      tile.className = 'mr-tile mr-photo';
+      // replaceChildren would print a false as text, so the count is only added when there is one.
+      tile.replaceChildren(...[el('img', { src: got.url, alt: '' }), got.photos > 1 && el('span', { class: 'mr-n' }, String(got.photos))].filter(Boolean));
+      tile.setAttribute('aria-label', `${got.photos} photo${got.photos === 1 ? '' : 's'}`);
+      if (badge.hidden) { badge.hidden = false; badge.replaceChildren(icon('image')); }
+    } else if (got.pdfs > 0) {
+      tile.hidden = false;
+      tile.className = 'mr-tile mr-pdf';
+      tile.replaceChildren(...[el('b', {}, 'PDF'), got.pdfs > 1 && el('span', { class: 'mr-n' }, String(got.pdfs))].filter(Boolean));
+      tile.setAttribute('aria-label', `${got.pdfs} PDF${got.pdfs === 1 ? '' : 's'}`);
+      if (badge.hidden) { badge.hidden = false; badge.replaceChildren(icon('file')); }
+    }
+  };
+  const watchTiles = () => {
+    for (const [t, tile, badge] of tileQueue) {
+      const row = tile.closest('.mail-row');
+      if (!row) continue;
+      if (mailThumbs.get(t.id)?.url) { fillTile(t, tile, badge); continue; }
+      row._tile = [t, tile, badge];
+      if (watcher) watcher.observe(row); else fillTile(t, tile, badge);
+    }
+    tileQueue = [];
+  };
   const draw = (got) => {
     mailBadge.unread = got.counts.inbox;
     mailBadge.at = Date.now();
     const counted = (key, label) => (key === 'inbox' && got.counts.inbox > 0 ? `${label} (${got.counts.inbox})` : key === 'unread' && got.counts.unread > 0 ? `${label} (${got.counts.unread})` : key === 'drafts' && got.counts.drafts > 0 ? `${label} (${got.counts.drafts})` : label);
-    chips.replaceChildren(filterIcon('Folder', MAIL_FOLDERS.map(([key, label]) => [key, counted(key, label)]), mailView.folder, (key) => { mailView.folder = key; mailView.q = ''; search.value = ''; load(); }));
+    // Folders behind the menu icon on the left (the native picker opens straight away), with their counts.
+    folderPick.replaceChildren(...MAIL_FOLDERS.map(([key, label]) => el('option', { value: key, selected: key === mailView.folder }, counted(key, label))));
     // The box's placeholder names the folder showing.
     search.placeholder = `Search ${counted(mailView.folder, MAIL_FOLDERS.find(([k]) => k === mailView.folder)?.[1] ?? 'mail').toLowerCase()}`;
     list.replaceChildren(...(!got.connected
       ? [el('a', { class: 'js-row rp-row', href: '#/settings/connections/gmail' }, el('span', { class: 'js-words' }, 'Connect Gmail'), icon('chevDown'))]
       : [
-        ...shown.filter((t) => !gone.has(`mail:${t.id}`)).map(row),
+        // Grouped by when it came: a heading wherever the group changes.
+        ...shown.filter((t) => !gone.has(`mail:${t.id}`)).flatMap((t, i, all) => {
+          const g = mailGroup(t.at);
+          return i === 0 || mailGroup(all[i - 1].at) !== g ? [el('h3', { class: 'mr-group' }, g), row(t)] : [row(t)];
+        }),
         shown.length === 0 && el('p', { class: 'meta' }, reading ? 'Reading your mailbox…' : mailView.q ? 'No mail matches.' : 'No mail here.'),
         more && iconButton('down', 'Show older mail', { class: 'mail-more', onclick: () => load(shown[shown.length - 1].at) }),
       ].filter(Boolean)));
     list.removeAttribute('aria-busy');
+    watchTiles();
     // The badge on the menu follows the list.
     const badge = document.querySelector('.menu-badge');
     if (badge) { badge.textContent = String(got.counts.inbox); badge.hidden = got.counts.inbox === 0; }
@@ -11924,7 +12052,14 @@ async function mailScreen(me, id) {
   };
   let typing = null;
   const search = el('input', { type: 'search', 'aria-label': 'Search mail', placeholder: 'Search mail', value: mailView.q, oninput: () => { clearTimeout(typing); typing = setTimeout(() => { mailView.q = search.value.trim(); list.setAttribute('aria-busy', 'true'); load(); }, 400); } });
-  show(header('Mail', me), nav('mail'), el('main', { class: 'main' }, el('div', { class: 'row search-row' }, el('span', { class: 'search-wrap' }, search, chips), iconButton('plus', 'New e-mail', { href: '#/mail/new' })), list));
+  const folderPick = el('select', { 'aria-label': 'Folder', onchange: () => { mailView.folder = folderPick.value; mailView.q = ''; search.value = ''; list.setAttribute('aria-busy', 'true'); load(); } });
+  const initial = ((me.user?.fullName || me.user?.email || 'Me').trim()[0] ?? 'M').toUpperCase();
+  const bar = el('div', { class: 'mail-bar' },
+    el('span', { class: 'icon-btn mb-round pick-over', title: 'Folders' }, icon('menu'), folderPick),
+    el('span', { class: 'search-wrap mb-search' }, search),
+    el('a', { class: 'mb-me', href: '#/settings/connections/gmail', 'aria-label': 'Your mailbox settings' }, initial));
+  const compose = el('a', { class: 'mail-compose', href: '#/mail/new', 'aria-label': 'New e-mail' }, icon('pencil'), el('span', {}, 'Compose'));
+  show(header('Mail', me), nav('mail'), el('main', { class: 'main mail-main' }, bar, list, compose));
   await load();
   sync();
   mailTimer = setInterval(() => { if (list.isConnected) sync(); else clearInterval(mailTimer); }, 60000);

@@ -80,6 +80,8 @@ const DEV_BOOKS = {
   Purchase: [{ Id: '81', PaymentType: 'CreditCard', EntityRef: { name: 'Home Depot' }, TxnDate: '2026-11-20', TotalAmt: 1284.37, Line: [{ Id: '1', Amount: 1284.37, AccountBasedExpenseLineDetail: { AccountRef: { name: 'Materials' } } }] }, { Id: '80', PaymentType: 'Check', DocNumber: '2291', EntityRef: { name: 'Sparks Electric' }, TotalAmt: 7600, TxnDate: '2026-11-25', Line: [{ Id: '1', Amount: 7600, AccountBasedExpenseLineDetail: { CustomerRef: { value: '11' }, AccountRef: { name: 'Subcontractors' } } }] }],
 };
 const DEV_MAIL = new Map();
+// A 1x1 picture (PNG) for sample photo attachments.
+const DEV_PHOTO = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 const devFetch = async (address, init) => {
   const url = String(address);
   if (url.includes('/query?')) {
@@ -103,7 +105,9 @@ const devFetch = async (address, init) => {
   // Stand-in Gmail: two conversations about the sample job; whatever is sent joins or starts one.
   if (url.includes('gmail.googleapis.com')) {
     const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
-    const message = (id, at, labels, subject, from, text, files = [], html = '') => ({ id, internalDate: String(Date.parse(at)), labelIds: labels, snippet: text.slice(0, 90), payload: { headers: [{ name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'To', value: 'dev@example.com' }, { name: 'Message-ID', value: `<${id}@example.com>` }], parts: [{ mimeType: 'text/plain', body: { data: b64url(text) } }, ...(html ? [{ mimeType: 'text/html', body: { data: b64url(html) } }] : []), ...files.map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } });
+    const message = (id, at, labels, subject, from, text, files = [], html = '') => ({ id, internalDate: String(Date.parse(at)), labelIds: labels, snippet: text.slice(0, 90), payload: { headers: [{ name: 'Subject', value: subject }, { name: 'From', value: from }, { name: 'To', value: 'dev@example.com' }, { name: 'Message-ID', value: `<${id}@example.com>` }], parts: [{ mimeType: 'text/plain', body: { data: b64url(text) } }, ...(html ? [{ mimeType: 'text/html', body: { data: b64url(html) } }] : []), ...files.map((filename) => (/\.jpe?g$/i.test(filename) ? { mimeType: 'image/jpeg', filename, body: { attachmentId: 'photo', size: 900 } } : { mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } });
+    // A sample photo (a small warm-toned picture) for photo attachments; a PDF for the rest.
+    if (url.includes('/attachments/photo')) return new Response(JSON.stringify({ data: DEV_PHOTO.toString('base64url') }), { status: 200 });
     if (url.includes('/attachments/')) return new Response(JSON.stringify({ data: b64url('%PDF-1.4 dev attachment') }), { status: 200 });
     // Drafts: the sample draft can be found, saved again and removed.
     if (url.includes('/drafts')) {
@@ -122,6 +126,13 @@ const devFetch = async (address, init) => {
       DEV_MAIL.get('dev2')[0].payload.headers[2].value = 'eddie@example.com';
       DEV_MAIL.set('dev4', [message('m5', '2026-12-01T18:00:00Z', ['INBOX', 'UNREAD', 'STARRED'], 'Permit #24-1187 approved', 'City Permits <permits@example.com>', 'Your permit application has been approved. Attached is the stamped set.', ['permit.pdf'])]);
       DEV_MAIL.set('dev5', [message('m6', '2026-11-30T18:00:00Z', ['DRAFT'], 'Draft to the owner', 'dev@example.com', 'Hello, a quick note about')]);
+      // Recent mail for the redesigned list (time groups, photo tile, delivery and meeting tiles, an invoice reply).
+      const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
+      DEV_MAIL.set('dev6', [message('m7', ago(1), ['INBOX', 'UNREAD'], 'UPS 6626 site photos, back room', 'Johnny Baklini <johnny@example.com>', "Here are the photos from this morning's walk.", ['back-room-1.jpg', 'back-room-2.jpg', 'back-room-3.jpg'])]);
+      DEV_MAIL.set('dev7', [message('m8', ago(5), ['INBOX', 'UNREAD'], 'Order confirmation #8841', 'Ferguson <orders@example.com>', 'Thanks for your order. Delivery is scheduled for Tue, Dec 22.')]);
+      DEV_MAIL.set('dev8', [message('m9', ago(30), ['INBOX'], 'Invitation: Site walkthrough @ Thu Dec 17, 2026 2pm', 'Paula PM <paula@example.com>', 'You have been invited to a walkthrough at the store.')]);
+      DEV_MAIL.set('dev9', [message('m10', ago(50), ['INBOX'], 'Security alert: new sign-in', 'Google <no-reply@example.com>', 'A new device signed in to your account.')]);
+      DEV_MAIL.set('dev10', [message('m11', ago(75), ['INBOX'], 'Re: UPS 6626 Invoice 1001', 'Eddie Sample <eddie@example.com>', "Received, we'll process payment on Friday.")]);
     }
     if (url.includes('/messages/send')) {
       const body = JSON.parse(init.body);

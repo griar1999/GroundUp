@@ -1150,6 +1150,8 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     const body = await jsonBody(c);
     return c.json(await mailbox.changeThread({ db, connectors }, ctx, c.req.param('threadId'), { action: body.action, projectId: body.projectId }));
   });
+  // A conversation's photos and PDFs, for the Mail list's picture tile (mail.threadFiles).
+  app.get('/api/mail/threads/:threadId/files', async (c) => c.json(await mail.threadFiles({ db, connectors }, await mailPerson(c), 'mailbox', null, c.req.param('threadId'))));
   // An unfinished message is kept in the person's own Gmail Drafts; nothing is sent.
   app.post('/api/mail/drafts', async (c) => {
     const ctx = await mailPerson(c);

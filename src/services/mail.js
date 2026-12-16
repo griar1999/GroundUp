@@ -266,6 +266,25 @@ export async function readMail(deps, ctx, kind, id, threadId) {
   };
 }
 
+/**
+ * What a conversation's files are, for the Mail list's tile (owner, 2026-12-16 mail redesign): how many photos and
+ * PDFs it carries and where its first photo is (message and file index, for GET .../messages/:id/files/:index), so the
+ * list can show a small picture of it. One read of the conversation, with the same checks as opening it. Photos larger
+ * than files may be opened here are not offered as the picture.
+ */
+export async function threadFiles(deps, ctx, kind, id, threadId) {
+  const thread = await readMail(deps, ctx, kind, id, threadId);
+  const files = thread.messages.flatMap((m) => m.files.map((f) => ({ ...f, messageId: m.id })));
+  const photos = files.filter((f) => /^image\/(jpeg|png|webp|gif|heic)$/i.test(f.mime));
+  const first = photos.find((f) => f.size <= MAX_FILE_BYTES && f.mime.toLowerCase() !== 'image/heic');
+  return {
+    photos: photos.length,
+    pdfs: files.filter((f) => f.mime === 'application/pdf' || /\.pdf$/i.test(f.name)).length,
+    files: files.length,
+    first: first ? { messageId: first.messageId, index: first.index } : null,
+  };
+}
+
 /** One message of a conversation of that screen, after the same checks as reading it; 404 otherwise. */
 async function messageOf(deps, ctx, kind, id, threadId, messageId) {
   if (!THREAD_ID.test(String(threadId ?? '')) || !MESSAGE_ID.test(String(messageId ?? ''))) throw new HttpError(404, 'mail_not_found');

@@ -122,7 +122,51 @@ export function cleanHtml(html, fileUrl = () => null) {
   out = out.replace(/\s+target\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
   out = out.replace(/<a\b/gi, '<a target="_blank" rel="noopener noreferrer"');
   out = out.replace(/\ssrc\s*=\s*(["'])cid:([^"']+)\1/gi, (all, quote, cid) => { const url = fileUrl(cid); return url ? ` src="${url}"` : ''; });
-  return `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14.5px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#0b1f44;margin:0;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:8px 0;padding-left:8px;border-left:3px solid #cfd6e2;color:#5b6679}</style></head><body>${out}</body></html>`;
+  out = tidyGaps(out);
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${READING_STYLE}</style></head><body><div class="tectura-mail">${out}</div></body></html>`;
+}
+
+// A message as Tectura shows it (owner, 2026-12-16: "design the inner page with the same standards"): Tectura's font,
+// text colour and spacing, a readable line length (about 75 characters) on a wide screen, lists, tables, quotes and
+// links in its style. The sender's own emphasis (bold, highlight, colours, sizes) stays; only the typeface and line
+// spacing are made Tectura's everywhere, since mail programs set their own (Calibri, Aptos, Times) on every line.
+const READING_STYLE = [
+  'html{-webkit-text-size-adjust:100%}',
+  'body{margin:0;color:#263020;background:#fff;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;overflow-wrap:anywhere}',
+  '.tectura-mail{max-width:720px}',
+  '.tectura-mail :is(p,div,span,font,td,th,li,a,b,strong,i,em,u,h1,h2,h3,h4,h5,h6,blockquote){font-family:inherit!important}',
+  '.tectura-mail :is(p,li,td,th,div){line-height:1.55!important}',
+  '.tectura-mail p{margin:0 0 .75em!important}',
+  '.tectura-mail p.MsoNormal,.tectura-mail p.MsoListParagraph{margin:0 0 .5em!important}',
+  // The one blank line left where a mail program had several (tidyGaps) is a small gap, not a full line.
+  '.tectura-mail p:empty{margin:0 0 .25em!important}',
+  '.tectura-mail :is(h1,h2,h3,h4){margin:.9em 0 .4em;line-height:1.3;color:#263020}',
+  '.tectura-mail h1{font-size:20px}.tectura-mail h2{font-size:18px}.tectura-mail :is(h3,h4){font-size:16px}',
+  '.tectura-mail :is(ul,ol){margin:.25em 0 .9em;padding-left:1.4em}',
+  '.tectura-mail li{margin:0 0 .3em!important}',
+  '.tectura-mail a{color:#445739;text-decoration:underline;text-underline-offset:2px}',
+  '.tectura-mail img{max-width:100%;height:auto}',
+  '.tectura-mail table{max-width:100%;border-collapse:collapse}',
+  '.tectura-mail td,.tectura-mail th{padding:4px 8px;vertical-align:top}',
+  '.tectura-mail table[border]:not([border="0"]) :is(td,th){border:1px solid #dbe1d1}',
+  '.tectura-mail blockquote{margin:.75em 0;padding:.1em 0 .1em 12px;border-left:3px solid #dbe1d1;color:#646e5a}',
+  '.tectura-mail hr{border:0;border-top:1px solid #dbe1d1;margin:1em 0}',
+  '.tectura-mail pre{white-space:pre-wrap;font-size:13.5px}',
+].join('');
+
+// An empty paragraph or block: only spaces, non-breaking spaces, line breaks or Outlook's empty <o:p>.
+const EMPTY_BLOCK = /<(p|div)\b[^>]*>(?:\s|&nbsp;|&#160;|<br\s*\/?>|<o:p>\s*<\/o:p>|<span\b[^>]*>(?:\s|&nbsp;|&#160;)*<\/span>)*<\/\1\s*>/gi;
+
+/**
+ * Takes out the gaps mail programs leave: Outlook writes a blank line as an empty paragraph, often two or three in a
+ * row, and starts and ends messages with them. A run of empty blocks becomes one, and none are left at the start or
+ * the end. Line breaks inside text are kept.
+ */
+export function tidyGaps(html) {
+  let out = String(html).replace(/<\/?o:p>/gi, '');
+  out = out.replace(new RegExp(`(?:${EMPTY_BLOCK.source}\\s*){2,}`, 'gi'), '<p></p>');
+  out = out.replace(new RegExp(`^(?:\\s*${EMPTY_BLOCK.source})+`, 'i'), '').replace(new RegExp(`(?:${EMPTY_BLOCK.source}\\s*)+$`, 'i'), '');
+  return out.trim();
 }
 
 // What a person may put into a signature or a message they write: ordinary formatting only.

@@ -47,6 +47,7 @@ import * as coordinators from './services/coordinators.js';
 import * as mail from './services/mail.js';
 import * as mailbox from './services/mailbox.js';
 import { companyMailer } from './services/companymail.js';
+import * as emailtrack from './services/emailtrack.js';
 import * as sms from './services/sms.js';
 import * as companyInvites from './services/company-invites.js';
 import * as folders from './services/files.js';
@@ -99,7 +100,7 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true, plaid = null }) {
+export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true, plaid = null, resendWebhookSecret = '' }) {
   // Text alerts (src/services/sms.js). text() never throws and never holds up what caused it for long:
   // the thing that happened is already saved when it is called.
   const text = (companyId, kind, about) => sms.notify({ db, texter }, companyId, kind, about);
@@ -260,6 +261,24 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     const logo = companyId && await readLogo((sql, args) => db.transaction((sys) => sys.query(sql, args)), files, companyId);
     if (!logo) throw new HttpError(404, 'logo_not_found');
     return new Response(logo.bytes, { headers: { 'content-type': logo.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+  });
+
+  // --- Email tracking (src/services/emailtrack.js; owner, 2026-12-16) -------------------------------------------------
+  // The open image in a tracked email: counted, then a 1x1 GIF. No sign-in (it is loaded by the reader's mail app),
+  // never cached, and the same answer whatever the id, so it tells nothing about which emails exist.
+  app.get('/api/public/open/:id', async (c) => {
+    await emailtrack.opened(db, String(c.req.param('id')).replace(/\.gif$/, '')).catch(() => {});
+    return new Response(emailtrack.PIXEL, { headers: { 'content-type': 'image/gif', 'cache-control': 'no-store, max-age=0', 'x-content-type-options': 'nosniff' } });
+  });
+  // Resend's delivery reports (delivered, bounced, opened). Server to server, so outside the signed-in part; only a
+  // call signed with RESEND_WEBHOOK_SECRET (a Worker secret) changes anything.
+  app.post('/api/public/resend-events', async (c) => {
+    const body = await c.req.text();
+    if (body.length > 100_000 || !(await emailtrack.genuine(resendWebhookSecret, c.req.raw.headers, body))) throw new HttpError(401, 'not_signed');
+    let event = null;
+    try { event = JSON.parse(body); } catch { throw new HttpError(400, 'invalid_event'); }
+    await emailtrack.resendEvent(db, event);
+    return c.json({ ok: true });
   });
 
   app.use('/api/*', async (c, next) => {
@@ -936,7 +955,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   const withWording = async (tx, doc) => Object.defineProperty(doc, 'wording', { value: await templates.messageFor(tx, 'signature_request'), enumerable: false });
 
   const emailSigningLink = (c, ctx, doc) => (doc.recipientEmail
-    ? mailer.send(signingEmail({
+    ? mailer.send({ ...signingEmail({
       // The company's own wording, read while the document was being saved.
       wording: doc.wording && templates.fillMessage(doc.wording, { Client: doc.recipientName, Company: ctx.companyName, Document: doc.title }),
       to: doc.recipientEmail,
@@ -947,7 +966,9 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
       days: documents.LINK_DAYS,
       // A client who hits Reply reaches the person who sent it, not a dead mailbox.
       replyTo: c.get('session').email,
-    }), ctx.companyId)
+    }),
+    // Tracked: delivered, opened, and the signing page viewed (src/services/emailtrack.js).
+    track: { kind: 'document', projectId: doc.projectId, refId: doc.id, origin: originOf(c) } }, ctx.companyId)
     : false);
 
   app.post('/api/projects/:id/documents', outboundCapped(1, tenantThen('financials.edit', async (c, tx, ctx) => {
@@ -1721,6 +1742,8 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     if (seen.rows.length === 0) throw new HttpError(404, 'invoice_not_found');
     return c.json(await withSystem(db, (sys) => invoices.ownView(sys, ctx.companyId, id)));
   });
+  // A job's tracked emails and its invoice and document page views (the Money tab and a document's page).
+  app.get('/api/projects/:id/email-trail', tenant('financials.view', (c, tx) => emailtrack.trail(tx, idParam(c, 'project_not_found'))));
   // Who at the client an invoice or a document for this job can be e-mailed to (the sender picks when there are several).
   app.get('/api/projects/:id/recipients', tenant('financials.view', (c, tx) => invoices.recipients((sql, args) => tx.query(sql, args), idParam(c, 'project_not_found'))));
   // The addresses picked on the screen, when the request carries any ({ to: [...] }); an invoice sent with no body goes to the usual address.

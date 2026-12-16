@@ -430,7 +430,35 @@ export async function publicView(db, token) {
   const hash = await sha256Hex(token);
   // Everything on the page is read with the system's access, found only by the link's secret.
   return db.transaction(async (sys) => {
-    const row = (await sys.query(
+    const row = await pageRow(sys, 'i.token_hash = $1 AND i.status = $2', [hash, 'sent']);
+    if (!row) throw new HttpError(404, 'invoice_not_found');
+    const { companyId, projectId, paymentId, ...shown } = row;
+    const sums = await figures(sys, companyId, { projectId, paymentId, jobName: row.jobName });
+    // Paid in full: the link has done its job and stops (owner, 2026-12-14). The client is thanked, not refused.
+    if (sums.totalCents > 0 && sums.paidCents >= sums.totalCents) throw new HttpError(410, 'invoice_paid', `This invoice has been paid in full. Thank you from ${row.companyName}.`);
+    // amountCents is the invoice's total (kept under its old name for the line-invoice page and its tests).
+    return { ...shown, ...sums, amountCents: sums.totalCents };
+  });
+}
+
+/**
+ * The same invoice page for the company itself (owner, 2026-12-16: "a link to that invoice, show a pop-up with view
+ * invoice or cancel"): GET /api/invoices/:id. The route first confirms, under the person's own access, that they can
+ * reach the invoice; this then reads it as the system with the company named. Unlike the client's link it still
+ * opens once paid (showing Paid in Full) or after its link was cancelled.
+ */
+export async function ownView(sys, companyId, id) {
+  const row = await pageRow(sys, 'i.id = $1 AND i.company_id = $2', [id, companyId]);
+  if (!row) throw new HttpError(404, 'invoice_not_found');
+  const { companyId: _c, projectId, paymentId, ...shown } = row;
+  const sums = await figures(sys, companyId, { projectId, paymentId, jobName: row.jobName });
+  // projectId: the page's way back to its job.
+  return { ...shown, ...sums, amountCents: sums.totalCents, projectId };
+}
+
+/** One invoice's page fields (who from, bill to, number and dates), found by `where` over invoices i. */
+async function pageRow(sys, where, args) {
+  return (await sys.query(
       `SELECT i.company_id AS "companyId", i.project_id AS "projectId", i.payment_id AS "paymentId",
               i.number, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", to_char(i.due_on, 'YYYY-MM-DD') AS "dueOn", COALESCE(p.title, 'Full invoice') AS title,
               pr.name AS "jobName", pr.client_name AS "clientName", pr.address, pr.city, pr.state, pr.zip,
@@ -454,17 +482,9 @@ export async function publicView(db, token) {
          FROM invoices i LEFT JOIN project_payments p ON p.id = i.payment_id JOIN projects pr ON pr.id = i.project_id
          LEFT JOIN clients cl ON cl.id = pr.client_id AND cl.company_id = i.company_id
          JOIN companies c ON c.id = i.company_id
-        WHERE i.token_hash = $1 AND i.status = 'sent'`,
-      [hash],
+        WHERE ${where}`,
+      args,
     )).rows[0];
-    if (!row) throw new HttpError(404, 'invoice_not_found');
-    const { companyId, projectId, paymentId, ...shown } = row;
-    const sums = await figures(sys, companyId, { projectId, paymentId, jobName: row.jobName });
-    // Paid in full: the link has done its job and stops (owner, 2026-12-14). The client is thanked, not refused.
-    if (sums.totalCents > 0 && sums.paidCents >= sums.totalCents) throw new HttpError(410, 'invoice_paid', `This invoice has been paid in full. Thank you from ${row.companyName}.`);
-    // amountCents is the invoice's total (kept under its old name for the line-invoice page and its tests).
-    return { ...shown, ...sums, amountCents: sums.totalCents };
-  });
 }
 
 /** The company an invoice link belongs to, or null: the only way a client's browser is told whose logo to show. */

@@ -298,4 +298,15 @@ test('an invoice link works until it is paid and can be cancelled; sending again
   const paid = await page(again.link);
   assert.equal(paid.status, 410);
   assert.match((await paid.json()).message, /paid in full/);
+  // The company's own view (View invoice): still opens once paid and after its link was cancelled; crew and other
+  // companies cannot read it.
+  const own = await call('alice', 'GET', `/api/invoices/${again.invoice.id}`);
+  assert.equal(own.status, 200);
+  assert.equal(own.body.number, again.invoice.number);
+  assert.equal(own.body.projectId, job.id, 'the page knows its job, for the way back');
+  assert.ok(own.body.totalCents > 0 && own.body.paidCents >= own.body.totalCents, 'paid in full shows as paid');
+  assert.equal((await call('alice', 'GET', `/api/invoices/${first.invoice.id}`)).status, 200, 'a cancelled link\'s invoice still opens');
+  assert.equal((await call('carl', 'GET', `/api/invoices/${again.invoice.id}`)).status, 403, 'crew cannot read invoices');
+  assert.equal((await call('bob', 'GET', `/api/invoices/${again.invoice.id}`)).status, 404, 'another company cannot read it');
+  assert.equal(JSON.stringify(own.body).includes('token'), false, 'no link secret in the answer');
 });

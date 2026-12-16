@@ -1711,6 +1711,16 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     if (seen.rows.length === 0) throw new HttpError(404, 'invoice_not_found');
     return c.json(await withSystem(db, (sys) => invoices.cancelLink(sys, ctx, id)));
   });
+  // The company's own view of an invoice (View invoice on a job's Money tab): reach is checked under the person's
+  // own access, then the page is read as the system with the company named (invoices.ownView).
+  app.get('/api/invoices/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const id = idParam(c, 'invoice_not_found');
+    const seen = await withTenant(db, ctx, (tx) => tx.query('SELECT id FROM invoices WHERE id = $1', [id]));
+    if (seen.rows.length === 0) throw new HttpError(404, 'invoice_not_found');
+    return c.json(await withSystem(db, (sys) => invoices.ownView(sys, ctx.companyId, id)));
+  });
   // Who at the client an invoice or a document for this job can be e-mailed to (the sender picks when there are several).
   app.get('/api/projects/:id/recipients', tenant('financials.view', (c, tx) => invoices.recipients((sql, args) => tx.query(sql, args), idParam(c, 'project_not_found'))));
   // The addresses picked on the screen, when the request carries any ({ to: [...] }); an invoice sent with no body goes to the usual address.

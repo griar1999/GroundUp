@@ -6,7 +6,7 @@
 // this shape.
 //
 // Why transactions matter here: company separation depends on
-// `SET LOCAL ROLE` and transaction-scoped settings (src/db/tenant.js). Both are
+// the transaction-scoped role and settings (src/db/tenant.js). Both are
 // undone by COMMIT or ROLLBACK, so a pooled connection can never carry one
 // company's context into the next request. That only holds if every
 // transaction is closed before its connection is released, which is what this

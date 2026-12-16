@@ -918,6 +918,8 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
       amountCents: body.amountCents,
       billedOn: body.billedOn,
       receivedOn: body.receivedOn,
+      receiptLineIds: body.receiptLineIds,
+      markupPercent: body.markupPercent,
     });
   }));
 

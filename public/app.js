@@ -1252,6 +1252,7 @@ async function route() {
     if (section === 'invoices' && id) return await ownInvoiceScreen(me, id);
     if (section === 'jobs' && id && action === 'dropbox') return await jobDropboxPage(me, id);
     if (section === 'jobs' && id && action === 'docs' && sub) return await documentScreen(me, id, sub);
+    if (section === 'jobs' && id && action === 'co' && sub) return await changeOrderScreen(me, id, sub);
     if (section === 'jobs' && id && action === 'bids' && sub) return await bidPackageScreen(me, id, sub);
     if (section === 'jobs' && id && action === 'subcontract' && sub) return await subcontractScreen(me, id, sub);
     if (section === 'jobs' && id) return await jobScreen(me, id, message);
@@ -4503,7 +4504,18 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
           [taken],
         ),
     );
-    if (canEdit && !isEditing) editOnHold(node, () => { editing.add(rowKey); redraw(); }, LINE_HOLD);
+    // A change order opens its own page on a tap anywhere on its row except its own buttons (owner, 2026-12-16: "make
+    // the whole card clickable to open the receipt to edit the CO"); a payment line still opens its boxes in place.
+    if (p.isChangeOrder) {
+      const face = node.querySelector('.face') ?? node;
+      const open = () => go(`#/jobs/${job.id}/co/${p.id}`);
+      face.classList.add('row-link');
+      face.setAttribute('tabindex', '0');
+      face.setAttribute('role', 'link');
+      face.setAttribute('aria-label', `Open the change order ${p.title}`);
+      face.addEventListener('click', (e) => { if (!e.target.closest('button, a, input, select, label, .tick')) open(); });
+      face.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === face) { e.preventDefault(); open(); } });
+    } else if (canEdit && !isEditing) editOnHold(node, () => { editing.add(rowKey); redraw(); }, LINE_HOLD);
     return node;
   };
 
@@ -4732,11 +4744,13 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
         canEdit && unsentChanges.length > 0 && iconButton('send', `Send ${unsentChanges.length} change order${unsentChanges.length === 1 ? '' : 's'} to sign`, { onclick: () => changeOrderSheet(job, documents, docTemplates, money, payments) }),
         // The count is left out on a phone (the rows are listed right under it) so the heading stays on one line.
         changes.length > 0 && el('span', { class: 'pay-sumup', 'aria-label': `${changes.length} change order${changes.length === 1 ? '' : 's'}, ${dollars(changeTotal)}` }, el('span', { class: 'sum-n' }, `${changes.length} · `), dollars(changeTotal)),
-        // Receipt items not yet billed: pick them, set the markup, and they become a change order with each item on its own line.
-        canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) }))),
+        )),
       canEdit && contract !== null && adding.has(coKey) && addForm(coKey, [
         el('label', {}, 'Change order', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Extra outlet in kitchen' })),
         el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
+        // Receipt items not yet billed can make the change order instead, each item on its own line at cost plus the
+        // markup (moved here from an icon in the heading, owner 2026-12-16).
+        jobRx.lines.some((l) => !l.paymentId) && el('button', { type: 'button', class: 'link', onclick: () => { adding.delete(coKey); redraw(); itemsPicker(job, jobRx, reload); } }, `Or make it from receipt items (${jobRx.lines.filter((l) => !l.paymentId).length} not billed)`),
       ], (form) => api('POST', `/api/projects/${job.id}/payments`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the change order'), changeOrder: true })),
       changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row))),
   );
@@ -4944,6 +4958,91 @@ function itemsPicker(job, jobRx, reload, name = 'Materials') {
   sheet.addEventListener('close', () => sheet.remove());
   document.body.append(sheet);
   sheet.showModal();
+  sums();
+}
+
+/**
+ * A change order's own page (#/jobs/<id>/co/<payment id>; owner, 2026-12-16: "make the whole card clickable to open the
+ * receipt to edit the CO"). Opened from its row on the job's Money tab. Its name and amount, where it stands (sent to
+ * sign, signed, billed, paid), and, when the job has receipt items, which items it charges for: tick or untick items and
+ * set the markup, and the amount is worked out as the server does (each item's cost plus the markup per unit, rounded
+ * to the cent). Save sends PATCH /api/payments/:id (with receiptLineIds and markupPercent when items are used). Reads the
+ * job, its payments, receipt items and documents. Money editors change it; other money people see it.
+ */
+async function changeOrderScreen(me, jobId, paymentId) {
+  const can = (perm) => me.current.permissions.includes(perm);
+  if (!can('financials.view')) return go(`#/jobs/${jobId}`);
+  const canEdit = can('financials.edit');
+  const [job, payments, jobRx, documents] = await Promise.all([
+    api('GET', `/api/projects/${jobId}`),
+    api('GET', `/api/projects/${jobId}/payments`),
+    api('GET', `/api/projects/${jobId}/receipt-items`).catch(() => ({ lines: [], markupPercent: 10 })),
+    has('documents') ? api('GET', `/api/projects/${jobId}/documents`).catch(() => []) : [],
+  ]);
+  const p = payments.find((x) => x.id === paymentId && x.isChangeOrder);
+  pageTab[`job:${jobId}`] = 'money';
+  const back = { href: `#/jobs/${jobId}`, label: job.name };
+  if (!p) return show(header('Change order', me, back), nav('jobs'), el('main', { class: 'main narrow' }, notice('This change order is not on the job any more.', 'error')));
+  const doc = documents.find((d) => d.id === p.documentId);
+  const problem = el('div', {});
+  // The items it can charge for: its own, then the job's items not on any change order.
+  const items = jobRx.lines.filter((l) => l.paymentId === p.id || !l.paymentId);
+  const boxes = new Map(items.map((l) => [l.id, el('input', { type: 'checkbox', value: l.id, checked: l.paymentId === p.id, disabled: !canEdit, 'aria-label': l.description })]));
+  const prices = new Map(items.map((l) => [l.id, el('b', { class: 'pick-amt' })]));
+  const title = el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', value: p.title, readOnly: !canEdit });
+  const amount = el('input', { name: 'amount', inputmode: 'decimal', autocomplete: 'off', value: (p.amountCents / 100).toFixed(2), readOnly: !canEdit });
+  const markup = el('input', { name: 'markup', inputmode: 'decimal', autocomplete: 'off', value: String(p.markupPercent ?? jobRx.markupPercent ?? 10), readOnly: !canEdit });
+  const cost = el('b', {});
+  const total = el('b', {});
+  const ticked = () => items.filter((l) => boxes.get(l.id).checked);
+  const percent = () => { const m = Number(markup.value); return markup.value.trim() !== '' && m >= 0 && m <= 500 ? m : null; };
+  // The same sum the server makes: each item's price with the markup, rounded to the cent, times its quantity.
+  const priced = (l, m) => Math.round(l.qty * Math.round((l.unitCents * (100 + m)) / 100));
+  const usesItems = () => ticked().length > 0;
+  const sums = () => {
+    const m = percent() ?? 0;
+    cost.textContent = dollars(ticked().reduce((n, l) => n + Math.round(l.qty * l.unitCents), 0));
+    total.textContent = dollars(ticked().reduce((n, l) => n + priced(l, m), 0));
+    for (const l of items) prices.get(l.id).textContent = dollars(priced(l, m));
+    // With items ticked the amount is theirs; with none it is typed.
+    amount.readOnly = !canEdit || usesItems();
+    if (usesItems()) amount.value = (ticked().reduce((n, l) => n + priced(l, m), 0) / 100).toFixed(2);
+  };
+  const where = [
+    doc ? (doc.status === 'signed' ? `Signed by ${doc.signedName}` : doc.viewedAt ? 'Sent to sign · viewed' : 'Sent to sign') : 'Not sent to sign',
+    p.receivedOn ? `Paid ${day(p.receivedOn)}` : p.billedOn ? `Billed ${day(p.billedOn)}` : 'Not billed',
+  ].join(' · ');
+  const form = el('form', { class: 'form', oninput: sums, onsubmit: (e) => {
+    e.preventDefault();
+    submitting(form, async () => {
+      try {
+        const body = { title: title.value };
+        if (usesItems() || items.some((l) => l.paymentId === p.id)) {
+          if (usesItems() && percent() === null) throw new Error('Enter the markup as a percentage, for example 10.');
+          Object.assign(body, { receiptLineIds: ticked().map((l) => l.id), markupPercent: percent() ?? 0 });
+        }
+        if (!usesItems()) body.amountCents = needDollars(amount.value, 'the change order');
+        await api('PATCH', `/api/payments/${p.id}`, body);
+        toast('Change order saved');
+        go(`#/jobs/${jobId}`);
+      } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+    });
+  } },
+  problem,
+  doc?.status === 'signed' && notice('The client signed this change order. If you change the amount, send it to sign again.'),
+  el('label', {}, 'Name', title),
+  el('label', {}, 'Amount ($)', amount),
+  items.length > 0 && el('div', { class: 'co-items', 'aria-label': 'Receipt items' },
+    el('small', { class: 'jc-lab' }, 'Receipt items'),
+    items.map((l) => el('label', { class: 'who-row' }, boxes.get(l.id), el('span', {}, el('b', {}, l.description), el('small', {}, `${l.supplier} · ${day(l.date)} · ${l.qty} × ${dollars(l.unitCents)} cost`)), prices.get(l.id))),
+    el('div', { class: 'row rx-sum' }, el('span', {}, 'Cost'), el('span', { class: 'spacer' }), cost),
+    el('label', { class: 'row rx-sum' }, el('span', {}, 'Markup (%)'), el('span', { class: 'spacer' }), markup),
+    el('div', { class: 'row rx-sum pick-total' }, el('span', {}, 'Change order'), el('span', { class: 'spacer' }), total)),
+  canEdit && el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('a', { class: 'button', href: `#/jobs/${jobId}` }, 'Cancel')));
+  show(header(p.title, me, back), nav('jobs'), el('main', { class: 'main narrow' },
+    el('section', { class: 'card', 'aria-label': 'Change order' },
+      el('div', { class: 'row' }, el('span', { class: 'meta' }, where), el('span', { class: 'spacer' }), doc && el('a', { class: 'link', href: `#/jobs/${jobId}/docs/${doc.id}` }, 'Open the document')),
+      form)));
   sums();
 }
 

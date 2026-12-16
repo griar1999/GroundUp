@@ -143,6 +143,27 @@ test('receipt items go on a change order at cost plus the markup; the client see
   assert.deepEqual(rx.lines.map((l) => Boolean(l.paymentId)), [true, true, false]);
   assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Again', changeOrder: true, receiptLineIds: two, markupPercent: 10 })).status, 400, 'an item goes on one change order only');
 
+  // Edited from the change order's own page (owner, 2026-12-16): items ticked and the markup reprice it, and the contract
+  // follows by the difference. An item on another change order cannot be taken; a payment line has no items.
+  const all = rx.lines.map((l) => l.id);
+  const edited = (await call('alice', 'PATCH', `/api/payments/${co.id}`, { title: 'Materials, tile', receiptLineIds: [all[0], all[2]], markupPercent: 20 })).body;
+  // 24.98 + 20% = 29.98 x 6 = 179.88; 6.47 + 20% = 7.76 x 4 = 31.04; together 210.92.
+  assert.equal(edited.amountCents, 21092);
+  assert.equal(edited.title, 'Materials, tile');
+  assert.deepEqual(edited.items.map((i) => i.description), ['Thinset mortar 50 lb', 'Tile spacers']);
+  assert.equal(edited.markupPercent, 20);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/money`)).body.contractAmountCents, 1450000 + 21092, 'the contract follows the new amount');
+  assert.deepEqual((await call('alice', 'GET', `/api/projects/${job.id}/receipt-items`)).body.lines.map((l) => l.paymentId === co.id), [true, false, true], 'the grout is free again');
+  const other = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Grout', changeOrder: true, receiptLineIds: [all[1]], markupPercent: 10 })).body;
+  assert.equal((await call('alice', 'PATCH', `/api/payments/${co.id}`, { receiptLineIds: [all[1]], markupPercent: 10 })).status, 400, 'an item on another change order cannot be taken');
+  assert.equal((await call('alice', 'PATCH', `/api/payments/${co.id}`, { receiptLineIds: ['x'], markupPercent: 10 })).status, 400);
+  const plain = (await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'Deposit', amountCents: 10000 })).body;
+  assert.equal((await call('alice', 'PATCH', `/api/payments/${plain.id}`, { receiptLineIds: [], markupPercent: 10 })).status, 400, 'a payment line has no items');
+  // Back to the first two items and 10%, as the rest of this test expects.
+  assert.equal((await call('alice', 'DELETE', `/api/payments/${other.id}`)).status, 204);
+  assert.equal((await call('alice', 'DELETE', `/api/payments/${plain.id}`)).status, 204);
+  assert.equal((await call('alice', 'PATCH', `/api/payments/${co.id}`, { title: 'Materials', receiptLineIds: two, markupPercent: 10 })).body.amountCents, 34363);
+
   // The invoice the client opens has one line for the change order with its items as a note (quantity and name);
   // nothing on it says what the markup, the cost or each item's price was.
   const out = (await call('alice', 'POST', `/api/payments/${co.id}/invoice`)).body;

@@ -2476,3 +2476,8 @@ dialog.gallery :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .panel[aria-label="Money"] .head > .row { gap: var(--sp-1); }
 }
 .pay-head { flex-wrap: wrap; }
+
+/* Pay Invoice on a job's Amount card (owner, 2026-12-16): sized to sit in the heading row, at the 44px minimum tap
+   height; orange (.primary) with an open invoice, gray (.idle) without one, still tappable. */
+.pay-head .pay-rec, .head .pay-rec { min-height: 44px; height: 44px; padding: 0 var(--sp-3); font-size: 15px; border-radius: 10px; }
+.pay-rec.idle { background: #e7ebe6; color: var(--text); border: 1px solid transparent; font-weight: 600; }

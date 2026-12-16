@@ -8,7 +8,9 @@
 // connector in src/services/connections.js.
 // Reads/writes: mail_threads, mail_sync (the caller's own rows only, through
 // row-level security). Reads: projects (to file mail under a job by its
-// subject), connections (the caller's own Gmail tokens, via mail.js).
+// subject), connections (the caller's own Gmail tokens, via mail.js),
+// invoices (the ones a row names, for its chip; src/services/mailhints.js
+// works out each row's badge, date tile and invoice from its words).
 //
 // Rules:
 //   * A mailbox is personal: every query here runs as the signed-in person,
@@ -23,6 +25,7 @@
 import { HttpError } from '../errors.js';
 import { withTenant } from '../db/tenant.js';
 import { mailbox, readMail } from './mail.js';
+import { hintsFor, invoiceNumbers } from './mailhints.js';
 
 // Conversations read from Gmail per call (each is one request to Gmail).
 const BUDGET = 30;
@@ -148,6 +151,20 @@ export async function unreadCount(tx) {
 }
 
 /**
+ * Adds each row's hints (src/services/mailhints.js): its kind, a date tile and the Tectura invoice it names. The
+ * invoices are read under the person's own access, so someone who cannot see money gets no invoice chip.
+ */
+async function withHints(tx, rows) {
+  const numbers = [...new Set(rows.flatMap((r) => invoiceNumbers(`${r.subject ?? ''} ${r.snippet ?? ''}`)))].slice(0, 200);
+  const invoices = new Map();
+  if (numbers.length > 0) {
+    const found = await tx.query(`SELECT id, number, to_char(due_on, 'YYYY-MM-DD') AS "dueOn", token_hash IS NOT NULL AS "linkLive" FROM invoices WHERE number = ANY($1::int[]) AND status = 'sent'`, [numbers]);
+    for (const i of found.rows) invoices.set(Number(i.number), i);
+  }
+  return rows.map((r) => ({ ...r, hints: hintsFor(r, invoices) }));
+}
+
+/**
  * One page of a folder, newest first, with the counts the folder chips show.
  * `before` (an ISO time) continues an earlier page. With `q` the search is
  * Gmail's own (the whole mailbox, same words as in Gmail); what it finds is
@@ -168,13 +185,13 @@ export async function listMailbox(deps, ctx, { folder = 'inbox', before = null, 
       const jobs = (await tx.query('SELECT id, name FROM projects WHERE archived_at IS NULL ORDER BY length(name) DESC')).rows;
       for (const [i, id] of found.ids.entries()) await store(tx, ctx, jobs, id, metas[i]);
       const { rows } = await tx.query(`SELECT ${ROW} FROM mail_threads t WHERE t.gmail_thread_id = ANY($1) ORDER BY t.last_at DESC`, [found.ids]);
-      return { connected, threads: rows, more: false, counts: await counts(tx) };
+      return { connected, threads: await withHints(tx, rows), more: false, counts: await counts(tx) };
     });
   }
   const at = before && !Number.isNaN(Date.parse(before)) ? new Date(before).toISOString() : null;
   return tenant(async (tx) => {
     const { rows } = await tx.query(`SELECT ${ROW} FROM mail_threads t WHERE ${where} AND ($1::timestamptz IS NULL OR t.last_at < $1) ORDER BY t.last_at DESC LIMIT ${PAGE + 1}`, [at]);
-    return { connected, threads: rows.slice(0, PAGE), more: rows.length > PAGE, counts: await counts(tx) };
+    return { connected, threads: await withHints(tx, rows.slice(0, PAGE)), more: rows.length > PAGE, counts: await counts(tx) };
   });
 }
 

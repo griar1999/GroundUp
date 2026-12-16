@@ -176,16 +176,26 @@ test('card feed: lines take their job or category from the card ledger, nearest 
   await line(3, '2026-11-07', 'ONLINE PAYMENT - THANK YOU', 500000);
   await line(4, '2026-11-08', 'SOMETHING NOT IN THE SHEET', -1234);
   await line(5, '2026-11-09', 'HAMPTON INN', -72566);
+  await line(6, '2026-11-10', 'Home Depot', -4100);
+  await line(7, '2026-11-11', 'Lowe\'s', -2500);
+  // Both already tied to a QuickBooks purchase on the first sync: the match stays, and the line still gets its job.
+  await run("INSERT INTO qb_payments (company_id, qb_id, kind, txn_date, payee, amount_cents, category, project_id) VALUES ($1, 'purchase:1', 'purchase', '2026-11-10', 'Home Depot', 4100, 'Supplies & Materials', NULL), ($1, 'purchase:2', 'purchase', '2026-11-11', 'Lowe''s', 2500, 'Supplies & Materials', $2)", [co, job.id]);
+  await run("UPDATE recon_lines SET qb_payment_id = 'purchase:' || (position - 5), matched_by = 'auto' WHERE position IN (6, 7)");
   const charge = (day, words, category, text, project, cents) => run('INSERT INTO card_charges (company_id, project_id, charge_date, description, category, project_text, has_receipt, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, false, $7)', [co, project, day, words, category, text, cents]);
   await charge('2026-11-01', 'THE HOME DEPOT 1064 BAKERSFIELD CA', 'Material', 'UPS2318', job.id, 198148);
   await charge('2026-11-04', 'SHELL OIL 574', '', 'Fuel', null, 8600);
   await charge('2026-11-06', 'SHELL OIL 574', '', 'Fuel', null, 8600);
   await charge('2026-11-20', 'HAMPTON INN', 'Lodging', 'UPS2318', job.id, 72566);
+  await charge('2026-11-10', 'THE HOME DEPOT 6612', 'Material', 'UPS2318', job.id, 4100);
   // A line someone already answered keeps its answer.
   await run("UPDATE recon_lines SET category = 'Mine', matched_by = 'person' WHERE plaid_txn_id = 't2'");
   const labelled = await withSystem(db, (sys) => labelFromCardLedger(sys, co));
-  const rows = (await db.query('SELECT plaid_txn_id AS t, project_id AS p, category AS c FROM recon_lines ORDER BY position')).rows;
-  assert.deepEqual(rows.map((r) => [r.t, r.p === job.id ? 'job' : r.p, r.c]), [
+  const rows = (await db.query('SELECT plaid_txn_id AS t, project_id AS p, category AS c, qb_payment_id AS q FROM recon_lines ORDER BY position')).rows;
+  assert.deepEqual(rows.filter((r) => r.q).map((r) => [r.t, r.p === job.id ? 'job' : r.p, r.c, r.q]), [
+    ['t6', 'job', 'Material', 'purchase:1'],
+    ['t7', 'job', 'Supplies & Materials', 'purchase:2'],
+  ], 'a QuickBooks-matched line keeps its match and takes the ledger job, else the QuickBooks job');
+  assert.deepEqual(rows.filter((r) => !r.q).map((r) => [r.t, r.p === job.id ? 'job' : r.p, r.c]), [
     ['t0', 'job', 'Material'],
     ['t1', null, 'Fuel'],
     ['t2', null, 'Mine'],
@@ -193,7 +203,7 @@ test('card feed: lines take their job or category from the card ledger, nearest 
     ['t4', null, ''],
     ['t5', null, ''],
   ], 'job or category from the ledger; a payment is a card payment; no ledger row, or one 11 days off, leaves it open');
-  assert.equal(labelled, 3);
+  assert.equal(labelled, 5);
   // Card lines are not bank deposits or withdrawals: Money's Deposits list and Needs you tiles leave them out.
   assert.equal((await call('alice', 'GET', '/api/money/deposits')).body.rows.length, 0, 'a card payment is not a deposit');
   const tiles = (await call('alice', 'GET', '/api/money/overview')).body.tiles;

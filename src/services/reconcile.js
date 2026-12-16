@@ -290,15 +290,18 @@ export async function labelLikeBefore(tx, companyId) {
  * charge was for, or what it was (Fuel, Meal, Subscription...). A card line takes the job, or that word as its
  * category, from the ledger row with the same amount within 4 days (the bank's posting day can trail the charge), the
  * nearest day first, each ledger row used once. Payments to the card ("PAYMENT - THANK YOU") are "Card payment".
- * Only card accounts, only lines nobody has explained, matched or split; a person's answer is never replaced.
- * Card lines are negative for a charge; the ledger's amounts are positive for a charge.
+ * A line already tied to a QuickBooks purchase (autoMatch) keeps that match and still gets the job: the ledger's, or
+ * else the job the QuickBooks purchase carries. Only card accounts; lines with a job, category, note, check or split,
+ * or answered by a person, are left as they are. Card lines are negative for a charge; the ledger's are positive.
  */
 export async function labelFromCardLedger(tx, companyId) {
   const lines = (await tx.query(
     `SELECT l.id, to_char(l.txn_date, 'YYYY-MM-DD') AS day, l.description, l.amount_cents::float8 AS amount,
-            (l.project_id IS NULL AND l.category = '' AND l.note = '' AND l.check_id IS NULL AND l.qb_payment_id IS NULL
+            q.project_id AS "qbProjectId", COALESCE(q.category, '') AS "qbCategory",
+            (l.project_id IS NULL AND l.category = '' AND l.note = '' AND l.check_id IS NULL
               AND l.matched_by IS DISTINCT FROM 'person' AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id)) AS open
        FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id JOIN recon_accounts a ON a.id = s.account_id
+       LEFT JOIN qb_payments q ON q.company_id = l.company_id AND q.qb_id = l.qb_payment_id
       WHERE l.company_id = $1 AND a.kind = 'card' AND s.closed_at IS NULL
       ORDER BY l.txn_date, l.position`,
     [companyId],
@@ -325,7 +328,9 @@ export async function labelFromCardLedger(tx, companyId) {
   for (const line of lines.filter((l) => l.open)) {
     const set = line.amount > 0 && /payment|thank you|autopay/i.test(line.description) ? { project_id: null, category: 'Card payment' } : null;
     const charge = set ? null : pick(line);
-    const label = set ?? (charge && (charge.projectId ? { project_id: charge.projectId, category: charge.category } : { project_id: null, category: charge.projectText || charge.category }));
+    const label = set
+      ?? (charge && (charge.projectId ? { project_id: charge.projectId, category: charge.category } : { project_id: null, category: charge.projectText || charge.category }))
+      ?? (line.qbProjectId ? { project_id: line.qbProjectId, category: line.qbCategory } : null);
     if (!label || (!label.project_id && !label.category)) continue;
     await tx.query(
       `UPDATE recon_lines SET project_id = $2, category = $3, matched_by = 'auto'

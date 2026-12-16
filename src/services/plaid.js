@@ -155,66 +155,88 @@ export async function syncItem(sys, companyId, itemUuid, plaid, connectors) {
     const last = (await sys.query(`SELECT to_char(max(month) + interval '1 month', 'YYYY-MM-DD') AS d FROM recon_statements WHERE company_id = $1 AND account_id = $2 AND file_name <> $3`, [companyId, recon, FEED_FILE])).rows[0].d;
     startOf.set(recon, last ?? '0000-01-01');
   }
+  // One lookup per account and month, not per transaction: a first sync can bring two years of a card's history.
+  const statements = new Map();
   const statementFor = async (recon, day) => {
     const month = monthOf(day);
+    const key = `${recon}|${month}`;
+    if (statements.has(key)) return statements.get(key);
     const found = (await sys.query('SELECT id, file_name FROM recon_statements WHERE company_id = $1 AND account_id = $2 AND month = $3', [companyId, recon, month])).rows[0];
-    if (found) return found.file_name === FEED_FILE ? found.id : null;
-    return (await sys.query('INSERT INTO recon_statements (company_id, account_id, month, file_name) VALUES ($1, $2, $3, $4) RETURNING id', [companyId, recon, month, FEED_FILE])).rows[0].id;
+    const id = found ? (found.file_name === FEED_FILE ? found.id : null)
+      : (await sys.query('INSERT INTO recon_statements (company_id, account_id, month, file_name) VALUES ($1, $2, $3, $4) RETURNING id', [companyId, recon, month, FEED_FILE])).rows[0].id;
+    statements.set(key, id);
+    return id;
   };
-  let cursor = item.sync_cursor;
-  let added = 0;
-  // When the bank's data changes while the pages are being read (common right after a bank is linked, while Plaid is
-  // still loading up to two years of history), Plaid answers TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION and asks for
-  // the whole read again from where it started. It waits a little longer each time (2, 4, 8, 16 seconds), since an
-  // instant retry tends to meet the same loading. Re-reading is safe: an added line is kept once (ON CONFLICT on
-  // plaid_txn_id), and changes and removals give the same result twice.
+  // Every page is read from Plaid first and only then written, as Plaid advises: writing between pages made the read
+  // slow enough that a bank still loading its history (American Express, Dec 15) changed the data mid-read. When that
+  // happens anyway, Plaid answers TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION and the whole read starts over from the
+  // saved place, waiting a little longer each time (2, 4, 8, 16 seconds).
   const pause = plaid.retryWaitMs ?? 2000;
-  const readPage = async () => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await plaid.sync(accessToken, cursor);
-      } catch (err) {
-        if (err.plaidCode !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION') throw err;
-        if (attempt >= 4) throw new HttpError(503, 'plaid_still_loading', `The bank is still sending its history to Plaid (tried ${new Date().toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' })}). Press Sync again in a few minutes; it is also tried every night.`);
-        if (pause) await new Promise((done) => setTimeout(done, pause * 2 ** attempt));
-        cursor = item.sync_cursor;
+  let cursor = item.sync_cursor;
+  let added_ = [];
+  let modified = [];
+  let removed = [];
+  for (let attempt = 0; ; attempt++) {
+    cursor = item.sync_cursor;
+    added_ = []; modified = []; removed = [];
+    try {
+      for (let page = 0; page < 100; page++) {
+        const data = await plaid.sync(accessToken, cursor);
+        added_.push(...(data.added ?? []));
+        modified.push(...(data.modified ?? []));
+        removed.push(...(data.removed ?? []));
+        cursor = data.next_cursor ?? cursor;
+        if (!data.has_more) break;
       }
+      break;
+    } catch (err) {
+      if (err.plaidCode !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION') throw err;
+      if (attempt >= 4) throw new HttpError(503, 'plaid_still_loading', `The bank is still sending its history to Plaid (tried ${new Date().toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' })}). Press Sync again in a few minutes; it is also tried every night.`);
+      if (pause) await new Promise((done) => setTimeout(done, pause * 2 ** attempt));
     }
-  };
+  }
+  // Then written, in date order so each month's lines keep the bank's order. A line is kept once (ON CONFLICT on
+  // plaid_txn_id); a line someone already explained or matched is never changed or removed by the bank.
+  let added = 0;
   try {
-    for (let page = 0; page < 40; page++) {
-      const data = await readPage();
-      for (const t of data.added ?? []) {
-        const recon = accounts.get(t.account_id);
-        if (!recon || t.pending || !t.date || t.date < startOf.get(recon)) continue;
-        const statement = await statementFor(recon, t.date);
-        if (!statement) continue;
+    // Grouped by statement month and saved 200 at a time, each new line after the month's last one.
+    const byStatement = new Map();
+    for (const t of added_.sort((x, y) => String(x.date).localeCompare(String(y.date)))) {
+      const recon = accounts.get(t.account_id);
+      if (!recon || t.pending || !t.date || t.date < startOf.get(recon)) continue;
+      const statement = await statementFor(recon, t.date);
+      if (!statement) continue;
+      if (!byStatement.has(statement)) byStatement.set(statement, []);
+      byStatement.get(statement).push(t);
+    }
+    for (const [statement, list] of byStatement) {
+      for (let at = 0; at < list.length; at += 200) {
+        const part = list.slice(at, at + 200);
         const inserted = await sys.query(
           `INSERT INTO recon_lines (company_id, statement_id, position, txn_date, description, amount_cents, check_number, plaid_txn_id)
-           VALUES ($1, $2, (SELECT COALESCE(max(position), -1) + 1 FROM recon_lines WHERE statement_id = $2), $3, $4, $5, $6, $7)
+           SELECT $1, $2, (SELECT COALESCE(max(position), -1) FROM recon_lines WHERE statement_id = $2) + n, d::date, w, a, c, i
+             FROM unnest($3::text[], $4::text[], $5::bigint[], $6::text[], $7::text[]) WITH ORDINALITY AS t(d, w, a, c, i, n)
            ON CONFLICT DO NOTHING RETURNING id`,
-          [companyId, statement, t.date, String(t.name || t.merchant_name || 'Bank transaction').slice(0, 300), cents(t.amount), String(t.check_number ?? '').slice(0, 20), String(t.transaction_id).slice(0, 100)],
+          [companyId, statement, part.map((t) => t.date), part.map((t) => String(t.name || t.merchant_name || 'Bank transaction').slice(0, 300)), part.map((t) => cents(t.amount)), part.map((t) => String(t.check_number ?? '').slice(0, 20)), part.map((t) => String(t.transaction_id).slice(0, 100))],
         );
         added += inserted.rows.length;
       }
-      for (const t of data.modified ?? []) {
-        if (t.pending) continue;
-        await sys.query(
-          `UPDATE recon_lines SET txn_date = $3, description = $4, amount_cents = $5
-            WHERE company_id = $1 AND plaid_txn_id = $2 AND check_id IS NULL AND qb_payment_id IS NULL AND project_id IS NULL AND category = '' AND note = ''
-              AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = recon_lines.id)`,
-          [companyId, t.transaction_id, t.date, String(t.name || t.merchant_name || 'Bank transaction').slice(0, 300), cents(t.amount)],
-        );
-      }
-      for (const t of data.removed ?? []) {
-        await sys.query(
-          `DELETE FROM recon_lines l WHERE company_id = $1 AND plaid_txn_id = $2 AND check_id IS NULL AND qb_payment_id IS NULL AND project_id IS NULL AND category = '' AND note = ''
-             AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id)`,
-          [companyId, t.transaction_id],
-        );
-      }
-      cursor = data.next_cursor ?? cursor;
-      if (!data.has_more) break;
+    }
+    for (const t of modified) {
+      if (t.pending) continue;
+      await sys.query(
+        `UPDATE recon_lines SET txn_date = $3, description = $4, amount_cents = $5
+          WHERE company_id = $1 AND plaid_txn_id = $2 AND check_id IS NULL AND qb_payment_id IS NULL AND project_id IS NULL AND category = '' AND note = ''
+            AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = recon_lines.id)`,
+        [companyId, t.transaction_id, t.date, String(t.name || t.merchant_name || 'Bank transaction').slice(0, 300), cents(t.amount)],
+      );
+    }
+    for (const t of removed) {
+      await sys.query(
+        `DELETE FROM recon_lines l WHERE company_id = $1 AND plaid_txn_id = $2 AND check_id IS NULL AND qb_payment_id IS NULL AND project_id IS NULL AND category = '' AND note = ''
+           AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id)`,
+        [companyId, t.transaction_id],
+      );
     }
     await sys.query("UPDATE plaid_items SET sync_cursor = $3, last_synced_at = now(), last_error = '' WHERE company_id = $1 AND id = $2", [companyId, item.id, cursor]);
   } catch (err) {

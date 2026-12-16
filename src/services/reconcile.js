@@ -285,6 +285,59 @@ export async function labelLikeBefore(tx, companyId) {
 }
 
 /**
+ * Labels a card's statement lines from the card ledger (owner, 2026-12-16: "label the AMEX lines with jobs like
+ * before"). The spreadsheet's AMEX tab (card_charges, copied in by src/services/sheets.js) already says which job each
+ * charge was for, or what it was (Fuel, Meal, Subscription...). A card line takes the job, or that word as its
+ * category, from the ledger row with the same amount within 4 days (the bank's posting day can trail the charge), the
+ * nearest day first, each ledger row used once. Payments to the card ("PAYMENT - THANK YOU") are "Card payment".
+ * Only card accounts, only lines nobody has explained, matched or split; a person's answer is never replaced.
+ * Card lines are negative for a charge; the ledger's amounts are positive for a charge.
+ */
+export async function labelFromCardLedger(tx, companyId) {
+  const lines = (await tx.query(
+    `SELECT l.id, to_char(l.txn_date, 'YYYY-MM-DD') AS day, l.description, l.amount_cents::float8 AS amount,
+            (l.project_id IS NULL AND l.category = '' AND l.note = '' AND l.check_id IS NULL AND l.qb_payment_id IS NULL
+              AND l.matched_by IS DISTINCT FROM 'person' AND NOT EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id)) AS open
+       FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id JOIN recon_accounts a ON a.id = s.account_id
+      WHERE l.company_id = $1 AND a.kind = 'card' AND s.closed_at IS NULL
+      ORDER BY l.txn_date, l.position`,
+    [companyId],
+  )).rows;
+  if (!lines.some((l) => l.open)) return 0;
+  const charges = (await tx.query(
+    `SELECT id, to_char(charge_date, 'YYYY-MM-DD') AS day, description, category, project_text AS "projectText", project_id AS "projectId", amount_cents::float8 AS cents
+       FROM card_charges WHERE company_id = $1`,
+    [companyId],
+  )).rows;
+  const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+  const words = (t) => new Set(String(t).toLowerCase().match(/[a-z]{3,}/g) ?? []);
+  const alike = (a, b) => { const w = words(b); return [...words(a)].filter((x) => w.has(x)).length; };
+  const used = new Set();
+  const pick = (line) => {
+    const near = charges.filter((c) => !used.has(c.id) && c.cents === -line.amount && days(c.day, line.day) <= 4);
+    near.sort((x, y) => days(x.day, line.day) - days(y.day, line.day) || alike(y.description, line.description) - alike(x.description, line.description));
+    if (near[0]) used.add(near[0].id);
+    return near[0] ?? null;
+  };
+  // Lines already explained keep their ledger row first, so a repeated charge is never given to two lines.
+  for (const line of lines) if (!line.open) pick(line);
+  let labelled = 0;
+  for (const line of lines.filter((l) => l.open)) {
+    const set = line.amount > 0 && /payment|thank you|autopay/i.test(line.description) ? { project_id: null, category: 'Card payment' } : null;
+    const charge = set ? null : pick(line);
+    const label = set ?? (charge && (charge.projectId ? { project_id: charge.projectId, category: charge.category } : { project_id: null, category: charge.projectText || charge.category }));
+    if (!label || (!label.project_id && !label.category)) continue;
+    await tx.query(
+      `UPDATE recon_lines SET project_id = $2, category = $3, matched_by = 'auto'
+        WHERE id = $1 AND project_id IS NULL AND category = '' AND note = '' AND matched_by IS DISTINCT FROM 'person'`,
+      [line.id, label.project_id, String(label.category ?? '').slice(0, 80)],
+    );
+    labelled += 1;
+  }
+  return labelled;
+}
+
+/**
  * One statement with its lines. Each line carries what it was matched to; a
  * line with no QuickBooks match also carries the candidates a person may
  * pick from (same amount, within the date window, not used elsewhere).

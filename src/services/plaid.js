@@ -24,7 +24,7 @@
 
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
-import { autoMatch, labelLikeBefore } from './reconcile.js';
+import { autoMatch, labelFromCardLedger, labelLikeBefore } from './reconcile.js';
 
 const FEED_FILE = 'Bank feed';
 
@@ -243,10 +243,12 @@ export async function syncItem(sys, companyId, itemUuid, plaid, connectors) {
     // Rolled back with the rest; the caller writes the problem down (syncAll, POST /api/plaid/items/:id/sync).
     throw err;
   }
-  // Test transactions are never matched to the company's real checks or QuickBooks payments.
-  if (added > 0 && !plaid.sandbox) {
-    await autoMatch(sys, companyId);
-    await labelLikeBefore(sys, companyId);
+  // Test transactions are never matched to the company's real checks or QuickBooks payments. A card's lines are
+  // labelled from the card ledger on every sync, so a job filled in on the spreadsheet later still reaches them.
+  if (!plaid.sandbox) {
+    if (added > 0) await autoMatch(sys, companyId);
+    await labelFromCardLedger(sys, companyId);
+    if (added > 0) await labelLikeBefore(sys, companyId);
   }
   return added;
 }

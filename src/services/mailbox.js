@@ -204,7 +204,9 @@ export async function openThread(deps, ctx, threadId) {
   // `row` is the conversation as the list holds it (flags, labels, job); null when it is not indexed yet.
   const row = await withTenant(deps.db, ctx, async (tx) => {
     await tx.query('UPDATE mail_threads SET unread = false, has_attachment = has_attachment OR $2 WHERE gmail_thread_id = $1', [threadId, thread.hasAttachment]);
-    return (await tx.query(`SELECT ${ROW} FROM mail_threads t WHERE t.gmail_thread_id = $1`, [threadId])).rows[0] ?? null;
+    const found = (await tx.query(`SELECT ${ROW} FROM mail_threads t WHERE t.gmail_thread_id = $1`, [threadId])).rows;
+    // With the same hints as the list (its job, invoice chip and date tile show under the subject).
+    return found.length ? (await withHints(tx, found))[0] : null;
   });
   return { ...thread, row };
 }

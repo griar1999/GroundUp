@@ -1249,6 +1249,7 @@ async function route() {
     if (section === 'clients') return await clientsScreen(me);
     if (section === 'jobs' && id === 'new') return await newJobScreen(me);
     if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
+    if (section === 'invoices' && id) return await ownInvoiceScreen(me, id);
     if (section === 'jobs' && id && action === 'dropbox') return await jobDropboxPage(me, id);
     if (section === 'jobs' && id && action === 'docs' && sub) return await documentScreen(me, id, sub);
     if (section === 'jobs' && id && action === 'bids' && sub) return await bidPackageScreen(me, id, sub);
@@ -4599,13 +4600,29 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     ? el('a', { class: 'link', href: '#/settings/milestones' }, 'Set up Milestone Payments')
     : missing.length > 0 && el('button', { type: 'button', class: 'link', onclick: () => (ownLines.length === 0 ? fillMilestones() : milestoneSheet(missing, ownLines, baseCents, msTitle, fillMilestones)) }, 'Milestone Payments'));
   const head = cardHead('Amount', key, canEdit, [hiddenChip(), sendAll, addPayment]);
-  // The full invoice's client link: it works until the job is paid, with Cancel (owner, 2026-12-13/14).
-  const fullLink = jobInvoice?.status === 'sent' && received < contract && el('div', { class: 'row amt-ms' },
-    el('span', { class: 'meta' }, `Invoice ${jobInvoice.number} · ${jobInvoice.linkLive ? 'link open until paid' : 'link cancelled'}`),
-    canEdit && jobInvoice.linkLive && el('button', { type: 'button', class: 'link', onclick: () => {
-      if (!confirm(`Cancel the client's link to invoice ${jobInvoice.number}? It stops working now; send the invoice again for a new link.`)) return;
-      act(async () => { await api('POST', `/api/invoices/${jobInvoice.id}/cancel-link`); toast('Link cancelled'); });
-    } }, 'Cancel link'));
+  // The full invoice, once sent: just "Invoice 12056" beside Milestone Payments (owner, 2026-12-16: "just add Invoice
+  // xxxx and a link to that invoice, show a pop-up with view invoice or cancel invoice"). The pop-up says whether the
+  // client's link still works (it does until the job is paid, 2026-12-14) and offers View invoice and, for people who
+  // send invoices, Cancel invoice link.
+  const invoiceSheet = () => {
+    const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Invoice ${jobInvoice.number}` });
+    const close = () => sheet.close();
+    sheet.append(el('div', { class: 'form' },
+      el('b', {}, `Invoice ${jobInvoice.number}`),
+      el('small', { class: 'meta' }, jobInvoice.linkLive ? "The client's link works until the job is paid." : "The client's link was cancelled. Send the invoice again for a new one."),
+      el('button', { type: 'button', class: 'primary', onclick: () => { close(); go(`#/invoices/${jobInvoice.id}`); } }, 'View invoice'),
+      canEdit && jobInvoice.linkLive && el('button', { type: 'button', class: 'danger', onclick: () => {
+        if (!confirm(`Cancel the client's link to invoice ${jobInvoice.number}? It stops working now; send the invoice again for a new link.`)) return;
+        close();
+        act(async () => { await api('POST', `/api/invoices/${jobInvoice.id}/cancel-link`); toast('Invoice link cancelled'); });
+      } }, 'Cancel invoice link'),
+      el('button', { type: 'button', onclick: close }, 'Close')));
+    sheet.addEventListener('click', (ev) => { if (ev.target === sheet) close(); });
+    sheet.addEventListener('close', () => sheet.remove());
+    document.body.append(sheet);
+    sheet.showModal();
+  };
+  const invoiceLink = jobInvoice?.status === 'sent' && el('button', { type: 'button', class: 'link', onclick: invoiceSheet }, `Invoice ${jobInvoice.number}`);
   // What the total is made of: the contract (tap the figure to change it; no pencil, as on every in-place edit) and the change orders.
   const openContract = () => { editing.add(key); redraw(); };
   // Where the job stands, in one strip (the research: owners want this answer first). Change-order lines raise the
@@ -4640,8 +4657,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     { class: 'card', 'aria-label': 'Amount' },
     head,
     // On its own line under the heading: squeezed in beside Record Payment it became a one-letter column on a phone.
-    fromMilestones && el('div', { class: 'row amt-ms' }, fromMilestones),
-    fullLink,
+    (fromMilestones || invoiceLink) && el('div', { class: 'row amt-ms' }, fromMilestones, invoiceLink),
     strip,
     contractForm,
   );
@@ -8885,6 +8901,26 @@ async function invoiceScreen() {
     return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'This link was cancelled, or a newer one was sent. Ask the company that sent it for a new link.')));
   }
   document.title = `Invoice ${inv.number} · ${inv.companyName}`;
+  page(invoiceDoc(inv, inv.logoVersion > 0 ? `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}` : null));
+}
+
+/**
+ * The company's own view of an invoice (#/invoices/<id>, from View invoice on a job's Money tab; owner, 2026-12-16):
+ * the same page the client's link shows (GET /api/invoices/:id), with the way back to its job. It opens whatever the
+ * link's state, also once paid.
+ */
+async function ownInvoiceScreen(me, id) {
+  const inv = await api('GET', `/api/invoices/${id}`);
+  const back = { href: `#/jobs/${inv.projectId}`, label: inv.jobName };
+  pageTab[`job:${inv.projectId}`] = 'money';
+  // The logo is read with the person's own access; anyone who cannot read it simply sees the page without it.
+  const logo = inv.logoVersion > 0 ? `/api/company/logo?v=${inv.logoVersion}` : null;
+  show(header(`Invoice ${inv.number}`, me, back), nav('jobs'), el('main', { class: 'main narrow' }, invoiceDoc(inv, logo)));
+  document.querySelector('.inv-logo')?.addEventListener('error', (e) => e.target.remove());
+}
+
+/** An invoice laid out as a page (the client's link and the company's own view share it). */
+function invoiceDoc(inv, logoSrc) {
   // Laid out like the invoice the company already sends from its books (approved 2026-12-06): who it is from with
   // the logo, who it is billed to, the terms, the lines, then the total, what was paid and the balance.
   const due = inv.totalCents - inv.paidCents;
@@ -8901,7 +8937,7 @@ async function invoiceScreen() {
   // Bill to: the client's own address when Tectura has one, else where the job is.
   const billTo = inv.clientAddress || inv.clientCity ? [inv.clientAddress, town(inv.clientCity, inv.clientRegion, inv.clientPostalCode)] : [inv.address, town(inv.city, inv.state, inv.zip)];
   const sum = (words, cents, cls = '') => el('div', { class: `inv-sum ${cls}`.trim() }, el('span', {}, words), el('span', {}, cents < 0 ? `-${dollars(-cents)}` : dollars(cents)));
-  page(
+  return (
     el(
       'section',
       { class: 'card invoice inv-doc', 'aria-label': `Invoice ${inv.number}` },
@@ -8910,7 +8946,7 @@ async function invoiceScreen() {
         { class: 'inv-top' },
         el('div', { class: 'inv-from' }, el('h2', {}, 'Invoice'), el('b', {}, inv.companyName), stack(inv.companyAddress, town(inv.companyCity, inv.companyRegion, inv.companyPostalCode), inv.companyEmail, inv.companyPhone)),
         // The sending company's own logo, when it has uploaded one (Settings > Company).
-        inv.logoVersion > 0 && el('img', { class: 'inv-logo', src: `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}`, alt: inv.companyName }),
+        logoSrc && el('img', { class: 'inv-logo', src: logoSrc, alt: inv.companyName }),
       ),
       el(
         'div',
@@ -8934,7 +8970,7 @@ async function invoiceScreen() {
         el('div', { class: 'inv-note' }, inv.note ? inv.note.split('\n').map((text) => el('span', {}, text)) : null),
         el('div', { class: 'inv-sums' }, sum('Total', inv.totalCents, 'big'), sum('Payment', -inv.paidCents), sum('Balance due', due, 'big'), due <= 0 && el('b', { class: 'inv-paid' }, 'Paid in Full')),
       ),
-    ),
+    )
   );
 }
 

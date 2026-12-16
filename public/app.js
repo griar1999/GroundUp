@@ -4730,7 +4730,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
         // One paper plane sends every change order not yet on a document to sign, in one pop-up (owner, 2026-12-12:
         // send them in bulk rather than one by one). It leaves once they are all on a document.
         canEdit && unsentChanges.length > 0 && iconButton('send', `Send ${unsentChanges.length} change order${unsentChanges.length === 1 ? '' : 's'} to sign`, { onclick: () => changeOrderSheet(job, documents, docTemplates, money, payments) }),
-        changes.length > 0 && el('span', { class: 'pay-sumup' }, `${changes.length} · ${dollars(changeTotal)}`),
+        // The count is left out on a phone (the rows are listed right under it) so the heading stays on one line.
+        changes.length > 0 && el('span', { class: 'pay-sumup', 'aria-label': `${changes.length} change order${changes.length === 1 ? '' : 's'}, ${dollars(changeTotal)}` }, el('span', { class: 'sum-n' }, `${changes.length} · `), dollars(changeTotal)),
         // Receipt items not yet billed: pick them, set the markup, and they become a change order with each item on its own line.
         canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) }))),
       canEdit && contract !== null && adding.has(coKey) && addForm(coKey, [

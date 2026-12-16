@@ -2475,7 +2475,20 @@ dialog.gallery :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .panel[aria-label="Money"] .head > .row:has(.pay-rec) { flex-wrap: wrap; }
   .panel[aria-label="Money"] .head > .row { gap: var(--sp-1); }
 }
-.pay-head { flex-wrap: wrap; }
+/* A section heading in the Payments card (Change orders): kept on one line on a phone (owner, 2026-12-16). The icons
+   sit edge to edge (each keeps its 40px tap area), the title and total are a size smaller, and the fold arrow is
+   narrower: a tap anywhere on the heading folds it too. Only below 340px may the total move to a second line. */
+.pay-head { flex-wrap: nowrap; gap: 0; }
+.pay-head > .fold-arrow { width: 32px; min-width: 32px; }
+.pay-head .jc-lab { font-size: 11px; letter-spacing: .05em; margin-right: var(--sp-1); }
+.pay-head .pay-sumup { font-size: 13px; padding: 0 var(--sp-1); }
+.pay-head .icon-btn { width: 40px; min-width: 40px; }
+@media (max-width: 439px) {
+  .pay-head .sum-n { display: none; }
+  .pay-head > .fold-arrow { width: 28px; min-width: 28px; }
+  .pay-head .jc-lab { letter-spacing: .03em; }
+}
+@media (max-width: 339px) { .pay-head { flex-wrap: wrap; } }
 
 /* Pay Invoice on a job's Amount card (owner, 2026-12-16): sized to sit in the heading row, at the 44px minimum tap
    height; orange (.primary) with an open invoice, gray (.idle) without one, still tappable. */

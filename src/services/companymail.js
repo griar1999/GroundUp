@@ -20,6 +20,7 @@
 //     subjects or links: only that a send failed.
 
 import { withSystem } from '../db/tenant.js';
+import * as track from './emailtrack.js';
 
 const ADDRESS = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,24}$/;
 const oneLine = (text) => String(text ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -49,24 +50,36 @@ export function companyMailer({ db, connectors, mailer }) {
     async ready(companyId) {
       return mailer.configured || Boolean(await chosen(companyId).catch(() => null));
     },
-    /** Sends one message for a company: from its own mailbox when it has one, else by the fallback mailer. */
+    /**
+     * Sends one message for a company: from its own mailbox when it has one, else by the fallback mailer. A client
+     * email carries message.track ({ kind, projectId, refId, origin }): it is noted in email_log with an open image
+     * added, and which way it went and that service's id are kept for its delivery report (src/services/emailtrack.js).
+     * Tracking never stops an email: if noting it fails, it is sent untracked.
+     */
     async send(message, companyId = null) {
       const to = String(message?.to ?? '').trim().toLowerCase();
       if (!to) return false;
+      const traced = message.track && /^https?:\/\/[^/\s]+$/.test(String(message.track.origin ?? '')) ? await track.start(db, companyId, { ...message, to }).catch(() => null) : null;
+      const html = traced ? track.withPixel(message.html, `${message.track.origin}/api/public/open/${traced}`) : message.html;
+      const done = (result) => (traced ? track.finish(db, traced, result).catch(() => {}) : null);
       try {
         const row = ADDRESS.test(to) ? await chosen(companyId) : null;
         if (row) {
           const app = gmail();
           const tokens = await app.refresh(await connectors.open(row.token_cipher));
           const replyTo = ADDRESS.test(String(message.replyTo ?? '').trim()) ? String(message.replyTo).trim() : '';
-          await app.send(tokens, { to: [to], subject: oneLine(message.subject).slice(0, 200), text: String(message.text ?? ''), html: message.html || '', replyTo });
+          const sent = await app.send(tokens, { to: [to], subject: oneLine(message.subject).slice(0, 200), text: String(message.text ?? ''), html: html || '', replyTo });
+          await done({ ok: true, provider: 'gmail', providerId: sent?.id ?? null });
           return true;
         }
       } catch (err) {
         // The kind of failure only: never the address, subject or link.
         console.error(`Company mailbox did not send: ${err?.code ?? err?.name ?? 'error'}`);
       }
-      return mailer.send(message);
+      const { track: _t, ...plain } = message;
+      const result = mailer.deliver ? await mailer.deliver({ ...plain, html }) : { ok: await mailer.send({ ...plain, html }), id: null };
+      await done({ ok: result.ok, provider: 'resend', providerId: result.id });
+      return result.ok;
     },
   };
 }

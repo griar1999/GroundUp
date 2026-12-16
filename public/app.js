@@ -4384,7 +4384,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const chain = (p, inBooks) => {
     const doc = docOf(p);
     const paid = Boolean(p.receivedOn) || inBooks;
-    const steps = [['Priced', true], ['Sent', Boolean(doc)], ['Approved', doc?.status === 'signed'], [paid ? 'Paid' : 'Billed', Boolean(p.billedOn) || paid]];
+    // Sent reads Viewed once the client has opened the signing page (email tracking, 2026-12-16).
+    const steps = [['Priced', true], [doc?.viewedAt ? 'Viewed' : 'Sent', Boolean(doc)], ['Approved', doc?.status === 'signed'], [paid ? 'Paid' : 'Billed', Boolean(p.billedOn) || paid]];
     const next = steps.findIndex(([, done]) => !done);
     return el('span', { class: 'chain', 'aria-label': `${p.title}: ${next < 0 ? 'paid' : `waiting to be ${steps[next][0].toLowerCase()}`}` },
       steps.map(([word, done], n) => el('span', { class: done ? 'step ok' : n === next ? 'step on' : 'step', 'aria-hidden': 'true' }, word)));
@@ -4611,9 +4612,15 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const invoiceSheet = () => {
     const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Invoice ${jobInvoice.number}` });
     const close = () => sheet.close();
+    // Its emails' trail (delivered, opened, viewed) fills in once read.
+    const trailSlot = el('div', {}, el('small', { class: 'meta' }, 'Loading email tracking…'));
+    api('GET', `/api/projects/${job.id}/email-trail`, undefined, { fresh: true })
+      .then((t) => trailSlot.replaceChildren(emailTrail(t.emails.filter((e) => e.refId === jobInvoice.id), t.views[jobInvoice.id])))
+      .catch(() => trailSlot.replaceChildren());
     sheet.append(el('div', { class: 'form' },
       el('b', {}, `Invoice ${jobInvoice.number}`),
       el('small', { class: 'meta' }, jobInvoice.linkLive ? "The client's link works until the job is paid." : "The client's link was cancelled. Send the invoice again for a new one."),
+      trailSlot,
       el('button', { type: 'button', class: 'primary', onclick: () => { close(); go(`#/invoices/${jobInvoice.id}`); } }, 'View invoice'),
       canEdit && jobInvoice.linkLive && el('button', { type: 'button', class: 'danger', onclick: () => {
         if (!confirm(`Cancel the client's link to invoice ${jobInvoice.number}? It stops working now; send the invoice again for a new link.`)) return;
@@ -8470,6 +8477,43 @@ const signUrl = (token) => `${location.origin}/sign#${token}`;
 /** A date and time where the reader is: "Dec 4, 2026, 3:12 PM". */
 const moment = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
+/**
+ * Email tracking (owner, 2026-12-16): what happened to the client emails about one invoice or document, from
+ * GET /api/projects/:id/email-trail (src/services/emailtrack.js). First whether the invoice or document was viewed
+ * (openings of its page, the surest sign), then each email: who it went to and when, then Sent, Delivered (or
+ * Bounced, with the reason) and Opened as steps, green when done, with the times under them. Mail sent from the
+ * company's own Gmail has no delivery report, so Delivered shows once it was opened. Opened is a hint: some mail
+ * apps load the image themselves.
+ * emails: the trail's rows for this invoice or document; view: its { first, last, count } or undefined.
+ */
+function emailTrail(emails, view) {
+  const step = (word, state) => el('span', { class: `step ${state}`.trim() }, word);
+  // Viewed belongs to the invoice or document, not to one email: shown once, first, as the strongest sign.
+  const viewed = el('div', { class: 'trk-view' },
+    step(view?.count > 0 ? `Viewed ${view.count}×` : 'Not viewed yet', view?.count > 0 ? 'ok' : ''),
+    view?.count > 0 && el('small', { class: 'meta' }, `First ${moment(view.first)}${view.count > 1 ? ` · last ${moment(view.last)}` : ''}`));
+  const lines = emails.map((e) => {
+    const opened = e.openCount > 0;
+    // Delivered when the mail service says so, or the email itself was opened (Gmail gives no delivery report).
+    const delivered = Boolean(e.deliveredAt) || (!e.bouncedAt && opened);
+    const under = [
+      e.bouncedAt ? `Bounced ${moment(e.bouncedAt)}${e.bounceReason ? `: ${e.bounceReason}` : ''}` : e.deliveredAt && `Delivered ${moment(e.deliveredAt)}`,
+      opened && `Opened ${moment(e.lastOpenedAt)}${e.openCount > 1 ? ' (last)' : ''}`,
+      e.failed && 'The email could not be sent',
+    ].filter(Boolean).join(' · ');
+    return el('li', { class: 'trk' },
+      el('div', { class: 'trk-top' }, el('b', {}, e.to), el('small', {}, `Sent ${moment(e.sentAt)}`)),
+      el('span', { class: 'chain', 'aria-label': `Email to ${e.to}` },
+        step('Sent', e.failed ? 'bad' : 'ok'),
+        e.bouncedAt ? step('Bounced', 'bad') : step('Delivered', delivered ? 'ok' : ''),
+        step(opened ? `Opened${e.openCount > 1 ? ` ${e.openCount}×` : ''}` : 'Opened', opened ? 'ok' : '')),
+      under && el('small', { class: 'meta' }, under));
+  });
+  return el('div', { class: 'trk-box', 'aria-label': 'Email tracking' },
+    viewed,
+    emails.length > 0 ? el('ul', { class: 'trk-list' }, lines) : el('p', { class: 'meta' }, 'No tracked email yet. Emails sent from now on show here.'));
+}
+
 function documentState(d) {
   if (d.status === 'signed') return `Signed by ${d.signedName} · ${moment(d.signedAt)}`;
   if (d.status === 'void') return 'Cancelled';
@@ -8745,6 +8789,10 @@ async function documentScreen(me, jobId, id) {
   };
   const waiting = doc.status === 'sent';
   const link = waiting && freshLinks.get(doc.id);
+  const trailSlot = el('div', {}, el('small', { class: 'meta' }, 'Loading…'));
+  api('GET', `/api/projects/${jobId}/email-trail`, undefined, { fresh: true })
+    .then((t) => trailSlot.replaceChildren(emailTrail(t.emails.filter((e) => e.refId === doc.id), t.views[doc.id] ?? (doc.viewedAt ? { first: doc.viewedAt, last: doc.viewedAt, count: 1 } : undefined))))
+    .catch(() => trailSlot.replaceChildren(el('small', { class: 'meta' }, 'Email tracking could not be read.')));
   const fact = (label, value) => value && el('div', {}, el('span', {}, label), value);
 
   // The PDF needs the same company header as every other request, so it is
@@ -8791,6 +8839,8 @@ async function documentScreen(me, jobId, id) {
         link && linkBox(doc, link, me.current.companyName),
         waiting && !link && canEdit && el('p', { class: 'meta' }, 'For safety the link is only shown when it is made. Tap the share icon for a new one; the earlier link then stops working.'),
       ),
+      // Email tracking: was the signing email delivered and opened, and was the document viewed.
+      el('section', { class: 'card', 'aria-label': 'Email tracking' }, el('h2', {}, 'Email tracking'), trailSlot),
       doc.status === 'signed' &&
         el(
           'section',

@@ -332,6 +332,7 @@ export async function send(sys, ctx, invoiceId, { emailing, chosen, dueOn }) {
   await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invoice.sent', target: `${found.number} ${found.title}`.slice(0, 200) });
   return {
     invoice: rows[0],
+    projectId: found.projectId,
     token,
     to,
     toList,
@@ -359,7 +360,9 @@ export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent },
   const link = `${origin}/invoice#${sent.token}`;
   // One e-mail per person, each with the same private link.
   let emailed = false;
-  for (const to of sent.toList) emailed = (await mailer.send(invoiceEmail({ ...sent, to, link }), ctx.companyId)) || emailed;
+  // Each e-mail is tracked: delivered, opened, and the invoice page viewed (src/services/emailtrack.js).
+  const track = { kind: 'invoice', projectId: sent.projectId, refId: sent.invoice.id, origin };
+  for (const to of sent.toList) emailed = (await mailer.send({ ...invoiceEmail({ ...sent, to, link }), track }, ctx.companyId)) || emailed;
   // Told to whoever asked to hear of sent invoices (the text alert); it cannot undo the send.
   if (afterSent) await afterSent(ctx, sent.invoice);
   return { invoice: sent.invoice, emailed, link };
@@ -376,7 +379,7 @@ const PAID_BY_WORDS = { check: 'Check', ach: 'ACH', card: 'Credit card', cash: '
  * typed-in stranger can never be mailed. Counted towards the company's daily limit of outside e-mails (audit
  * action payment.receipt_sent, one per address).
  */
-export async function sendPaymentReceipt({ withSys, mailer }, ctx, projectId, { to, amountCents, receivedOn, method, reference }) {
+export async function sendPaymentReceipt({ withSys, mailer, origin }, ctx, projectId, { to, amountCents, receivedOn, method, reference }) {
   if (!Array.isArray(to) || to.length === 0) throw new HttpError(400, 'invalid_recipients', 'Tick who gets the confirmation.');
   if (!Number.isSafeInteger(amountCents) || amountCents < 1) throw new HttpError(400, 'invalid_amount', 'Enter the amount received.');
   if (typeof receivedOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(receivedOn)) throw new HttpError(400, 'invalid_date', 'Enter the date the payment was received.');
@@ -401,10 +404,10 @@ export async function sendPaymentReceipt({ withSys, mailer }, ctx, projectId, { 
   });
   let emailed = 0;
   for (const address of out.list) {
-    const ok = await mailer.send(paymentReceiptEmail({
+    const ok = await mailer.send({ ...paymentReceiptEmail({
       to: address, replyTo: out.job.ownerEmail ?? '', companyName: out.job.companyName, jobName: out.job.jobName, clientName: out.job.clientName,
       amount: dollars(amountCents), day: longDay(receivedOn), how, balance: out.left > 0 ? dollars(out.left) : '',
-    }), ctx.companyId);
+    }), track: origin ? { kind: 'payment_receipt', projectId, origin } : undefined }, ctx.companyId);
     if (ok) emailed += 1;
   }
   return { emailed, to: out.list };
@@ -441,6 +444,8 @@ export async function publicView(db, token) {
     const sums = await figures(sys, companyId, { projectId, paymentId, jobName: row.jobName });
     // Paid in full: the link has done its job and stops (owner, 2026-12-14). The client is thanked, not refused.
     if (sums.totalCents > 0 && sums.paidCents >= sums.totalCents) throw new HttpError(410, 'invoice_paid', `This invoice has been paid in full. Thank you from ${row.companyName}.`);
+    // Each opening of the page is counted (first, last, how many; email tracking, 0070): the company sees "Viewed".
+    await sys.query('UPDATE invoices SET first_viewed_at = COALESCE(first_viewed_at, now()), last_viewed_at = now(), view_count = view_count + 1 WHERE token_hash = $1', [hash]);
     // amountCents is the invoice's total (kept under its old name for the line-invoice page and its tests).
     return { ...shown, ...sums, amountCents: sums.totalCents };
   });

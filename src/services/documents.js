@@ -181,12 +181,13 @@ export async function renewLink(tx, ctx, id) {
   const { token, tokenHash } = await newToken();
   const { rows } = await tx.query(
     `UPDATE documents SET token_hash = $2, expires_at = now() + make_interval(days => $3)
-      WHERE id = $1 AND status = 'sent' RETURNING title, recipient_name, recipient_email`,
+      WHERE id = $1 AND status = 'sent' RETURNING title, recipient_name, recipient_email, project_id`,
     [id, tokenHash, LINK_DAYS],
   );
   if (rows.length === 0) throw await whyNot(tx, id);
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'document.link_renewed', target: rows[0].title });
-  return { token, title: rows[0].title, recipientName: rows[0].recipient_name, recipientEmail: rows[0].recipient_email };
+  // id and projectId: the new email's tracking (src/services/emailtrack.js).
+  return { id, projectId: rows[0].project_id, token, title: rows[0].title, recipientName: rows[0].recipient_name, recipientEmail: rows[0].recipient_email };
 }
 
 /** Cancels a document that has not been signed. Its link stops working. */
@@ -249,11 +250,14 @@ export async function companyOfToken(db, token) {
   }
 }
 
-/** What the signing page shows; the first opening is recorded, so the company sees "Viewed". */
+/**
+ * What the signing page shows. Each opening is counted (first, last, how many; email tracking, 0070), so the company
+ * sees "Viewed" and how often. Nothing about the visitor is kept.
+ */
 export async function publicView(db, token) {
   return withSystem(db, async (tx) => {
     const d = await byToken(tx, token);
-    if (!d.viewed_at) await tx.query('UPDATE documents SET viewed_at = now() WHERE id = $1 AND viewed_at IS NULL', [d.id]);
+    await tx.query('UPDATE documents SET viewed_at = COALESCE(viewed_at, now()), last_viewed_at = now(), view_count = view_count + 1 WHERE id = $1', [d.id]);
     return publicShape(d);
   });
 }

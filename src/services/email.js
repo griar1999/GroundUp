@@ -40,11 +40,9 @@ const oneLine = (value) => String(value).replace(/[\r\n]+/g, ' ').trim();
  */
 export function createMailer({ apiKey, from, fetchImpl = fetch } = {}) {
   const configured = Boolean(apiKey);
-  return {
-    configured,
-    /** Sends one message. @returns {Promise<boolean>} whether Resend accepted it */
-    async send({ to, subject, text, html, replyTo, fromName }) {
-      if (!configured || !to) return false;
+  /** Sends one message. @returns {Promise<{ ok: boolean, id: string|null }>} Resend's id for it (email tracking, 0070) */
+  async function deliver({ to, subject, text, html, replyTo, fromName }) {
+      if (!configured || !to) return { ok: false, id: null };
       const sender = from || DEFAULT_FROM;
       // Only the display name changes; quotes, brackets and line breaks are
       // dropped from it so a company name cannot alter the address or headers.
@@ -57,13 +55,19 @@ export function createMailer({ apiKey, from, fetchImpl = fetch } = {}) {
           body: JSON.stringify({ from: shownAs ? `${shownAs} via Tectura <${address}>` : sender, to: [to], subject: oneLine(subject).slice(0, 200), text, html, reply_to: replyTo || undefined }),
         });
         // The status is logged, never the message: it contains a private link.
-        if (!res.ok) console.error(`Email not sent: Resend answered ${res.status}`);
-        return res.ok;
+        if (!res.ok) { console.error(`Email not sent: Resend answered ${res.status}`); return { ok: false, id: null }; }
+        const answer = typeof res.json === 'function' ? await res.json().catch(() => ({})) : {};
+        return { ok: true, id: typeof answer?.id === 'string' ? answer.id : null };
       } catch (err) {
         console.error(`Email not sent: ${err?.name ?? 'error'}`);
-        return false;
+        return { ok: false, id: null };
       }
-    },
+  }
+  return {
+    configured,
+    deliver,
+    /** Sends one message. @returns {Promise<boolean>} whether Resend accepted it */
+    send: async (message) => (await deliver(message)).ok,
   };
 }
 

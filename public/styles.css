@@ -2481,3 +2481,20 @@ dialog.gallery :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
    height; orange (.primary) with an open invoice, gray (.idle) without one, still tappable. */
 .pay-head .pay-rec, .head .pay-rec { min-height: 44px; height: 44px; padding: 0 var(--sp-3); font-size: 15px; border-radius: 10px; }
 .pay-rec.idle { background: #e7ebe6; color: var(--text); border: 1px solid transparent; font-weight: 600; }
+
+/* Email tracking (emailTrail in app.js): one row per email, its steps as the change-order chain's pills. */
+.trk-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.trk { display: grid; gap: var(--sp-1); padding: var(--sp-2) 0; border-bottom: 1px solid var(--border); }
+.trk:last-child { border-bottom: 0; }
+.trk-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--sp-1) var(--sp-2); }
+.trk-top b { overflow-wrap: anywhere; font-size: 14px; }
+.trk-top small, .trk .meta, .trk-box > .meta { color: var(--muted); font-size: 13px; }
+.trk .chain { margin-top: 0; }
+.trk .chain .step { padding: var(--sp-1) var(--sp-2); border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 600; }
+.trk .chain .step.ok { background: var(--soft); border-color: var(--soft); color: var(--green); }
+.trk .chain .step.bad { background: #fde8e6; border-color: #fde8e6; color: var(--danger); }
+.trk-box { display: grid; gap: var(--sp-1); }
+.trk-view { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); padding-bottom: var(--sp-1); }
+.trk-view .step { padding: var(--sp-1) var(--sp-2); border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 700; }
+.trk-view .step.ok { background: var(--soft); border-color: var(--soft); color: var(--green); }
+.trk-view .meta { color: var(--muted); font-size: 13px; }

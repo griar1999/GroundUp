@@ -4578,7 +4578,11 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   });
   // The figures are in the strip below; the contract opens from its own figure there.
   // The plus beside the paper plane records money from the client (owner, 2026-12-11): paymentSheet.
-  const addPayment = canEdit && contract !== null && el('button', { type: 'button', class: 'primary pay-rec', onclick: () => paymentSheet(job, payments, baseCents, reload) }, 'Record Payment');
+  // Pay Invoice (owner, 2026-12-16; was Record Payment): records money received, as before. Orange while the job has
+  // an invoice out (sent, its client link still working, so not yet paid in full); gray but still usable when not,
+  // since money can come in without an invoice from Tectura.
+  const openInvoice = (invoices ?? []).some((i) => i.status === 'sent' && i.linkLive);
+  const addPayment = canEdit && contract !== null && el('button', { type: 'button', class: openInvoice ? 'primary pay-rec' : 'pay-rec idle', title: openInvoice ? 'Record the payment of the open invoice' : 'No open invoice; record a payment anyway', onclick: () => paymentSheet(job, payments, baseCents, reload) }, 'Pay Invoice');
   // Milestone Payments, on every job (owner, 2026-12-13). With no milestones in Settings it leads there. With no
   // payment lines of the job's own yet, one tap splits the contract by the milestones. When the job has lines, it opens
   // milestoneSheet to show what is added and which unbilled lines (such as a "Balance") the milestones replace. It
@@ -4656,7 +4660,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     'section',
     { class: 'card', 'aria-label': 'Amount' },
     head,
-    // On its own line under the heading: squeezed in beside Record Payment it became a one-letter column on a phone.
+    // On its own line under the heading: squeezed in beside Pay Invoice it became a one-letter column on a phone.
     (fromMilestones || invoiceLink) && el('div', { class: 'row amt-ms' }, fromMilestones, invoiceLink),
     strip,
     contractForm,
@@ -4711,7 +4715,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     canEdit && owed > 0 && receiving.has(job.id) && receiveForm(),
     // Payment lines split the contract; change orders have lines of their own. Lines that add up to more
     // than the contract usually mean a check was typed as a line (it belongs in Record payment).
-    shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use Record Payment.`, 'error'),
+    shareTotal > baseCents && baseCents > 0 && notice(`Payment lines add up to ${dollars(shareTotal)}, more than the contract (${dollars(baseCents)}). Payment lines are what you bill; change orders have their own lines. To enter money you received, use Pay Invoice.`, 'error'),
     (paidGroups.length > 0 || openShares.length > 0) && el('ul', { class: 'lines', 'aria-label': 'Payments' }, paidGroups.map(paidRow), openShares.map(row))),
     (changes.length > 0 || canEdit) && el('div', { class: 'fold-sec' },
       foldable('Change orders', el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
@@ -4732,7 +4736,7 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
 }
 
 /**
- * Record a payment (the + beside the paper plane on a job's Amount card; owner, 2026-12-11). One window: how it was
+ * Record a payment (Pay Invoice beside the paper plane on a job's Amount card; owner, 2026-12-11/16). One window: how it was
  * paid (check, ACH, credit card), what it pays (the contract and the change orders, each with what is still due,
  * both ticked), the total of what is ticked as the amount, and the check number or ACH confirmation. Saving lays
  * the amount over the ticked lines in order, one receipt per line (POST /api/projects/:id/receipts with paymentId),

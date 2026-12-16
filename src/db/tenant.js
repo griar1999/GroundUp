@@ -45,13 +45,14 @@ export async function withTenant(db, ctx, fn) {
   return db.transaction(async (tx) => {
     // set_config(..., true) scopes the values to this transaction, so a pooled
     // connection can never carry one company's context into the next request.
+    // The last set_config drops to the restricted role for the rest of the
+    // transaction, exactly as SET LOCAL ROLE groundup_app does; from here on
+    // row-level security applies. One statement instead of two saves a trip to
+    // the database on every request (owner, 2026-12-16: "why is the app slow").
     await tx.query(
-      "SELECT set_config('app.company_id', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true), set_config('app.permissions', $4, true), set_config('app.job_scope', $5, true)",
+      "SELECT set_config('app.company_id', $1, true), set_config('app.user_id', $2, true), set_config('app.role', $3, true), set_config('app.permissions', $4, true), set_config('app.job_scope', $5, true), set_config('role', 'groundup_app', true)",
       [ctx.companyId, ctx.userId, ctx.role, permissions.join(','), jobScope],
     );
-    // Drop to the restricted role for the rest of the transaction. From here
-    // on row-level security applies.
-    await tx.query('SET LOCAL ROLE groundup_app');
     return fn(tx);
   });
 }

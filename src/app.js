@@ -1234,11 +1234,20 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   });
   // After a job file is saved, send it (and a few still waiting) to the
   // company's Dropbox if they switched that on. It runs after the upload's own
-  // transaction, and a Dropbox problem never fails the upload.
+  // transaction, and a Dropbox problem never fails the upload. On Cloudflare it
+  // runs after the answer has gone back (waitUntil), so the phone does not wait
+  // for Dropbox (owner, 2026-12-16: "slow when images are uploaded"); anything it
+  // does not finish is copied by the daily run. Elsewhere (tests) it is awaited.
   const thenCopy = (handler) => async (c) => {
     const res = await handler(c);
-    const ctx = res.ok ? await tenantContext(c).catch(() => null) : null;
-    if (ctx) await dropbox.copyPending({ db, connectors, files }, ctx.companyId, 5).catch(() => {});
+    if (!res.ok) return res;
+    const copy = (async () => {
+      const ctx = await tenantContext(c).catch(() => null);
+      if (ctx) await dropbox.copyPending({ db, connectors, files }, ctx.companyId, 5).catch(() => {});
+    })();
+    let later = null;
+    try { later = c.executionCtx; } catch { later = null; }
+    if (later?.waitUntil) later.waitUntil(copy); else await copy;
     return res;
   };
 

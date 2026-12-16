@@ -76,11 +76,14 @@ async function notInBooks(tx, onOrBefore) {
   )).rows;
 }
 
+// Bank accounts only (owner, 2026-12-16, once the AMEX card came in through the feed): a card's charges and payments
+// are not bank deposits or withdrawals, and its spending is counted from the card ledger; card lines are explained on
+// their own statement (reconcile.js labelFromCardLedger).
 async function openLines(tx, sign, from = '0001-01-01', to = '9999-12-31') {
   return (await tx.query(
     `SELECT l.id, ${DAY('l.txn_date')} AS date, l.description, l.amount_cents::float8 AS "amountCents", s.id AS "statementId", a.name AS account
        FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id JOIN recon_accounts a ON a.id = s.account_id
-      WHERE ${OPEN_LINE} AND l.amount_cents ${sign > 0 ? '>' : '<'} 0 AND l.txn_date BETWEEN $1::date AND $2::date
+      WHERE ${OPEN_LINE} AND a.kind = 'bank' AND l.amount_cents ${sign > 0 ? '>' : '<'} 0 AND l.txn_date BETWEEN $1::date AND $2::date
         AND l.description NOT ILIKE '%reversal%'
       ORDER BY l.txn_date`,
     [from, to],
@@ -148,7 +151,7 @@ export async function deposits(tx) {
        FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id JOIN recon_accounts a ON a.id = s.account_id
        LEFT JOIN qb_payments q ON q.qb_id = l.qb_payment_id
        LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN projects qp ON qp.id = q.project_id
-      WHERE l.amount_cents > 0
+      WHERE l.amount_cents > 0 AND a.kind = 'bank'
       ORDER BY (${OPEN_LINE}) DESC, l.txn_date DESC`,
   )).rows;
   const splits = await lineSplits(tx, rows.map((r) => r.id));

@@ -2,7 +2,8 @@
 // The bank feed (src/services/plaid.js, /api/plaid, db/migrations/0064_plaid.sql) against a fake Plaid: connecting a
 // bank ties its account to the company's Reconcile account and keeps the token sealed; a sync adds only months after
 // the last uploaded statement, skips pending ones, never adds a transaction twice, follows Plaid's changes and removals
-// unless a line was already matched, and only owners may use it. Run with `npm test`.
+// unless a line was already matched, and only owners may use it. A card's lines take their job or category from the
+// card ledger, and stay out of Money's bank deposits and withdrawals. Run with `npm test`.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -157,4 +158,44 @@ test('bank feed: a sandbox bank gets its own Sandbox account and is never matche
   assert.deepEqual(accts, ['Bank of the Sierra', 'Sandbox · Bank of the Sierra ••4784']);
   const where = (await db.query('SELECT r.name FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id JOIN recon_accounts r ON r.id = s.account_id')).rows.map((x) => x.name);
   assert.deepEqual(where, ['Sandbox · Bank of the Sierra ••4784'], 'the real account gets nothing');
+});
+
+test('card feed: lines take their job or category from the card ledger, nearest day first, each ledger row once', async () => {
+  const { db, call } = await setup();
+  const { withSystem } = await import('../src/db/tenant.js');
+  const { labelFromCardLedger } = await import('../src/services/reconcile.js');
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 2318' })).body;
+  const co = (await db.query('SELECT company_id FROM projects WHERE id = $1', [job.id])).rows[0].company_id;
+  const run = (sql, args) => withSystem(db, (sys) => sys.query(sql, args));
+  const card = (await run("INSERT INTO recon_accounts (company_id, name, kind) VALUES ($1, 'American Express ••1009', 'card') RETURNING id", [co])).rows[0].id;
+  const st = (await run("INSERT INTO recon_statements (company_id, account_id, month, file_name) VALUES ($1, $2, '2026-11-01', 'Bank feed') RETURNING id", [co, card])).rows[0].id;
+  const line = (pos, day, words, cents) => run('INSERT INTO recon_lines (company_id, statement_id, position, txn_date, description, amount_cents, check_number, plaid_txn_id) VALUES ($1, $2, $3, $4, $5, $6, \'\', $7)', [co, st, pos, day, words, cents, `t${pos}`]);
+  await line(0, '2026-11-03', 'THE HOME DEPOT 1064', -198148);
+  await line(1, '2026-11-05', 'SHELL OIL 574', -8600);
+  await line(2, '2026-11-06', 'SHELL OIL 574', -8600);
+  await line(3, '2026-11-07', 'ONLINE PAYMENT - THANK YOU', 500000);
+  await line(4, '2026-11-08', 'SOMETHING NOT IN THE SHEET', -1234);
+  await line(5, '2026-11-09', 'HAMPTON INN', -72566);
+  const charge = (day, words, category, text, project, cents) => run('INSERT INTO card_charges (company_id, project_id, charge_date, description, category, project_text, has_receipt, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, false, $7)', [co, project, day, words, category, text, cents]);
+  await charge('2026-11-01', 'THE HOME DEPOT 1064 BAKERSFIELD CA', 'Material', 'UPS2318', job.id, 198148);
+  await charge('2026-11-04', 'SHELL OIL 574', '', 'Fuel', null, 8600);
+  await charge('2026-11-06', 'SHELL OIL 574', '', 'Fuel', null, 8600);
+  await charge('2026-11-20', 'HAMPTON INN', 'Lodging', 'UPS2318', job.id, 72566);
+  // A line someone already answered keeps its answer.
+  await run("UPDATE recon_lines SET category = 'Mine', matched_by = 'person' WHERE plaid_txn_id = 't2'");
+  const labelled = await withSystem(db, (sys) => labelFromCardLedger(sys, co));
+  const rows = (await db.query('SELECT plaid_txn_id AS t, project_id AS p, category AS c FROM recon_lines ORDER BY position')).rows;
+  assert.deepEqual(rows.map((r) => [r.t, r.p === job.id ? 'job' : r.p, r.c]), [
+    ['t0', 'job', 'Material'],
+    ['t1', null, 'Fuel'],
+    ['t2', null, 'Mine'],
+    ['t3', null, 'Card payment'],
+    ['t4', null, ''],
+    ['t5', null, ''],
+  ], 'job or category from the ledger; a payment is a card payment; no ledger row, or one 11 days off, leaves it open');
+  assert.equal(labelled, 3);
+  // Card lines are not bank deposits or withdrawals: Money's Deposits list and Needs you tiles leave them out.
+  assert.equal((await call('alice', 'GET', '/api/money/deposits')).body.rows.length, 0, 'a card payment is not a deposit');
+  const tiles = (await call('alice', 'GET', '/api/money/overview')).body.tiles;
+  assert.equal(tiles.bankToExplain.count, 0, 'open card charges are not bank withdrawals');
 });

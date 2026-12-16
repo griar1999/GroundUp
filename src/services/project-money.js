@@ -351,9 +351,36 @@ export async function addMilestonePayments(tx, ctx, projectId, { replaceIds } = 
   return listPayments(tx, projectId);
 }
 
-export async function updatePayment(tx, ctx, id, { title, amountCents, billedOn, receivedOn }) {
+export async function updatePayment(tx, ctx, id, { title, amountCents, billedOn, receivedOn, receiptLineIds, markupPercent }) {
   const billed = cleanDay(billedOn);
   const received = cleanDay(receivedOn);
+  // A change order's receipt items, changed from its own page (owner, 2026-12-16: "make the whole card clickable to open
+  // the receipt to edit the CO"): the items ticked are the ones on it, priced as when it was made (each item's cost plus
+  // the markup per unit, rounded to the cent), and the change order becomes their sum. Items ticked must be this job's,
+  // and free or already on this change order. With none ticked it keeps the amount given (or its own) and no items.
+  if (receiptLineIds !== undefined) {
+    const line = (await tx.query('SELECT project_id, is_change_order, amount_cents::float8 AS cents FROM project_payments WHERE id = $1', [id])).rows[0];
+    if (!line) throw new HttpError(404, 'payment_not_found');
+    if (!line.is_change_order) throw new HttpError(400, 'invalid_payment', 'Only a change order is priced from receipt items.');
+    // One at a time per job, as when a change order is made from items: an item is never on two change orders.
+    await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`job-money:${line.project_id}`]);
+    const ids = Array.isArray(receiptLineIds) ? [...new Set(receiptLineIds)] : null;
+    if (!ids || ids.length > 100 || ids.some((x) => typeof x !== 'string' || !UUID.test(x))) throw new HttpError(400, 'invalid_payment', 'Choose the items again.');
+    const markup = Number(markupPercent ?? 0);
+    if (!(markup >= 0 && markup <= 500)) throw new HttpError(400, 'invalid_payment', 'Enter the markup as a percentage from 0 to 500.');
+    const picked = ids.length === 0 ? [] : (await tx.query(
+      `SELECT l.id, l.description, l.qty::float8 AS qty, l.unit_cents::float8 AS "unitCents"
+         FROM receipt_lines l JOIN receipts r ON r.id = l.receipt_id
+        WHERE r.project_id = $1 AND l.id = ANY($2::uuid[]) AND (l.payment_id IS NULL OR l.payment_id = $3) ORDER BY r.receipt_date, r.created_at, l.sort_order`,
+      [line.project_id, ids, id],
+    )).rows;
+    if (picked.length !== ids.length) throw new HttpError(400, 'invalid_payment', 'One of these items is already on another change order. Open the list again.');
+    const items = picked.map((l) => ({ description: l.description, qty: l.qty, costCents: l.unitCents, rateCents: Math.round((l.unitCents * (100 + markup)) / 100) }));
+    if (items.length > 0) amountCents = items.reduce((sum, i) => sum + Math.round(i.qty * i.rateCents), 0);
+    await tx.query('UPDATE receipt_lines SET payment_id = NULL WHERE payment_id = $1 AND NOT (id = ANY($2::uuid[]))', [id, ids]);
+    if (ids.length > 0) await tx.query('UPDATE receipt_lines SET payment_id = $1 WHERE id = ANY($2::uuid[])', [id, ids]);
+    await tx.query('UPDATE project_payments SET items = $2::jsonb, markup_percent = $3 WHERE id = $1', [id, items.length ? JSON.stringify(items) : null, items.length ? markup : null]);
+  }
   // A change order raised the contract by its amount when it was added, so a
   // new amount moves the contract by the difference (all in cents).
   if (amountCents !== undefined) {

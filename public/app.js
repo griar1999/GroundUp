@@ -1503,6 +1503,7 @@ const ICONS = {
   external: 'M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6',
   left: 'M15 6l-6 6 6 6',
   chevRight: 'M9 6l6 6-6 6',
+  chevLeft: 'M15 6l-6 6 6 6',
   jobs: 'M4 8h16v11H4zM9 8V5h6v3',
   calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
   person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
@@ -7877,6 +7878,98 @@ async function saveThumb(fileId, blob) {
   return thumb;
 }
 
+/**
+ * The photo gallery (owner, 2026-12-16: "make the images into a gallery view"): a tap on a photo in a job's Files
+ * opens it full screen; swipe, the arrows or the arrow keys move through every photo the list shows, in its order.
+ * A double tap zooms to full size (drag to look around), and a second one fits it again. The top shows "3 of 24",
+ * the bottom the photo's name, day, who added it and its labels; More opens the same Labels / Remove sheet as the
+ * grid. Photos are read with the company header (GET /api/files/:id/file) and kept as data: URLs (the page's
+ * Content-Security-Policy allows data: images, not blob:); the small preview shows while the full photo loads, and
+ * the photos either side are read ahead. Escape, the X or the back gesture's Escape closes it.
+ */
+const galleryCache = new Map();
+async function galleryPhoto(file) {
+  if (galleryCache.has(file.id)) return galleryCache.get(file.id);
+  const res = await fetch(`/api/files/${file.id}/file`, { headers: withCompany() });
+  if (!res.ok) throw new Error('The photo could not be opened.');
+  const url = await asDataUrl(await res.blob());
+  // A handful of full photos is plenty to swipe back and forth; older ones are let go.
+  if (galleryCache.size >= 12) galleryCache.delete(galleryCache.keys().next().value);
+  galleryCache.set(file.id, url);
+  return url;
+}
+function openGallery(photos, start, { caption = (f) => f.fileName, onMore = null } = {}) {
+  if (!photos.length) return;
+  let at = Math.max(0, Math.min(start, photos.length - 1));
+  const img = el('img', { class: 'gal-img', alt: '' });
+  const stage = el('div', { class: 'gal-stage' }, img);
+  const count = el('span', { class: 'gal-count', 'aria-live': 'polite' });
+  const words = el('div', { class: 'gal-cap' });
+  const step = (by) => { if (photos.length > 1) { at = (at + by + photos.length) % photos.length; draw(); } };
+  const prev = iconButton('chevLeft', 'Previous photo', { class: 'gal-nav gal-prev', onclick: () => step(-1) });
+  const next = iconButton('chevRight', 'Next photo', { class: 'gal-nav gal-next', onclick: () => step(1) });
+  const shut = iconButton('x', 'Close photos', { class: 'gal-btn', onclick: () => box.close() });
+  const more = onMore && iconButton('more', 'More for this photo', { class: 'gal-btn', onclick: () => { const f = photos[at]; box.close(); onMore(f); } });
+  const box = el('dialog', { class: 'gallery', 'aria-label': 'Photos' },
+    el('div', { class: 'gal-top' }, count, el('span', { class: 'spacer' }), more, shut),
+    stage, photos.length > 1 && prev, photos.length > 1 && next, words);
+  let shown = 0;
+  const draw = async () => {
+    const file = photos[at];
+    const mine = ++shown;
+    stage.classList.remove('zoom');
+    count.textContent = `${at + 1} of ${photos.length}`;
+    words.replaceChildren(caption(file));
+    img.alt = file.fileName;
+    if (thumbCache.has(file.id)) img.src = thumbCache.get(file.id); else img.removeAttribute('src');
+    try {
+      const url = await galleryPhoto(file);
+      if (mine === shown) img.src = url;
+    } catch (err) { if (mine === shown) words.replaceChildren(err.message); }
+    // The photos either side, read ahead so a swipe shows them at once.
+    for (const by of [1, -1]) if (photos.length > 1) galleryPhoto(photos[(at + by + photos.length) % photos.length]).catch(() => {});
+  };
+  // A sideways drag moves to the next or previous photo; a short one springs back. Not while zoomed (then a drag
+  // scrolls the full-size photo). A double tap (or double click) zooms.
+  let from = null; let lastTap = 0;
+  let lastTouch = false;
+  stage.addEventListener('pointerdown', (e) => {
+    lastTouch = e.pointerType !== 'mouse';
+    if (e.button !== 0) return;
+    from = { x: e.clientX, y: e.clientY };
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!from || stage.classList.contains('zoom')) return;
+    const dx = e.clientX - from.x;
+    if (Math.abs(dx) > Math.abs(e.clientY - from.y)) img.style.transform = `translateX(${dx}px)`;
+  });
+  const end = (e) => {
+    if (!from) return;
+    const dx = e.clientX - from.x; const dy = e.clientY - from.y;
+    from = null;
+    img.style.transform = '';
+    if (!stage.classList.contains('zoom') && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) return step(dx < 0 ? 1 : -1);
+    // A finger's double tap zooms; a mouse uses the double click below (both would undo each other).
+    if (e.pointerType !== 'mouse' && Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+      const now = Date.now();
+      if (now - lastTap < 320) { stage.classList.toggle('zoom'); lastTap = 0; } else lastTap = now;
+    }
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', () => { from = null; img.style.transform = ''; });
+  stage.addEventListener('dblclick', () => { if (!lastTouch) stage.classList.toggle('zoom'); });
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
+  });
+  box.addEventListener('close', () => { box.remove(); document.documentElement.classList.remove('gallery-open'); });
+  document.body.append(box);
+  document.documentElement.classList.add('gallery-open');
+  box.showModal();
+  shut.focus();
+  draw();
+}
+
 function fileThumb(file) {
   const box = el('span', { class: 'file-thumb', 'aria-hidden': 'true' });
   const show = (url) => box.replaceChildren(el('img', { src: url, alt: '', decoding: 'async' }));
@@ -7942,11 +8035,9 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   // A photo is a square in the grid (owner, 2026-12-12: "like this, but separated by the dates they were loaded"):
   // a tap opens the photo; the corner button offers its labels and removing it, so nothing the rows allow is lost.
   const isPhoto = (f) => !f.href && f.id && f.mime?.startsWith('image/');
-  const tile = (file) => {
-    const open = () => openFile(`/api/files/${file.id}/file`, file.fileName).catch((err) => problem.replaceChildren(notice(err.message, 'error')));
-    const tags = file.labelIds.map((id) => byId.get(id)).filter(Boolean);
-    const more = (mayRelabel(file) || mayRemove(file)) && iconButton('more', `More for ${file.fileName}`, { class: 'ph-more', onclick: (e) => {
-      e.stopPropagation();
+  // A photo's Labels / Remove sheet: from the grid's corner button and from the gallery's More.
+  const photoSheet = (file) => {
+      const tags = file.labelIds.map((id) => byId.get(id)).filter(Boolean);
       const sheet = el('dialog', { class: 'who-sheet', 'aria-label': file.fileName });
       const pickAndClose = (fn) => () => { sheet.close(); fn(); };
       sheet.append(el('div', { class: 'form' },
@@ -7962,7 +8053,15 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
       sheet.addEventListener('close', () => sheet.remove());
       document.body.append(sheet);
       sheet.showModal();
-    } });
+  };
+  // The gallery's words under a photo: its name, the day, who added it and its labels.
+  const photoWords = (file) => el('span', {},
+    el('b', {}, file.fileName),
+    el('small', {}, [file.addedOn && fullDay(file.addedOn), file.addedBy, file.labelIds.map((id) => byId.get(id)?.name).filter(Boolean).join(', ')].filter(Boolean).join(' · ')));
+  // photos: every photo the list shows, in its order, so the gallery moves through them all.
+  const tile = (file, photos) => {
+    const more = (mayRelabel(file) || mayRemove(file)) && iconButton('more', `More for ${file.fileName}`, { class: 'ph-more', onclick: (e) => { e.stopPropagation(); photoSheet(file); } });
+    const open = () => openGallery(photos, photos.indexOf(file), { caption: photoWords, onMore: (mayRelabel(file) || mayRemove(file)) ? photoSheet : null });
     return el('li', { class: 'ph-tile' },
       el('button', { type: 'button', class: 'ph-open', 'aria-label': `Open ${file.fileName}`, onclick: open }, fileThumb(file)),
       more);
@@ -7971,9 +8070,11 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   const groups = (shown) => {
     const byDay = new Map();
     for (const f of shown) { const k = f.addedOn ?? ''; if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(f); }
-    return [...byDay.entries()].sort((x, y) => y[0].localeCompare(x[0])).map(([d, list]) => el('li', { class: 'fl-day' },
+    const days = [...byDay.entries()].sort((x, y) => y[0].localeCompare(x[0]));
+    const photos = days.flatMap(([, list]) => list.filter(isPhoto));
+    return days.map(([d, list]) => el('li', { class: 'fl-day' },
       el('small', { class: 'jc-lab' }, d ? fullDay(d) : 'Signed documents'),
-      list.some(isPhoto) && el('ul', { class: 'ph-grid', 'aria-label': `Photos ${d ? fullDay(d) : ''}`.trim() }, list.filter(isPhoto).map(tile)),
+      list.some(isPhoto) && el('ul', { class: 'ph-grid', 'aria-label': `Photos ${d ? fullDay(d) : ''}`.trim() }, list.filter(isPhoto).map((f) => tile(f, photos))),
       list.some((f) => !isPhoto(f)) && el('ul', { class: 'lines' }, list.filter((f) => !isPhoto(f)).map(row))));
   };
 

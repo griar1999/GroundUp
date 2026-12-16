@@ -3634,6 +3634,20 @@ function cardHead(title, key, canEdit, extras = [], addLabel = null) {
 }
 
 /**
+ * The + in a card's or section's heading that opens its add form (owner, 2026-12-16: "add the + sign in the header
+ * for Costs and Change Order, keep it like Docs with Signature"), in place of a typing row at the bottom. A second tap
+ * closes the form. A folded section is opened first, so the form is in view.
+ */
+function headAdd(key, label) {
+  return iconButton('plus', label, { class: 'head-add', 'aria-pressed': String(adding.has(key)), onclick: (e) => {
+    const head = e.currentTarget.closest('.fold-head');
+    if (head?.classList.contains('folded')) head.querySelector('.fold-arrow')?.click();
+    adding.has(key) ? adding.delete(key) : adding.add(key);
+    redraw();
+  } });
+}
+
+/**
  * Makes a card's heading (or a section heading inside a card) fold what is under it (owner, 2026-12-11: long Costs,
  * Change orders and Payments lists). A tap anywhere on the heading that is not one of its own buttons folds or opens
  * it; the arrow is the keyboard's way in. The choice is remembered on this device by heading name (the same store as
@@ -4636,16 +4650,8 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const shares = payments.filter((p) => !p.isChangeOrder);
   const shareTotal = shares.reduce((sum, p) => sum + p.amountCents, 0);
   const changes = payments.filter((p) => p.isChangeOrder);
-  const adder = (label, placeholder, changeOrder) => canEdit && contract !== null && quickAdd({
-    label,
-    placeholder,
-    amount: true,
-    onAdd: async (title, cents) => {
-      if (cents === null) throw new Error('Enter the amount.');
-      await api('POST', `/api/projects/${job.id}/payments`, { title, amountCents: cents, changeOrder });
-      await reload();
-    },
-  });
+  // The change-order add form opens from the + in the Change orders heading (headAdd).
+  const coKey = `co:${job.id}`;
   const changeTotal = changes.reduce((sum, p) => sum + p.amountCents, 0);
   const unsentChanges = changes.filter((p) => !p.documentId);
   // Money received, one row per payment (owner, 2026-12-11: "full payment gets recorded here"): the receipts of one
@@ -4693,14 +4699,18 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     (paidGroups.length > 0 || openShares.length > 0) && el('ul', { class: 'lines', 'aria-label': 'Payments' }, paidGroups.map(paidRow), openShares.map(row))),
     (changes.length > 0 || canEdit) && el('div', { class: 'fold-sec' },
       foldable('Change orders', el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
+        canEdit && contract !== null && headAdd(coKey, 'Add a change order'),
         // One paper plane sends every change order not yet on a document to sign, in one pop-up (owner, 2026-12-12:
         // send them in bulk rather than one by one). It leaves once they are all on a document.
         canEdit && unsentChanges.length > 0 && iconButton('send', `Send ${unsentChanges.length} change order${unsentChanges.length === 1 ? '' : 's'} to sign`, { onclick: () => changeOrderSheet(job, documents, docTemplates, money, payments) }),
         changes.length > 0 && el('span', { class: 'pay-sumup' }, `${changes.length} · ${dollars(changeTotal)}`),
         // Receipt items not yet billed: pick them, set the markup, and they become a change order with each item on its own line.
         canEdit && contract !== null && jobRx.lines.some((l) => !l.paymentId) && iconButton('list', 'Change order from receipt items', { onclick: () => itemsPicker(job, jobRx, reload) }))),
-      changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row)),
-      adder('New change order', 'Add a change order', true)),
+      canEdit && contract !== null && adding.has(coKey) && addForm(coKey, [
+        el('label', {}, 'Change order', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Extra outlet in kitchen' })),
+        el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
+      ], (form) => api('POST', `/api/projects/${job.id}/payments`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the change order'), changeOrder: true })),
+      changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row))),
   );
   return [amountCard, linesCard].filter(Boolean);
 }
@@ -4806,8 +4816,6 @@ function showReceive() {
   form?.amount?.focus({ preventScroll: true });
 }
 
-// What was typed into a Costs card's quick row, by card key, carried into the full form the plus opens.
-const costDraft = new Map();
 
 /**
  * The send panel for an invoice (the paper plane on the Amount card and on each payment line). Asks who gets it (when
@@ -5018,26 +5026,19 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
   return el(
     'section',
     { class: 'card', 'aria-label': 'Costs' },
-    cardHead('Costs', key, canEdit, [hiddenChip(), count > 0 && el('span', { class: 'amount total' }, dollars(total)), fromReceipt, receiptPicker]),
+    cardHead('Costs', key, canEdit, [hiddenChip(), canEdit && headAdd(key, 'Add a cost'), count > 0 && el('span', { class: 'amount total' }, dollars(total)), fromReceipt, receiptPicker]),
     problem,
     count > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row), checks.map(checkRow)),
-    // The name and amount are typed in one row; the plus then opens the rest
-    // (who paid, the day, whether it is a change order) with those two filled in.
-    canEdit && !adding.has(key) && quickAdd({
-      label: 'New cost',
-      placeholder: 'Add a cost',
-      amount: true,
-      onAdd: (description, cents) => { costDraft.set(key, { description, amount: cents === null ? '' : (cents / 100).toFixed(2) }); adding.add(key); redraw(); },
-    }),
+    // The + in the heading opens the cost form (who paid, the day, whether it is a change order).
     canEdit && adding.has(key) &&
       addForm(
         key,
         [
-          el('label', {}, 'Cost', el('input', { name: 'description', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Electrical permit', value: costDraft.get(key)?.description ?? '' })),
+          el('label', {}, 'Cost', el('input', { name: 'description', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Electrical permit'})),
           el(
             'div',
             { class: 'grid-3' },
-            el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: costDraft.get(key)?.amount ?? '' })),
+            el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00'})),
             el('label', {}, 'Paid by', el('input', { name: 'paidBy', maxlength: 80, autocomplete: 'off' })),
             el('label', {}, 'Date', el('input', { name: 'costDate', type: 'date', value: today() })),
           ),

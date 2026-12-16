@@ -7881,7 +7881,7 @@ async function saveThumb(fileId, blob) {
 /**
  * The photo gallery (owner, 2026-12-16: "make the images into a gallery view"): a tap on a photo in a job's Files
  * opens it full screen; swipe, the arrows or the arrow keys move through every photo the list shows, in its order.
- * A double tap zooms to full size (drag to look around), and a second one fits it again. The top shows "3 of 24",
+ * Pinch or double tap to zoom (up to 5x) and drag to look around; see the zoom notes inside. The top shows "3 of 24",
  * the bottom the photo's name, day, who added it and its labels; More opens the same Labels / Remove sheet as the
  * grid. Photos are read with the company header (GET /api/files/:id/file) and kept as data: URLs (the page's
  * Content-Security-Policy allows data: images, not blob:); the small preview shows while the full photo loads, and
@@ -7913,11 +7913,12 @@ function openGallery(photos, start, { caption = (f) => f.fileName, onMore = null
   const box = el('dialog', { class: 'gallery', 'aria-label': 'Photos' },
     el('div', { class: 'gal-top' }, count, el('span', { class: 'spacer' }), more, shut),
     stage, photos.length > 1 && prev, photos.length > 1 && next, words);
+  let resetZoom = () => {};
   let shown = 0;
   const draw = async () => {
     const file = photos[at];
     const mine = ++shown;
-    stage.classList.remove('zoom');
+    resetZoom();
     count.textContent = `${at + 1} of ${photos.length}`;
     words.replaceChildren(caption(file));
     img.alt = file.fileName;
@@ -7929,35 +7930,103 @@ function openGallery(photos, start, { caption = (f) => f.fileName, onMore = null
     // The photos either side, read ahead so a swipe shows them at once.
     for (const by of [1, -1]) if (photos.length > 1) galleryPhoto(photos[(at + by + photos.length) % photos.length]).catch(() => {});
   };
-  // A sideways drag moves to the next or previous photo; a short one springs back. Not while zoomed (then a drag
-  // scrolls the full-size photo). A double tap (or double click) zooms.
-  let from = null; let lastTap = 0;
-  let lastTouch = false;
+  // Zoom (owner, 2026-12-16: "add pinch to zoom"): the photo is scaled and moved with a CSS transform. Two fingers
+  // pinch (the spot between them stays put), one finger moves a zoomed photo around, a double tap (or double click)
+  // goes to 2.5x at that spot and back, and a trackpad pinch (ctrl + wheel) or mouse wheel with ctrl zooms too. At
+  // normal size a sideways drag moves to the next or previous photo; a short one springs back. The photo is kept
+  // from being moved off screen. Scale runs from 1x to 5x.
+  let scale = 1; let tx = 0; let ty = 0;
+  const MAX = 5;
+  const layout = () => {
+    const r = stage.getBoundingClientRect();
+    return { left: r.left + img.offsetLeft, top: r.top + img.offsetTop, ox: img.offsetLeft, oy: img.offsetTop, w: img.offsetWidth, h: img.offsetHeight, W: r.width, H: r.height };
+  };
+  const clamp = () => {
+    const L = layout();
+    const fit = (t, o, size, room) => (size * scale <= room ? (room - size * scale) / 2 - o : Math.min(-o, Math.max(room - size * scale - o, t)));
+    tx = fit(tx, L.ox, L.w, L.W);
+    ty = fit(ty, L.oy, L.h, L.H);
+  };
+  const paint = (glide = false) => {
+    img.style.transition = glide ? 'transform .18s ease' : 'none';
+    img.style.transform = scale === 1 && tx === 0 && ty === 0 ? '' : `translate(${tx}px, ${ty}px) scale(${scale})`;
+    stage.classList.toggle('zoom', scale > 1.01);
+  };
+  // Zoom to `to`, keeping the screen point (x, y) over the same spot of the photo.
+  const zoomAt = (to, x, y, glide = false) => {
+    const L = layout();
+    const next = Math.max(1, Math.min(MAX, to));
+    const px = (x - L.left - tx) / scale; const py = (y - L.top - ty) / scale;
+    scale = next;
+    tx = x - L.left - next * px; ty = y - L.top - next * py;
+    if (scale <= 1.01) { scale = 1; tx = 0; ty = 0; } else clamp();
+    paint(glide);
+  };
+  resetZoom = () => { scale = 1; tx = 0; ty = 0; paint(); };
+  const fingers = new Map();
+  let pinch = null; let from = null; let lastTap = 0; let lastTouch = false; let moved = false;
+  const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const mid = () => { const [a, b] = [...fingers.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
   stage.addEventListener('pointerdown', (e) => {
     lastTouch = e.pointerType !== 'mouse';
     if (e.button !== 0) return;
-    from = { x: e.clientX, y: e.clientY };
+    stage.setPointerCapture?.(e.pointerId);
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (fingers.size === 2) {
+      // A second finger: a pinch begins, and any swipe or move is dropped.
+      pinch = { gap: gap(), scale, ...mid() };
+      from = null; moved = true;
+    } else if (fingers.size === 1) {
+      from = { x: e.clientX, y: e.clientY, tx, ty }; moved = false;
+    }
   });
   stage.addEventListener('pointermove', (e) => {
-    if (!from || stage.classList.contains('zoom')) return;
-    const dx = e.clientX - from.x;
-    if (Math.abs(dx) > Math.abs(e.clientY - from.y)) img.style.transform = `translateX(${dx}px)`;
-  });
-  const end = (e) => {
+    if (!fingers.has(e.pointerId)) return;
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && fingers.size >= 2) {
+      const m = mid();
+      zoomAt(pinch.scale * (gap() / pinch.gap), m.x, m.y);
+      // Two fingers moving together also move the photo.
+      if (scale > 1) { tx += m.x - pinch.x; ty += m.y - pinch.y; clamp(); paint(); }
+      pinch.x = m.x; pinch.y = m.y;
+      return;
+    }
     if (!from) return;
     const dx = e.clientX - from.x; const dy = e.clientY - from.y;
+    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
+    if (scale > 1) { tx = from.tx + dx; ty = from.ty + dy; clamp(); paint(); }
+    else if (Math.abs(dx) > Math.abs(dy)) { img.style.transition = 'none'; img.style.transform = `translateX(${dx}px)`; }
+  });
+  const lift = (e) => {
+    if (!fingers.has(e.pointerId)) return;
+    fingers.delete(e.pointerId);
+    if (pinch) {
+      if (fingers.size < 2) pinch = null;
+      // The finger left on the glass carries on moving the photo from where it is.
+      if (fingers.size === 1) { const [f] = [...fingers.values()]; from = { x: f.x, y: f.y, tx, ty }; }
+      return;
+    }
+    if (!from || e.type === 'pointercancel') { from = null; if (scale === 1) paint(true); return; }
+    const dx = e.clientX - from.x; const dy = e.clientY - from.y;
     from = null;
-    img.style.transform = '';
-    if (!stage.classList.contains('zoom') && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) return step(dx < 0 ? 1 : -1);
+    if (scale === 1) {
+      paint(true);
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) return step(dx < 0 ? 1 : -1);
+    }
     // A finger's double tap zooms; a mouse uses the double click below (both would undo each other).
-    if (e.pointerType !== 'mouse' && Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+    if (e.pointerType !== 'mouse' && !moved) {
       const now = Date.now();
-      if (now - lastTap < 320) { stage.classList.toggle('zoom'); lastTap = 0; } else lastTap = now;
+      if (now - lastTap < 320) { lastTap = 0; zoomAt(scale > 1 ? 1 : 2.5, e.clientX, e.clientY, true); } else lastTap = now;
     }
   };
-  stage.addEventListener('pointerup', end);
-  stage.addEventListener('pointercancel', () => { from = null; img.style.transform = ''; });
-  stage.addEventListener('dblclick', () => { if (!lastTouch) stage.classList.toggle('zoom'); });
+  stage.addEventListener('pointerup', lift);
+  stage.addEventListener('pointercancel', lift);
+  stage.addEventListener('dblclick', (e) => { if (!lastTouch) zoomAt(scale > 1 ? 1 : 2.5, e.clientX, e.clientY, true); });
+  stage.addEventListener('wheel', (e) => {
+    // A trackpad pinch arrives as a wheel event with ctrlKey; a plain wheel scrolls a zoomed photo.
+    if (e.ctrlKey) { e.preventDefault(); zoomAt(scale * Math.exp(-e.deltaY / 100), e.clientX, e.clientY); }
+    else if (scale > 1) { e.preventDefault(); tx -= e.deltaX; ty -= e.deltaY; clamp(); paint(); }
+  }, { passive: false });
   box.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
     if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }

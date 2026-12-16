@@ -2448,7 +2448,8 @@ html.plaid-open, html.plaid-open body { overflow: hidden; }
 .rfi-list > .jc-swipe { border-radius: 12px; }
 .jc-swipe > .plan-row { margin: 0; touch-action: pan-y; }
 
-/* The photo gallery (openGallery in app.js): full screen, dark, the photo fitted; .zoom shows it at full size. */
+/* The photo gallery (openGallery in app.js): full screen, dark, the photo fitted. Zoom and pan are a transform set by
+   the script (scaled from the photo's top-left corner); .zoom marks a zoomed photo. */
 html.gallery-open { overflow: hidden; }
 dialog.gallery { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #0b0f0c; color: #fff; display: grid; grid-template-rows: auto 1fr auto; }
 dialog.gallery::backdrop { background: #0b0f0c; }
@@ -2457,9 +2458,8 @@ dialog.gallery::backdrop { background: #0b0f0c; }
 .gal-top .spacer { flex: 1 1 auto; }
 .gal-btn { color: #fff; background: rgba(255, 255, 255, .12); width: 44px; height: 44px; min-height: 44px; border-radius: 50%; }
 .gal-stage { position: relative; min-height: 0; overflow: hidden; display: grid; place-items: center; touch-action: none; user-select: none; -webkit-user-select: none; cursor: zoom-in; }
-.gal-img { max-width: 100%; max-height: 100%; object-fit: contain; transition: transform .15s ease; -webkit-user-drag: none; }
-.gal-stage.zoom { overflow: auto; place-items: start; touch-action: pan-x pan-y; cursor: zoom-out; }
-.gal-stage.zoom .gal-img { max-width: none; max-height: none; }
+.gal-img { max-width: 100%; max-height: 100%; object-fit: contain; transform-origin: 0 0; will-change: transform; -webkit-user-drag: none; pointer-events: none; }
+.gal-stage.zoom { cursor: grab; }
 .gal-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 48px; height: 48px; min-height: 48px; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .45); }
 .gal-prev { left: var(--sp-2); }
 .gal-next { right: var(--sp-2); }

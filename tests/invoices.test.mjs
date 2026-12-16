@@ -207,6 +207,12 @@ test('with several people at the client, the sender picks who gets the invoice',
   await call('alice', 'POST', `/api/clients/${client.id}/contacts`, { name: 'No Mail', title: '', email: '' });
   const people = (await call('alice', 'GET', `/api/projects/${job.id}/recipients`)).body;
   assert.deepEqual(people.map((r) => [r.email, r.what]), [['billing@client.example', 'Billing'], ['office@client.example', 'Client'], ['pat@client.example', 'Client'], ['dana@client.example', 'Operations']], 'one entry per address, billing first');
+  // The client's PM and the job's project coordinator are on the list too (owner, 2026-12-16).
+  await call('alice', 'PATCH', `/api/projects/${job.id}`, { clientPm: 'Paula PM', clientPmEmail: 'paula@client.example', coordinatorName: 'Eddie Sample' });
+  const pc = (await call('alice', 'GET', `/api/projects/${job.id}`)).body.coordinatorId;
+  assert.equal((await call('alice', 'PATCH', `/api/coordinators/${pc}`, { name: 'Eddie Sample', email: 'Eddie@HQ.example' })).status, 200);
+  const withPmPc = (await call('alice', 'GET', `/api/projects/${job.id}/recipients`)).body;
+  assert.deepEqual(withPmPc.slice(-2).map((r) => [r.name, r.email, r.what]), [['Paula PM', 'paula@client.example', 'Client PM'], ['Eddie Sample', 'eddie@hq.example', 'Project coordinator']], 'the client PM and the project coordinator');
   assert.equal((await call('carl', 'GET', `/api/projects/${job.id}/recipients`)).status, 403, 'crew never see client billing contacts');
   assert.equal((await call('bob', 'GET', `/api/projects/${job.id}/recipients`)).status, 404);
 

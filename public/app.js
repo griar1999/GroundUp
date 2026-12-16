@@ -8539,17 +8539,37 @@ function documentFields(job, documents, templates, money, payments) {
     el('option', { value: '' }, 'None'),
     templates.map((t) => el('option', { value: t.id }, t.name)),
   );
-  // The client's people with an address (the same list an invoice offers), as suggestions under the e-mail box:
-  // a document is signed by one person, so one address is chosen here.
-  const people = el('datalist', { id: `people-${job.id}` });
-  api('GET', `/api/projects/${job.id}/recipients`).then((list) => people.replaceChildren(...list.map((r) => el('option', { value: r.email }, `${r.name} · ${r.what}`)))).catch(() => {});
+  // Send to (owner, 2026-12-16: "show PM or PC emails as well"): the client's people with an address, the same list
+  // an invoice offers (the client, its billing and contacts, the client's PM and the job's project coordinator), as
+  // a picker of name · role · address. A document is signed by one person, so one is chosen; picking fills the
+  // address and name boxes below, and "Another address…" leaves the boxes to type in.
+  const emailBox = el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '' });
+  const sendTo = el('select', { name: 'sendTo', 'aria-label': 'Send to', onchange: () => {
+    const form = sendTo.form;
+    if (sendTo.value === '') { emailBox.focus(); return; }
+    const who = picks[Number(sendTo.value)];
+    emailBox.value = who.email;
+    if (form?.recipientName && who.name !== who.email) form.recipientName.value = who.name;
+  } });
+  let picks = [];
+  const sendToLabel = el('label', { hidden: true }, 'Send to', sendTo);
+  api('GET', `/api/projects/${job.id}/recipients`).then((list) => {
+    picks = list;
+    if (list.length === 0) return;
+    sendTo.replaceChildren(...list.map((r, i) => el('option', { value: String(i) }, `${r.name} · ${r.what} · ${r.email}`)), el('option', { value: '' }, 'Another address…'));
+    // The box's address if it is on the list, else Another address.
+    const at = list.findIndex((r) => r.email === emailBox.value.trim().toLowerCase());
+    sendTo.value = at >= 0 ? String(at) : '';
+    sendToLabel.hidden = false;
+  }).catch(() => {});
   const fields = [
     templates.length > 0 && el('label', {}, 'Template', template),
     el('div', { class: 'grid-2' }, el('label', {}, 'Type', kind), amountField),
     el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Construction agreement' })),
+    sendToLabel,
     el('label', {}, 'Client’s name', el('input', { name: 'recipientName', maxlength: 120, autocomplete: 'off', value: job.clientName ?? '' })),
-    // Filled in from the job; with an address Tectura emails the signing link itself.
-    el('label', {}, 'Client’s email', el('input', { name: 'recipientEmail', type: 'email', inputmode: 'email', autocapitalize: 'none', maxlength: 254, autocomplete: 'off', value: job.clientEmail ?? '', list: `people-${job.id}` }), people),
+    // Filled in from the job or the Send to picker; with an address Tectura emails the signing link itself.
+    el('label', {}, 'Client’s email', emailBox),
     el('label', {}, 'PDF to sign', el('input', { name: 'file', type: 'file', accept: 'application/pdf,.pdf' })),
     el('label', {}, 'What the client is agreeing to', el('textarea', { name: 'body', rows: 6, maxlength: 8000, placeholder: 'Needed if there is no PDF' })),
   ];

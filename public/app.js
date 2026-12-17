@@ -1887,6 +1887,32 @@ function paymentAdd(job) {
  * own taps. The owner first asked for a one-second hold and then found it
  * slow, so a plain tap it is; the name is kept from the hold days.
  */
+/**
+ * Splits a job's update lines (oldest first) into the job facts written above the first dated line and the dated
+ * updates. An update starts at a line that opens with a date ("Dec 16:", "Dec 16, 2025:", "2026-10-28 Sarah:",
+ * "10/28:"); undated lines after it belong to it. A bare "Updates:" line is only a label in older notes and is
+ * left out of the view (the stored text is untouched). Each update gets a header: the date, plus a name written
+ * right after it ("2026-10-28 Sarah:" -> "Oct 28 · Sarah").
+ */
+function splitUpdates(lines) {
+  const facts = [];
+  const entries = [];
+  const dated = /^(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}(?:, ?\d{4})?)(?![\d/-])\s*(.*)$/i;
+  for (const line of lines) {
+    const m = line.match(dated);
+    if (m) {
+      let rest = m[2];
+      const who = rest.match(/^([A-Z][\w.'-]*(?: [A-Z][\w.'-]*)?)\s*:\s*/);
+      let name = '';
+      if (who) { name = who[1]; rest = rest.slice(who[0].length); } else rest = rest.replace(/^[:\-\u2013]\s*/, '');
+      const when = /^\d{4}-\d{1,2}-\d{1,2}$/.test(m[1]) ? day(m[1]) : m[1];
+      entries.push({ head: name ? `${when} \u00b7 ${name}` : when, text: rest ? [rest] : [] });
+    } else if (entries.length > 0) entries[entries.length - 1].text.push(line);
+    else if (!/^updates:?$/i.test(line)) facts.push(line);
+  }
+  return { facts, entries };
+}
+
 function editOnHold(row, start, { words = '.t' } = {}) {
   const target = words ? row.querySelector(words) : row;
   target?.addEventListener('click', (e) => {
@@ -3495,9 +3521,12 @@ function jobSummary(job, labels, canEdit, reload, glance) {
     el('button', { type: 'button', class: 'js-row js-jump', 'aria-label': 'Files: open', onclick: () => glance.openTab('files') }, el('span', { class: 'js-words' }, 'Files', el('small', {}, glance.fileCount === 1 ? '1 file' : `${glance.fileCount} files`)), icon('chevDown')),
   );
 
-  // Updates are the job's notes: one update per line, newest at the end.
+  // Updates are the job's notes, stored as plain text, one line each, oldest first (adding appends a dated line).
+  // On screen the owner wants the newest on top, each update under its own date header, and the box to add one
+  // above them all. Lines before the first dated line (client, PM, phone…) are job facts and stay on top as written.
   const noteKey = `${job.id}:notes`;
   const lines = (job.notes ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const { facts, entries } = splitUpdates(lines);
   let updates = null;
   if (lines.length > 0 || canEdit) {
     let listing;
@@ -3515,25 +3544,35 @@ function jobSummary(job, labels, canEdit, reload, glance) {
       box.addEventListener('blur', () => finish(true));
       box.addEventListener('keydown', (e) => { if (e.key === 'Escape') finish(false); });
       setTimeout(() => box.focus(), 0);
-      listing = box;
+      listing = [box];
     } else {
-      listing = el('div', { class: 'js-notes' }, lines.map((l) => el('p', {}, l)));
-      if (canEdit) editOnHold(listing, () => { editing.add(noteKey); reload(); }, { words: null });
+      const top = el('div', { class: 'js-notes' }, facts.map((l) => el('p', {}, l)));
+      const log = el('div', { class: 'js-upds' }, [...entries].reverse().map((u) => el('article', { class: 'js-upd' },
+        u.head && el('h4', { class: 'js-upd-head' }, u.head),
+        u.text.map((t) => el('p', {}, t)))));
+      if (canEdit) for (const part of [top, log]) editOnHold(part, () => { editing.add(noteKey); reload(); }, { words: null });
+      listing = [top, log];
     }
-    const fresh = canEdit && el('input', { 'aria-label': 'New update', placeholder: 'Add an update', maxlength: '300', enterkeyhint: 'done' });
+    // The add box wraps and grows with the words instead of scrolling them sideways. Enter adds; the update is
+    // kept on one stored line, so any line breaks pasted in become spaces.
+    const fresh = canEdit && el('textarea', { class: 'js-fresh', 'aria-label': 'New update', placeholder: 'Add an update', maxlength: '1000', rows: '1', enterkeyhint: 'done' });
+    const grow = () => { fresh.style.height = 'auto'; fresh.style.height = `${fresh.scrollHeight}px`; };
     const add = () => {
-      const text = fresh.value.trim();
+      const text = fresh.value.replace(/\s+/g, ' ').trim();
       if (!text) return fresh.focus();
-      // The day goes in front so the list reads as a dated log.
+      // The day goes in front so the stored notes read as a dated log.
       patch({ notes: [...(job.notes ? [job.notes.trimEnd()] : []), `${day(today())}: ${text}`].join('\n') });
     };
-    fresh?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    fresh?.addEventListener('input', grow);
+    fresh?.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); add(); } });
+    const addRow = fresh && el('div', { class: 'js-row add' }, fresh, iconButton('plus', 'Add update', { onclick: add }));
     updates = el(
       'section',
       { class: 'card job-sum', 'aria-label': 'Updates' },
       el('small', { class: 'jc-lab' }, 'Updates'),
-      listing,
-      fresh && el('div', { class: 'js-row add' }, fresh, iconButton('plus', 'Add update', { onclick: add })),
+      listing[0],
+      addRow,
+      listing[1],
     );
   }
   return [details, glanceCard, updates, more].filter(Boolean);
@@ -3576,6 +3615,8 @@ function photoAct(job, reload) {
 const editing = new Set();
 // Which "add" forms are open, the same way.
 const adding = new Set();
+/** The To Do card's chosen tab per job id: 'open' (default) or 'done'. */
+const stepTab = new Map();
 
 /** Draws the current screen again without jumping back to the top. */
 async function redraw() {
@@ -4154,17 +4195,30 @@ function schedule(job, canEdit, reload, files, crew = []) {
     const step = readStep(e.target.value, people);
     tags.replaceChildren(...[step.person && el('span', { class: 'qa-tag' }, icon('person'), step.person.name.split(/\s+/)[0]), step.date && el('span', { class: 'qa-tag' }, icon('calendar'), day(step.date))].filter(Boolean));
   });
-  const shown = job.tasks.filter((t) => !gone.has(t.id));
+  const all = job.tasks.filter((t) => !gone.has(t.id));
   count();
+
+  // Done steps sit behind a second tab (Open | Done) so the list shows only what is left (owner, 2026-12-17). The chosen tab is
+  // kept per job (stepTab) so ticking a step, which redraws the card, does not jump back to "Open".
+  const view = stepTab.get(job.id) ?? 'open';
+  const open = all.filter((t) => !t.isDone);
+  const done = all.filter((t) => t.isDone);
+  const shown = view === 'done' ? done : open;
+  const tab = (key, label, n) => el('button', {
+    type: 'button', role: 'tab', class: 'td-tab', 'aria-selected': String(view === key),
+    onclick: () => { stepTab.set(job.id, key); redraw(); },
+  }, label, el('span', { class: 'td-n' }, String(n)));
+  const empty = view === 'done' ? 'No steps done yet.' : 'Nothing left to do.';
 
   return el(
     'section',
     { class: 'card', 'aria-label': 'To Do' },
-    shown.length > 0 && el('div', { class: 'td-head' }, el('b', {}, 'Steps'), tally),
+    all.length > 0 && el('div', { class: 'td-head' }, el('div', { class: 'td-tabs', role: 'tablist', 'aria-label': 'Steps' }, tab('open', 'Open', open.length), tab('done', 'Done', done.length)), tally),
     problem,
-    shown.length > 0 && el('ul', { class: 'lines', 'aria-label': 'To Do' }, shown.map(item)),
-    add,
-    tags,
+    shown.length > 0 && el('ul', { class: 'lines', 'aria-label': view === 'done' ? 'Done' : 'To Do' }, shown.map(item)),
+    all.length > 0 && shown.length === 0 && el('p', { class: 'muted td-empty' }, empty),
+    view === 'open' && add,
+    view === 'open' && tags,
   );
 }
 

@@ -1017,7 +1017,14 @@ button.js-jump > svg { flex: none; width: 20px; height: 20px; transform: rotate(
 .js-jump .jc-track { flex-basis: 100%; margin: var(--sp-1) 0 var(--sp-1); }
 .js-notes p { margin: 0; padding: var(--sp-1) 0; font-size: 15px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .js-notes:empty { display: none; }
-.js-row.add input { flex: 1 1 0; min-width: 0; }
+/* Job tab updates (jobSummary): the add box sits above the list and grows with its words; each update, newest
+   first, opens with a soft olive date header so one update is easy to tell from the next. */
+.js-row.add { align-items: flex-start; padding: var(--sp-1) 0; }
+.js-row.add .js-fresh { flex: 1 1 0; min-width: 0; min-height: 44px; max-height: 320px; resize: none; overflow-y: auto; line-height: 1.4; font: inherit; }
+.js-upds:empty { display: none; }
+.js-upd { padding: 0 0 var(--sp-2); }
+.js-upd-head { margin: var(--sp-2) 0 var(--sp-1); padding: 3px 10px; border-radius: 8px; background: var(--soft); color: var(--green); font-size: 13px; font-weight: 700; }
+.js-upd p { margin: 0; padding: 2px 0; font-size: 15px; overflow-wrap: anywhere; }
 .job-sum textarea { width: 100%; }
 
 /* Job tabs, condensed (owner-approved mock-up): card titles are small labels,
@@ -1665,6 +1672,13 @@ button.link, a.link { color: var(--green); }
 /* Job To Do: the heading with "4 of 9", the person on each step (a picker for people who may edit), the visible
    bin, the tags that show what the one-line entry understood, and the Undo toast. Served by schedule() in app.js. */
 .td-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-1); }
+/* To Do card: "To do" and "Done" tabs, so finished steps are out of the way until asked for. */
+.td-tabs { display: inline-flex; gap: 4px; padding: 3px; border-radius: 12px; background: var(--soft); }
+.td-tab { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border: 0; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.td-tab[aria-selected="true"] { background: var(--surface); color: var(--green); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.td-tab:active { transform: scale(.97); }
+.td-n { font-size: 12.5px; font-weight: 700; color: inherit; opacity: .8; }
+.td-empty { margin: var(--sp-2) 0; }
 .line .what .sub { display: block; color: var(--muted); font-size: 14px; }
 .line .what .sub span { font-size: 14px; }
 .line .what .who { display: inline-block; color: var(--text); font-weight: 600; border-radius: 6px; }

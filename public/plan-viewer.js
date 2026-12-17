@@ -18,7 +18,14 @@
 //   * Auto scale: a sheet with no saved scale is searched for its printed scale ("SCALE: 1/4" = 1'-0"") in the PDF's
 //     text; the most common one is used and named "read from sheet". Other scales on the sheet are offered first in
 //     the Scale menu. A scanned set has no text, so nothing is read and the person sets the scale as before.
-//   * Marks menu: undo the last mark, delete every mark of one kind (lines, runs, areas, counts) or clear the sheet.
+//   * Markup tools (owner, 2026-12-17: "added all the editing tools, pencil, circle, square, etc."): Pen and
+//     Highlight draw freehand; Box, Circle, Arrow and Cloud (the revision cloud of plan markups) are dragged from one
+//     corner to the other; Text places a note. In these tools one finger draws instead of moving the sheet (two
+//     fingers still move and zoom; the Move tool moves with one). Each takes the colour picked in the bar under the
+//     sheet (red, orange, yellow, green, blue, black: plan-sheets.js COLORS), remembered on this device. A drawing is
+//     tapped in Move to recolour, edit (a note's words) or delete it. Drawings are saved with the sheet and go into
+//     Save copy; they measure nothing.
+//   * Marks menu: undo the last mark, delete every mark of one kind (lines, runs, areas, counts, drawings) or clear the sheet.
 //   * Save copy (owner, 2026-12-10: "keep the original and save the snippet copy separately"): the part of the sheet
 //     on screen, with its marks, is saved as a new picture in the job's files (Other). The plan PDF is never changed;
 //     marks live beside it in plan_sheets.
@@ -36,6 +43,22 @@ const SVG = 'http://www.w3.org/2000/svg';
 const ARCH = [['1/16" = 1\'-0"', 1 / 16], ['3/32" = 1\'-0"', 3 / 32], ['1/8" = 1\'-0"', 1 / 8], ['3/16" = 1\'-0"', 3 / 16], ['1/4" = 1\'-0"', 1 / 4], ['3/8" = 1\'-0"', 3 / 8], ['1/2" = 1\'-0"', 1 / 2], ['3/4" = 1\'-0"', 3 / 4], ['1" = 1\'-0"', 1], ['1 1/2" = 1\'-0"', 1.5], ['3" = 1\'-0"', 3]];
 const ENG = [10, 20, 30, 40, 50, 60, 100].map((ft) => [`1" = ${ft}'`, 1 / ft]);
 const TOOLS = [['pan', 'Move'], ['line', 'Line'], ['run', 'Run'], ['area', 'Area'], ['count', 'Count']];
+// Markup tools: [key, name, icon path(s) on a 24 x 24 grid].
+const DRAW_TOOLS = [
+  ['pen', 'Pen', 'M4 20l1-4L16 5l3 3L8 19z M14 7l3 3'],
+  ['highlight', 'Highlighter', 'M9 14l6-10 4 3-6 10z M9 14l-1 3 3 1 2-1 M5 21h14'],
+  ['box', 'Box', 'M4 5h16v14H4z'],
+  ['ellipse', 'Circle', 'M12 5c4.4 0 8 3.1 8 7s-3.6 7-8 7-8-3.1-8-7 3.6-7 8-7z'],
+  ['arrow', 'Arrow', 'M5 19L19 5 M10 5h9v9'],
+  ['cloud', 'Cloud', 'M7 18a3 3 0 0 1-1-5.8 4 4 0 0 1 7.5-2.5 3.5 3.5 0 0 1 5.5 3.3A3 3 0 0 1 18 18z'],
+  ['text', 'Text', 'M5 6h14 M12 6v13 M9 19h6'],
+];
+const INK = new Set(DRAW_TOOLS.map(([k]) => k));
+// Tools where one finger drags out the mark instead of moving the sheet.
+const DRAG = new Set(['pen', 'highlight', 'box', 'ellipse', 'arrow', 'cloud']);
+// The markup colours, as the server accepts them (src/services/plan-sheets.js COLORS).
+const COLORS = [['#e5484d', 'Red'], ['#f47722', 'Orange'], ['#f5c518', 'Yellow'], ['#2f9e44', 'Green'], ['#2b7de9', 'Blue'], ['#1f2328', 'Black']];
+const INK_NAMES = Object.fromEntries(DRAW_TOOLS.map(([k, n]) => [k, n === 'Text' ? 'Note' : n]));
 // iPhones and iPads refuse a canvas over about 16.7 million pixels; stay under it.
 const MAX_PIXELS = 16_000_000;
 
@@ -73,11 +96,40 @@ export function parseLength(text) {
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const pathLength = (pts) => pts.slice(1).reduce((n, p, i) => n + dist(pts[i], p), 0);
+// The corners of the box two points span, clockwise from the top left.
+const corners = ([a, b]) => { const x0 = Math.min(a[0], b[0]); const y0 = Math.min(a[1], b[1]); const x1 = Math.max(a[0], b[0]); const y1 = Math.max(a[1], b[1]); return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]; };
+
+/**
+ * A revision cloud around the box of two points, as an SVG path: scallops bulging outward along each side, about a
+ * quarter of the shorter side each (at least 4 and at most 24 PDF points), so a small cloud is still a cloud.
+ */
+export function cloudPath(pts) {
+  const c = corners(pts);
+  const w = c[1][0] - c[0][0]; const hgt = c[2][1] - c[1][1];
+  const bump = Math.min(24, Math.max(4, Math.min(w, hgt) / 4));
+  let d = `M${c[0][0]},${c[0][1]}`;
+  for (let i = 0; i < 4; i += 1) {
+    const a = c[i]; const b = c[(i + 1) % 4];
+    const n = Math.max(1, Math.round(dist(a, b) / bump));
+    const r = dist(a, b) / n / 2;
+    for (let k = 1; k <= n; k += 1) d += ` A${r},${r} 0 0 1 ${a[0] + ((b[0] - a[0]) * k) / n},${a[1] + ((b[1] - a[1]) * k) / n}`;
+  }
+  return `${d} Z`;
+}
+
+/** A freehand stroke cut down to at most `most` points (the server keeps 200 a mark), first and last kept. */
+export function thin(points, most = 200) {
+  if (points.length <= most) return points;
+  const step = (points.length - 1) / (most - 1);
+  return Array.from({ length: most }, (_, i) => points[Math.round(i * step)]);
+}
+
 const polygonArea = (pts) => Math.abs(pts.reduce((n, p, i) => { const q = pts[(i + 1) % pts.length]; return n + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
 
 /** What a mark measures, in words, with the sheet's scale (points per foot), or a hint when there is no scale. */
 export function measure(mark, ppf) {
   if (mark.kind === 'count') return `× ${mark.points.length}`;
+  if (INK.has(mark.kind)) return '';
   if (!ppf) return 'Set the scale';
   if (mark.kind === 'area') return `${Math.round(polygonArea(mark.points) / ppf / ppf).toLocaleString('en-US')} SF`;
   return feetInches(pathLength(mark.points) / ppf);
@@ -121,8 +173,12 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
   const stage = h('div', { class: 'pv-stage', tabindex: '0', 'aria-label': 'Plan sheet. Drag to move, pinch or scroll to zoom.' }, sheet);
   const info = h('div', { class: 'pv-info', 'aria-live': 'polite' });
   const done = h('button', { type: 'button', class: 'pv-btn primary', hidden: true, onclick: () => finish() }, 'Done');
-  const toolBtns = TOOLS.map(([key, words]) => h('button', { type: 'button', class: 'pv-tool', 'aria-pressed': String(key === 'pan'), onclick: () => setTool(key) }, words));
-  const bar = h('div', { class: 'pv-tools', role: 'toolbar', 'aria-label': 'Measuring tools' }, toolBtns,
+  const svgIcon = (d) => { const i = s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true', class: 'pv-ico' }); for (const part of d.split(' M')) i.append(s('path', { d: part.startsWith('M') ? part : `M${part}` })); return i; };
+  const toolBtns = [
+    ...TOOLS.map(([key, words]) => h('button', { type: 'button', class: 'pv-tool', 'data-tool': key, 'aria-pressed': String(key === 'pan'), onclick: () => setTool(key) }, words)),
+    ...DRAW_TOOLS.map(([key, words, d]) => h('button', { type: 'button', class: 'pv-tool pv-icon', 'data-tool': key, 'aria-pressed': 'false', 'aria-label': words, title: words, onclick: () => setTool(key) }, svgIcon(d))),
+  ];
+  const bar = h('div', { class: 'pv-tools', role: 'toolbar', 'aria-label': 'Measuring and markup tools' }, toolBtns,
     h('button', { type: 'button', class: 'pv-tool', 'aria-label': 'Zoom out', onclick: () => zoomBy(1 / 1.4) }, '−'),
     h('button', { type: 'button', class: 'pv-tool', 'aria-label': 'Zoom in', onclick: () => zoomBy(1.4) }, '+'),
     h('button', { type: 'button', class: 'pv-tool', onclick: () => fit() }, 'Fit'),
@@ -155,6 +211,8 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
   let drawing = null; // the mark being drawn
   let selected = -1;
   let calib = null; // the two points of a known length
+  let color = COLORS.some(([c]) => c === localStorage.getItem('pv_color')) ? localStorage.getItem('pv_color') : COLORS[0][0];
+  let typing = null; // where a note is being typed: [x, y] on the page
   const sheets = new Map(); // page -> { pointsPerFoot, scaleLabel, marks }
   const printed = new Map(); // page -> scales read from the sheet's text (scalesInText)
   const here = () => { if (!sheets.has(pageNo)) sheets.set(pageNo, { pointsPerFoot: null, scaleLabel: '', marks: [] }); return sheets.get(pageNo); };
@@ -254,6 +312,7 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
     const px = 1 / zoom; // one screen pixel in page units
     svg.replaceChildren();
     const one = (m, i, live) => {
+      if (INK.has(m.kind)) { inkMark(m, i, live, px); return; }
       const g = s('g', { class: `pv-mark ${m.kind}${i === selected ? ' sel' : ''}${live ? ' live' : ''}` });
       const pts = m.points.map((p) => p.join(',')).join(' ');
       if (m.kind === 'area' && m.points.length >= 3 && !live) g.append(s('polygon', { points: pts, 'vector-effect': 'non-scaling-stroke' }));
@@ -271,7 +330,58 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
     };
     sh.marks.forEach((m, i) => one(m, i, false));
     if (drawing) one(drawing, -1, true);
+    if (typing) svg.append(s('circle', { class: 'pv-typing', cx: typing[0], cy: typing[1], r: 5 * px }));
     if (calib) one({ kind: 'line', points: calib }, -1, true);
+  }
+
+  // A drawing (markup mark) in its own colour. Strokes keep one width on screen at any zoom; a note's words too.
+  function inkMark(m, i, live, px) {
+    const ink = m.color || COLORS[0][0];
+    const g = s('g', { class: `pv-ink ${m.kind}${i === selected ? ' sel' : ''}${live ? ' live' : ''}`, stroke: ink, fill: 'none' });
+    const p = m.points;
+    const line = (attrs) => s(attrs.tag, { ...attrs.a, 'vector-effect': 'non-scaling-stroke' });
+    if (m.kind === 'pen' || m.kind === 'highlight') g.append(line({ tag: 'polyline', a: { points: p.map((q) => q.join(',')).join(' ') } }));
+    else if (p.length >= 2 && m.kind === 'box') { const c = corners(p); g.append(line({ tag: 'rect', a: { x: c[0][0], y: c[0][1], width: c[1][0] - c[0][0], height: c[2][1] - c[1][1] } })); }
+    else if (p.length >= 2 && m.kind === 'ellipse') { const c = corners(p); g.append(line({ tag: 'ellipse', a: { cx: (c[0][0] + c[1][0]) / 2, cy: (c[0][1] + c[2][1]) / 2, rx: (c[1][0] - c[0][0]) / 2, ry: (c[2][1] - c[1][1]) / 2 } })); }
+    else if (p.length >= 2 && m.kind === 'cloud') g.append(line({ tag: 'path', a: { d: cloudPath(p) } }));
+    else if (p.length >= 2 && m.kind === 'arrow') {
+      g.append(line({ tag: 'line', a: { x1: p[0][0], y1: p[0][1], x2: p[1][0], y2: p[1][1] } }));
+      g.append(s('polygon', { points: arrowHead(p[0], p[1], 14 * px).map((q) => q.join(',')).join(' '), fill: ink, stroke: 'none' }));
+    } else if (m.kind === 'text') {
+      const t = s('text', { x: p[0][0], y: p[0][1], 'font-size': 16 * px, fill: ink, stroke: 'none' });
+      t.textContent = m.label;
+      g.append(t);
+    }
+    svg.append(g);
+    if (i === selected) { const b = inkBox(m, px); svg.append(s('rect', { class: 'pv-selbox', x: b[0] - 6 * px, y: b[1] - 6 * px, width: b[2] - b[0] + 12 * px, height: b[3] - b[1] + 12 * px, 'vector-effect': 'non-scaling-stroke' })); }
+  }
+
+  // The three points of an arrow's head at b, `size` long, pointing from a.
+  function arrowHead(a, b, size) {
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const at = (d) => [b[0] - size * Math.cos(ang + d), b[1] - size * Math.sin(ang + d)];
+    return [b, at(0.45), at(-0.45)];
+  }
+
+  // A drawing's box on the page [x0, y0, x1, y1]; a note's from its words at 16 screen pixels (about 0.55 em a letter).
+  function inkBox(m, px) {
+    if (m.kind === 'text') { const [x, y] = m.points[0]; return [x, y - 16 * px, x + Math.max(1, m.label.length) * 9 * px, y + 4 * px]; }
+    const xs = m.points.map((q) => q[0]); const ys = m.points.map((q) => q[1]);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  }
+
+  // How far a tap is from a drawing, in page units: from its line, its outline, or inside a note's words.
+  function inkDistance(m, pt) {
+    const p = m.points;
+    const along = (pts, closed) => Math.min(...pts.slice(1).map((q, k) => segDist(pt, pts[k], q)), ...(closed ? [segDist(pt, pts[pts.length - 1], pts[0])] : []), Infinity);
+    if (m.kind === 'text') { const b = inkBox(m, 1 / zoom); return pt[0] >= b[0] && pt[0] <= b[2] && pt[1] >= b[1] && pt[1] <= b[3] ? 0 : Infinity; }
+    if (m.kind === 'pen' || m.kind === 'highlight') return p.length === 1 ? dist(p[0], pt) : along(p, false);
+    if (m.kind === 'arrow') return segDist(pt, p[0], p[1]);
+    if (m.kind === 'ellipse') {
+      const c = corners(p); const cx = (c[0][0] + c[1][0]) / 2; const cy = (c[0][1] + c[2][1]) / 2; const rx = (c[1][0] - c[0][0]) / 2; const ry = (c[2][1] - c[1][1]) / 2;
+      return along(Array.from({ length: 36 }, (_, k) => [cx + rx * Math.cos((k * Math.PI) / 18), cy + ry * Math.sin((k * Math.PI) / 18)]), true);
+    }
+    return along(corners(p), true);
   }
 
   function totals() {
@@ -292,20 +402,49 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
     scaleBtn.textContent = sh.pointsPerFoot ? sh.scaleLabel || 'Scale set' : 'Set scale';
     scaleBtn.classList.toggle('need', !sh.pointsPerFoot);
     if (text) { info.replaceChildren(text); return; }
+    if (typing) {
+      const at = typing;
+      const box = h('input', { class: 'pv-name pv-note', maxlength: '200', placeholder: 'Note', 'aria-label': 'Note on the sheet' });
+      const add = () => { const words = box.value.replace(/\s+/g, ' ').trim(); if (!words) { box.focus(); return; } sh.marks.push({ kind: 'text', points: [at], label: words, color }); typing = null; drawMarks(); changed(); showInfo(); };
+      box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+      info.replaceChildren(box, h('button', { type: 'button', class: 'pv-btn primary', onclick: add }, 'Add'), h('button', { type: 'button', class: 'pv-btn', onclick: () => { typing = null; drawMarks(); showInfo(); } }, 'Cancel'), swatches());
+      box.focus();
+      return;
+    }
+    if (selected >= 0 && INK.has(sh.marks[selected].kind)) {
+      const m = sh.marks[selected];
+      const words = m.kind === 'text' && h('input', { class: 'pv-name pv-note', maxlength: '200', value: m.label, 'aria-label': 'Words of this note', oninput: (e) => { if (e.target.value.trim()) { m.label = e.target.value; drawMarks(); changed(); } } });
+      info.replaceChildren(h('b', {}, INK_NAMES[m.kind]), words, swatches(m), h('button', { type: 'button', class: 'pv-btn danger', onclick: () => { sh.marks.splice(selected, 1); selected = -1; drawMarks(); changed(); showInfo(); } }, 'Delete'));
+      return;
+    }
     if (selected >= 0) {
       const m = sh.marks[selected];
       const name = h('input', { class: 'pv-name', maxlength: '60', value: m.label, placeholder: 'Name (e.g. North wall)', 'aria-label': 'Name of this mark', oninput: (e) => { m.label = e.target.value; drawMarks(); changed(); } });
       info.replaceChildren(h('b', {}, measure(m, sh.pointsPerFoot)), name, h('button', { type: 'button', class: 'pv-btn danger', onclick: () => { sh.marks.splice(selected, 1); selected = -1; drawMarks(); changed(); showInfo(); } }, 'Delete'));
       return;
     }
-    const hint = { pan: 'Tap a mark to name or delete it.', line: 'Tap both ends of the length.', run: 'Tap each corner, then Done.', area: 'Tap each corner of the area, then Done.', count: 'Tap each one to count it, then Done.' }[tool];
+    const hint = { pan: 'Tap a mark to name, recolour or delete it.', line: 'Tap both ends of the length.', run: 'Tap each corner, then Done.', area: 'Tap each corner of the area, then Done.', count: 'Tap each one to count it, then Done.', pen: 'Draw with one finger; two fingers move the sheet.', highlight: 'Drag over what to highlight.', box: 'Drag from one corner to the other.', ellipse: 'Drag from one corner to the other.', arrow: 'Drag from the tail to the point.', cloud: 'Drag around what changed.', text: 'Tap where the note goes.' }[tool];
+    if (INK.has(tool)) { info.replaceChildren(swatches(), h('span', { class: 'pv-hint' }, hint)); return; }
     info.replaceChildren(h('span', {}, totals() || (sh.pointsPerFoot ? '' : 'Set the scale first to measure lengths and areas. ')), ' ', h('span', { class: 'pv-hint' }, hint));
+  }
+
+  // The colour picker: sets the colour of new drawings, or of the drawing `m` when one is selected.
+  function swatches(m = null) {
+    const now = m ? m.color || COLORS[0][0] : color;
+    return h('div', { class: 'pv-swatches', role: 'group', 'aria-label': 'Colour' }, COLORS.map(([c, name]) => {
+      const b = h('button', { type: 'button', class: 'pv-swatch', 'aria-label': name, title: name, 'aria-pressed': String(c === now), onclick: () => {
+        if (m) { m.color = c; changed(); } else { color = c; localStorage.setItem('pv_color', c); }
+        drawMarks(); showInfo();
+      } });
+      b.style.setProperty('--ink', c);
+      return b;
+    }));
   }
 
   function setTool(key) {
     if (drawing) finish();
-    tool = key; calib = null; selected = -1;
-    toolBtns.forEach((b, i) => b.setAttribute('aria-pressed', String(TOOLS[i][0] === key)));
+    tool = key; calib = null; selected = -1; typing = null;
+    toolBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === key)));
     done.hidden = true;
     drawMarks();
     showInfo();
@@ -314,6 +453,7 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
   function finish() {
     if (!drawing) return;
     const need = drawing.kind === 'area' ? 3 : drawing.kind === 'count' ? 1 : 2;
+    if (DRAG.has(drawing.kind)) drawing.points = thin(drawing.points);
     if (drawing.points.length >= need) { here().marks.push(drawing); changed(); }
     drawing = null;
     done.hidden = true;
@@ -335,7 +475,7 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
       let best = -1; let bestD = near;
       sh.marks.forEach((m, i) => {
         const pts = m.points;
-        const d = m.kind === 'count' || pts.length === 1 ? Math.min(...pts.map((p) => dist(p, pt)))
+        const d = INK.has(m.kind) ? inkDistance(m, pt) : m.kind === 'count' || pts.length === 1 ? Math.min(...pts.map((p) => dist(p, pt)))
           : Math.min(...pts.slice(1).map((p, k) => segDist(pt, pts[k], p)), ...(m.kind === 'area' ? [segDist(pt, pts[pts.length - 1], pts[0])] : []));
         if (d < bestD) { bestD = d; best = i; }
       });
@@ -344,6 +484,8 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
       void screenPt;
       return;
     }
+    if (tool === 'text') { typing = pt; drawMarks(); showInfo(); return; }
+    if (DRAG.has(tool)) return; // these are drawn by dragging (see Gestures)
     if (!drawing) drawing = { kind: tool, points: [], label: '' };
     // Tapping the first corner again closes an area.
     if (tool === 'area' && drawing.points.length >= 3 && dist(pt, drawing.points[0]) < 12 / zoom) { finish(); return; }
@@ -400,7 +542,8 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
   function marksMenu() {
     if (drawing) finish();
     const sh = here();
-    const kinds = [['line', 'lines'], ['run', 'runs'], ['area', 'areas'], ['count', 'counts']];
+    const kinds = [['line', 'lines'], ['run', 'runs'], ['area', 'areas'], ['count', 'counts'], ['ink', 'drawings']];
+    const isKind = (m, kind) => (kind === 'ink' ? INK.has(m.kind) : m.kind === kind);
     const remove = (keep, words) => {
       const n = sh.marks.filter((m) => !keep(m)).length;
       if (n > 1 && !confirm(`Delete ${words} on this sheet (${n})?`)) return;
@@ -411,8 +554,8 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
       h('b', {}, `Marks on this sheet (${sh.marks.length})`),
       h('button', { type: 'button', class: 'pv-opt', disabled: sh.marks.length === 0, onclick: () => { sh.marks.pop(); selected = -1; menu.remove(); drawMarks(); changed(); showInfo(); } }, 'Undo the last mark'),
       h('div', { class: 'pv-opts' }, kinds.map(([kind, words]) => {
-        const n = sh.marks.filter((m) => m.kind === kind).length;
-        return h('button', { type: 'button', class: 'pv-opt', disabled: n === 0, onclick: () => remove((m) => m.kind !== kind, `all ${words}`) }, `Delete ${words} (${n})`);
+        const n = sh.marks.filter((m) => isKind(m, kind)).length;
+        return h('button', { type: 'button', class: 'pv-opt', disabled: n === 0, onclick: () => remove((m) => !isKind(m, kind), `all ${words}`) }, `Delete ${words} (${n})`);
       })),
       h('button', { type: 'button', class: 'pv-opt danger', disabled: sh.marks.length === 0, onclick: () => remove(() => false, 'every mark') }, 'Clear all marks'),
       h('button', { type: 'button', class: 'pv-opt', onclick: () => menu.remove() }, 'Close'));
@@ -441,6 +584,7 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
       g.save(); g.scale(k, k); g.translate(-x0, -y0);
       const px = 1 / k;
       for (const m of sh.marks) {
+        if (INK.has(m.kind)) { paintInk(g, m, px); continue; }
         const color = { line: '#d92d20', run: '#d92d20', area: '#d92d20', count: '#1d6fd8' }[m.kind];
         g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 3 * px;
         if (m.kind !== 'count' && m.points.length >= 2) {
@@ -466,6 +610,24 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
     } catch (err) {
       status.textContent = `Copy not saved: ${err.message || 'try again'}`;
     }
+  }
+
+  // A drawing onto the copy's canvas, the way the screen shows it (strokes 3 copy pixels wide, a note's words 20).
+  function paintInk(g, m, px) {
+    const ink = m.color || COLORS[0][0];
+    const p = m.points;
+    g.save();
+    g.strokeStyle = ink; g.fillStyle = ink; g.lineWidth = 3 * px; g.lineCap = 'round'; g.lineJoin = 'round';
+    if (m.kind === 'highlight') { g.globalAlpha = 0.35; g.lineWidth = 16 * px; }
+    g.beginPath();
+    if (m.kind === 'pen' || m.kind === 'highlight') p.forEach((q, i) => (i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])));
+    else if (m.kind === 'box') { const c = corners(p); g.rect(c[0][0], c[0][1], c[1][0] - c[0][0], c[2][1] - c[1][1]); }
+    else if (m.kind === 'ellipse') { const c = corners(p); g.ellipse((c[0][0] + c[1][0]) / 2, (c[0][1] + c[2][1]) / 2, (c[1][0] - c[0][0]) / 2, (c[2][1] - c[1][1]) / 2, 0, 0, Math.PI * 2); }
+    else if (m.kind === 'cloud') { g.stroke(new Path2D(cloudPath(p))); g.restore(); return; }
+    else if (m.kind === 'arrow') { g.moveTo(p[0][0], p[0][1]); g.lineTo(p[1][0], p[1][1]); g.stroke(); const head = arrowHead(p[0], p[1], 18 * px); g.beginPath(); head.forEach((q, i) => (i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]))); g.closePath(); g.fill(); g.restore(); return; }
+    else if (m.kind === 'text') { g.font = `bold ${20 * px}px sans-serif`; g.lineWidth = 4 * px; g.strokeStyle = '#fff'; g.strokeText(m.label, p[0][0], p[0][1]); g.fillText(m.label, p[0][0], p[0][1]); g.restore(); return; }
+    g.stroke();
+    g.restore();
   }
 
   // --- Ask ------------------------------------------------------------------------------------------------------------
@@ -519,7 +681,8 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
   function sheetContext() {
     const sh = here();
     const lines = [`File ${fileName}, sheet ${pageNo} of ${doc?.numPages ?? 1}.`, sh.pointsPerFoot ? `Scale: ${sh.scaleLabel || 'set'} (measured on this sheet).` : 'No scale set on this sheet.'];
-    for (const m of sh.marks.slice(0, 60)) lines.push(`${{ line: 'Length', run: 'Run', area: 'Area', count: 'Count' }[m.kind]}${m.label ? ` "${m.label}"` : ''}: ${measure(m, sh.pointsPerFoot)}`);
+    for (const m of sh.marks.filter((x) => x.kind === 'text').slice(0, 30)) lines.push(`Note on the sheet: "${m.label}"`);
+    for (const m of sh.marks.filter((x) => !INK.has(x.kind)).slice(0, 60)) lines.push(`${{ line: 'Length', run: 'Run', area: 'Area', count: 'Count' }[m.kind]}${m.label ? ` "${m.label}"` : ''}: ${measure(m, sh.pointsPerFoot)}`);
     return lines.join('\n');
   }
 
@@ -570,8 +733,18 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
   stage.addEventListener('pointerdown', (e) => {
     stage.setPointerCapture?.(e.pointerId);
     pointers.set(e.pointerId, local(e));
-    if (pointers.size === 1) gesture = { kind: 'one', start: local(e), last: local(e), moved: false };
+    if (pointers.size === 1 && DRAG.has(tool) && !calib) {
+      // One finger in a markup tool draws: a freehand stroke, or a shape from this corner to where it is let go.
+      const [x, y] = local(e);
+      const pt = [(x - tx) / zoom, (y - ty) / zoom];
+      selected = -1;
+      drawing = { kind: tool, points: tool === 'pen' || tool === 'highlight' ? [pt] : [pt, pt], label: '', color };
+      gesture = { kind: 'draw' };
+      drawMarks();
+    } else if (pointers.size === 1) gesture = { kind: 'one', start: local(e), last: local(e), moved: false };
     else if (pointers.size === 2) {
+      // A second finger while drawing: it was a move or zoom after all, so the half-drawn mark goes.
+      if (gesture?.kind === 'draw') { drawing = null; drawMarks(); }
       const [a, b] = [...pointers.values()];
       gesture = { kind: 'two', d: dist(a, b), mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
     }
@@ -580,7 +753,12 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
     if (!pointers.has(e.pointerId)) return;
     const p = local(e);
     pointers.set(e.pointerId, p);
-    if (gesture?.kind === 'one') {
+    if (gesture?.kind === 'draw' && drawing) {
+      const pt = [(p[0] - tx) / zoom, (p[1] - ty) / zoom];
+      if (drawing.kind === 'pen' || drawing.kind === 'highlight') { if (dist(pt, drawing.points[drawing.points.length - 1]) * zoom >= 2) drawing.points.push(pt); }
+      else drawing.points[1] = pt;
+      drawMarks();
+    } else if (gesture?.kind === 'one') {
       if (!gesture.moved && dist(p, gesture.start) > 8) gesture.moved = true;
       if (gesture.moved) { tx += p[0] - gesture.last[0]; ty += p[1] - gesture.last[1]; gesture.last = p; place(); }
     } else if (gesture?.kind === 'two' && pointers.size === 2) {
@@ -595,7 +773,12 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
   const end = (e) => {
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
-    if (gesture?.kind === 'one' && !gesture.moved && e.type === 'pointerup') {
+    if (gesture?.kind === 'draw' && drawing) {
+      // Too small to be meant (a slip of the finger, under 6 screen pixels): nothing is kept.
+      const b = drawing.points;
+      const span = Math.max(...b.map((q) => dist(q, b[0]))) * zoom;
+      if (span >= 6 && e.type === 'pointerup') finish(); else { drawing = null; drawMarks(); }
+    } else if (gesture?.kind === 'one' && !gesture.moved && e.type === 'pointerup') {
       const [x, y] = gesture.start;
       tap([(x - tx) / zoom, (y - ty) / zoom], [x, y]);
     }
@@ -607,7 +790,7 @@ export async function openPlanViewer({ fileId, fileName, canSave, saveCopy = nul
   function onKey(e) {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) { if (e.key === 'Escape' && askPanel) toggleAsk(); return; }
     if (e.key === 'Escape' && askPanel) { toggleAsk(); return; }
-    if (e.key === 'Escape') { if (shell.querySelector('.pv-menu')) shell.querySelector('.pv-menu').remove(); else if (drawing || calib) { drawing = null; calib = null; done.hidden = true; drawMarks(); showInfo(); } else close(); }
+      if (e.key === 'Escape') { if (shell.querySelector('.pv-menu')) shell.querySelector('.pv-menu').remove(); else if (drawing || calib || typing) { drawing = null; calib = null; typing = null; done.hidden = true; drawMarks(); showInfo(); } else close(); }
     else if (e.key === 'PageDown') go(pageNo + 1);
     else if (e.key === 'PageUp') go(pageNo - 1);
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selected >= 0) { here().marks.splice(selected, 1); selected = -1; drawMarks(); changed(); showInfo(); }

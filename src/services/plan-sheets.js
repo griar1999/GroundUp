@@ -9,13 +9,19 @@
 //   * Lengths and areas are worked out in the viewer from these; only the points are stored, so changing a
 //     sheet's scale re-measures everything on it.
 //   * At most 500 marks a sheet and 200 points a mark.
+//   * Besides the measuring marks (line, run, area, count) there are markup marks (owner, 2026-12-17: "added all the
+//     editing tools, pencil, circle, square"): pen and highlight (freehand), box, ellipse, arrow and cloud (two
+//     corner points each) and text (one point; its words in label, up to 200 characters). A markup mark may carry a
+//     colour, one of COLORS only, so nothing but a known colour reaches the page.
 //
 // Security: reading follows the file (row-level security on files decides who sees it, crew included); saving
 // needs projects.edit, checked by the route and again by row-level security.
 
 import { HttpError } from '../errors.js';
 
-const KINDS = ['line', 'run', 'area', 'count'];
+const KINDS = ['line', 'run', 'area', 'count', 'pen', 'highlight', 'box', 'ellipse', 'arrow', 'cloud', 'text'];
+// The viewer's markup colours: red, orange, yellow, green, blue, black.
+export const COLORS = ['#e5484d', '#f47722', '#f5c518', '#2f9e44', '#2b7de9', '#1f2328'];
 const invalid = (message) => new HttpError(400, 'invalid_sheet', message);
 
 async function needPdf(tx, fileId) {
@@ -38,13 +44,17 @@ function readMarks(input) {
   return input.map((m) => {
     if (!KINDS.includes(m?.kind)) throw invalid('Draw the mark again.');
     const points = Array.isArray(m.points) ? m.points : [];
-    const min = m.kind === 'count' ? 1 : m.kind === 'area' ? 3 : 2;
+    const min = m.kind === 'count' || m.kind === 'text' ? 1 : m.kind === 'area' ? 3 : 2;
     if (points.length < min || points.length > 200) throw invalid('Draw the mark again.');
     const clean = points.map((p) => {
       if (!Array.isArray(p) || p.length !== 2 || !p.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)) throw invalid('Draw the mark again.');
       return [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100];
     });
-    return { kind: m.kind, points: clean, label: typeof m.label === 'string' ? m.label.replace(/\s+/g, ' ').trim().slice(0, 60) : '' };
+    const label = typeof m.label === 'string' ? m.label.replace(/\s+/g, ' ').trim().slice(0, m.kind === 'text' ? 200 : 60) : '';
+    if (m.kind === 'text' && !label) throw invalid('Type the note again.');
+    const out = { kind: m.kind, points: clean, label };
+    if (COLORS.includes(m.color)) out.color = m.color;
+    return out;
   });
 }
 

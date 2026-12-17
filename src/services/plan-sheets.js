@@ -13,13 +13,17 @@
 //     editing tools, pencil, circle, square"): pen and highlight (freehand), box, ellipse, arrow and cloud (two
 //     corner points each) and text (one point; its words in label, up to 200 characters). A markup mark may carry a
 //     colour, one of COLORS only, so nothing but a known colour reaches the page.
+//   * Stamps (owner, 2026-12-17: "pull the stamps from the key page"): a stampdef is a box drawn round a symbol on a
+//     sheet (usually the key/legend), named in label; together they are the plan set's stamp list. A stamp is one
+//     placed on a sheet: its box (two corners) plus src, the page and box of the symbol it copies. Only these
+//     numbers are stored; the viewer draws the picture from the PDF itself, so no image is ever uploaded or kept.
 //
 // Security: reading follows the file (row-level security on files decides who sees it, crew included); saving
 // needs projects.edit, checked by the route and again by row-level security.
 
 import { HttpError } from '../errors.js';
 
-const KINDS = ['line', 'run', 'area', 'count', 'pen', 'highlight', 'box', 'ellipse', 'arrow', 'cloud', 'text'];
+const KINDS = ['line', 'run', 'area', 'count', 'pen', 'highlight', 'box', 'ellipse', 'arrow', 'cloud', 'text', 'stamp', 'stampdef'];
 // The viewer's markup colours: red, orange, yellow, green, blue, black.
 export const COLORS = ['#e5484d', '#f47722', '#f5c518', '#2f9e44', '#2b7de9', '#1f2328'];
 const invalid = (message) => new HttpError(400, 'invalid_sheet', message);
@@ -52,10 +56,20 @@ function readMarks(input) {
     });
     const label = typeof m.label === 'string' ? m.label.replace(/\s+/g, ' ').trim().slice(0, m.kind === 'text' ? 200 : 60) : '';
     if (m.kind === 'text' && !label) throw invalid('Type the note again.');
+    if (m.kind === 'stampdef' && !label) throw invalid('Name the stamp.');
+    if ((m.kind === 'stamp' || m.kind === 'stampdef') && clean.length !== 2) throw invalid('Draw the stamp again.');
     const out = { kind: m.kind, points: clean, label };
+    if (m.kind === 'stamp') out.src = readSource(m.src);
     if (COLORS.includes(m.color)) out.color = m.color;
     return out;
   });
+}
+
+// Where a placed stamp's picture comes from: a page of the same file and a box on it, in page points.
+function readSource(src) {
+  const box = Array.isArray(src?.box) ? src.box : [];
+  if (!Number.isInteger(src?.page) || src.page < 1 || src.page > 2000 || box.length !== 4 || !box.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6) || !(box[2] > box[0] && box[3] > box[1])) throw invalid('Place the stamp again.');
+  return { page: src.page, box: box.map((v) => Math.round(v * 100) / 100) };
 }
 
 /** Saves a sheet's scale and marks (the whole set, as the viewer holds it). */

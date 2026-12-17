@@ -1418,7 +1418,11 @@ div.db-tile { cursor: default; }
 .inv-sum { display: flex; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-3) 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .inv-sum.big { font-weight: 700; }
 .inv-sum.big span:last-child { font-size: 19px; }
-.inv-paid { padding-top: var(--sp-3); text-align: right; font-size: 18px; color: #12805c; }
+/* Paid in Full stamp (owner, 2026-12-17): red, tilted across the middle of the invoice like a rubber stamp. It sits
+   over the lines without taking space, and lets clicks and text selection pass through to them. */
+.card.inv-doc { position: relative; }
+.inv-stamp { position: absolute; top: 50%; left: 50%; z-index: 1; transform: translate(-50%, -50%) rotate(-24deg); padding: var(--sp-2) var(--sp-4); border: 4px solid #d93036; border-radius: 12px; color: #d93036; font-size: clamp(32px, 8vw, 64px); font-weight: 800; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; opacity: .82; pointer-events: none; }
+@media print { .inv-stamp { opacity: 1; } }
 /* On a phone the line table becomes stacked rows and the two-column parts stack. */
 @media (max-width: 600px) {
   .inv-cols, .inv-foot { grid-template-columns: 1fr; }
@@ -2538,9 +2542,8 @@ dialog.gallery :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 @media (max-width: 339px) { .pay-head { flex-wrap: wrap; } }
 
 /* Pay Invoice on a job's Amount card (owner, 2026-12-16): sized to sit in the heading row, at the 44px minimum tap
-   height; orange (.primary) with an open invoice, gray (.idle) without one, still tappable. */
+   height; orange, and shown only while an invoice is out with a balance (owner, 2026-12-17). */
 .pay-head .pay-rec, .head .pay-rec { min-height: 44px; height: 44px; padding: 0 var(--sp-3); font-size: 15px; border-radius: 10px; }
-.pay-rec.idle { background: #e7ebe6; color: var(--text); border: 1px solid transparent; font-weight: 600; }
 
 /* Email tracking (emailTrail in app.js): one row per email, its steps as the change-order chain's pills. */
 .trk-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
@@ -2649,3 +2652,57 @@ a.mr-chip { text-decoration: none; }
 .addr-words { display: grid; min-width: 0; }
 .addr-words b, .addr-words small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .addr-words small { color: var(--muted); font-size: 13px; }
+
+/* --- New Job in steps (jobForm with steps; owner, 2026-12-17) ------------------------------------------------
+   One question group at a time: numbered step buttons along the top (tap to jump), the group's title as the question,
+   then its boxes, and a bar of Back/Cancel, Create and Next. Centred and kept to a readable width on a computer or
+   tablet; full width on a phone. Four steps fit across at 320px because the words are short. */
+.main.nj-main { max-width: 640px; }
+.card.nj-card { padding: var(--sp-4) var(--sp-3); }
+.nj { gap: var(--sp-4); }
+.nj-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
+.nj-step { display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); min-height: 56px; padding: var(--sp-1) 0; border: 0; background: none; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; border-radius: 10px; }
+.nj-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.nj-dot { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--border); background: var(--surface); color: var(--muted); font-variant-numeric: tabular-nums; }
+.nj-step[aria-current="step"] { color: var(--text); }
+.nj-step[aria-current="step"] .nj-dot { border-color: var(--action); background: var(--action); color: var(--action-text); }
+.nj-step.done .nj-dot { border-color: var(--green); background: var(--green); color: #fff; }
+.nj-word { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nj-pane { display: grid; gap: var(--sp-3); min-width: 0; margin: 0; padding: 0; border: 0; }
+.nj-pane[hidden] { display: none; }
+.nj-q { padding: 0; margin: 0 0 var(--sp-1); font-size: 20px; font-weight: 700; color: var(--text); }
+.nj .form label, .nj label { font-size: 14px; }
+.nj input, .nj select, .nj textarea { min-height: 48px; font-size: 16px; }
+.nj textarea { min-height: 96px; }
+.nj-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding-top: var(--sp-3); border-top: 1px solid var(--border); }
+.nj-actions > * { flex: 0 0 auto; min-height: 48px; }
+.nj-actions > [hidden] { display: none; }
+.nj-actions .nj-gap { flex: 1 1 0; min-width: 0; min-height: 0; }
+.nj-back { display: inline-flex; align-items: center; gap: var(--sp-1); padding: 0 var(--sp-3) 0 var(--sp-2); }
+.nj-next, .nj-create { padding: 0 var(--sp-4); }
+@media (max-width: 439px) {
+  .card.nj-card { padding: var(--sp-3); }
+  .nj-actions > .nj-create, .nj-actions > .nj-next { flex: 1 1 0; padding: 0 var(--sp-2); white-space: nowrap; }
+  /* Back keeps only its arrow on a phone so Create job and Next each fit on one line. */
+  .nj-back { width: 48px; justify-content: center; padding: 0; }
+  .nj-bword { display: none; }
+  .nj-actions .nj-gap { display: none; }
+}
+
+/* Plan viewer: Find, stamps and Find a symbol (owner, 2026-12-17). Find hits are yellow boxes, the one shown orange;
+   symbols found are green boxes, a left-out one gray and dashed; a stamp's box on the key is dashed blue with its
+   name. The stamp picker shows each stamp's own picture on white so a black symbol reads on the dark bar. */
+.pv-hit { fill: rgba(245, 197, 24, 0.25); stroke: #c99a00; stroke-width: 1.5; }
+.pv-hit.cur { fill: rgba(244, 119, 34, 0.25); stroke: #f47722; stroke-width: 3; }
+.pv-sym { fill: rgba(47, 158, 68, 0.15); stroke: #2f9e44; stroke-width: 2.5; }
+.pv-sym.off { fill: none; stroke: #8a8f87; stroke-dasharray: 4 3; }
+.pv-def rect { fill: none; stroke: #2b7de9; stroke-width: 1.5; stroke-dasharray: 5 3; }
+.pv-def text { fill: #2b7de9; font-weight: 700; }
+.pv-def.sel rect { stroke-width: 3; }
+.pv-ink rect.pv-wait { stroke: #8a8f87; stroke-dasharray: 3 3; }
+.pv-find { flex: 1 1 180px; min-width: 0; }
+.pv-stamps { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.pv-stampbtn { display: grid; place-items: center; width: 44px; height: 44px; padding: var(--sp-1); border-radius: 10px; border: 2px solid #4b5249; background: #fff; cursor: pointer; }
+.pv-stampbtn[aria-pressed="true"] { border-color: #f47722; box-shadow: 0 0 0 2px #f47722; }
+.pv-stampbtn:focus-visible { outline: 2px solid #f9a868; outline-offset: 2px; }
+.pv-stampbtn img { max-width: 100%; max-height: 100%; }

@@ -97,7 +97,7 @@ async function refile(tx, jobs) {
 }
 
 // Conversations read in full per sync, and files saved per sync: each is one request to Gmail, on top of BUDGET.
-const DEEP = 6;
+const DEEP = 10;
 const SAVES = 6;
 // How far back mail is read in full on its own (from the mailbox's newest mail); a conversation a person files under a
 // job is read whatever its age.
@@ -120,7 +120,8 @@ async function mailLabels(tx) {
  *   * under a job: saves the files that came with it into the job's Files, once each (files.mail_ref, 0071).
  * A file this person may not add (a crew member and an invoice) or that is not a job file type is skipped. One
  * conversation going wrong does not stop the rest; it is tried again next time.
- * @returns {number} files saved
+ * @returns {{ saved: number, pending: boolean }} pending: more conversations are waiting to be read (the screen
+ *   then calls again straight away, so a backlog is read in minutes, not one piece a minute).
  */
 async function readBodies(deps, ctx, box, jobs) {
   const tenant = (fn) => withTenant(deps.db, ctx, fn);
@@ -134,6 +135,7 @@ async function readBodies(deps, ctx, box, jobs) {
   ))).rows;
   let saves = SAVES;
   let saved = 0;
+  let stopped = false;
   for (const t of due) {
     try {
       const messages = (await box.app.thread(box.tokens, t.id)) ?? [];
@@ -167,12 +169,14 @@ async function readBodies(deps, ctx, box, jobs) {
           WHERE gmail_thread_id = $1`,
         [t.id, projectId, done],
       ));
-      if (!done) break;
+      if (!done) { stopped = true; break; }
     } catch {
-      // Gmail refused or the conversation is gone: left for the next sync.
+      // Gmail refused or the conversation is gone: marked read all the same, so one bad conversation cannot keep the
+      // catch-up going for ever; it is read again when a new message arrives in it.
+      await tenant((tx) => tx.query('UPDATE mail_threads SET body_checked_at = now() WHERE gmail_thread_id = $1', [t.id])).catch(() => {});
     }
   }
-  return saved;
+  return { saved, pending: stopped || due.length === DEEP };
 }
 
 /**
@@ -242,8 +246,8 @@ export async function syncMailbox(deps, ctx) {
     state.attachment_done = state.backfill_done && page.next === null;
   }
   // The full text and files of a few conversations (see readBodies). A problem here never fails the sync.
-  const saved = await readBodies(deps, ctx, box, jobs).catch(() => 0);
-  const more = !state.backfill_done || !state.attachment_done;
+  const { saved, pending } = await readBodies(deps, ctx, box, jobs).catch(() => ({ saved: 0, pending: false }));
+  const more = !state.backfill_done || !state.attachment_done || pending;
   return saved > 0 ? { connected: true, more, saved } : { connected: true, more };
 }
 

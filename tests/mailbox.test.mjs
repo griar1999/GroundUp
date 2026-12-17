@@ -147,9 +147,13 @@ test('a large mailbox is read a piece at a time', async () => {
   assert.equal(once.more, true);
   // One call reads at most 30 conversations from Gmail.
   assert.ok(g.asked.filter((u) => /\/threads\/[^?]+\?format=metadata/.test(u)).length <= 30);
-  // Plus at most 6 conversations read in full.
-  assert.ok(g.asked.filter((u) => /\/threads\/[^?]+\?format=full/.test(u)).length <= 6);
-  await syncAll('alice');
+  // Plus at most 10 conversations read in full; while more wait, the answer says call again.
+  assert.ok(g.asked.filter((u) => /\/threads\/[^?]+\?format=full/.test(u)).length <= 10);
+  // The catch-up reads every conversation in full a piece at a time, then stops asking to be called again.
+  assert.deepEqual(await syncAll('alice'), { connected: true, more: false });
+  g.asked.length = 0;
+  await call('alice', 'POST', '/api/mail/sync');
+  assert.equal(g.asked.filter((u) => u.includes('format=full')).length, 0);
   assert.equal((await call('alice', 'GET', '/api/mail?folder=all')).body.threads.length, 50);
   const page = (await call('alice', 'GET', '/api/mail?folder=all')).body;
   assert.equal(page.more, true);

@@ -3257,7 +3257,7 @@ async function jobsScreen(me, message) {
 }
 
 /** The job details form, used for a new job and for editing one. */
-function jobForm(job, labels, onSave, extra) {
+function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}) {
   const input = (name, attrs = {}) => el('input', { name, value: job[name] ?? '', autocomplete: 'off', ...attrs });
   // A drop-down of the company's own labels of one kind.
   const pick = (name, kind, none) =>
@@ -3356,35 +3356,90 @@ function jobForm(job, labels, onSave, extra) {
   coordinator.addEventListener('blur', () => setTimeout(closePc, 200));
   api('GET', '/api/coordinators').then((all) => { coordinators = all; if (document.activeElement === coordinator) drawPc(); }, () => {});
   const notes = el('textarea', { name: 'notes', rows: 3, maxlength: 4000 }, job.notes ?? '');
+  // The fields, grouped as the New Job steps ask them. The edit screen shows every group at once, in this same order.
+  const groups = [
+    { title: 'Job', fields: [
+      el('label', {}, 'Job name', input('name', { required: true, maxlength: 120 })),
+      el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
+      el('div', { class: 'grid-2' }, el('label', {}, 'Status', pick('groupId', 'group', 'No status')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
+    ] },
+    { title: 'Client', fields: [
+      el('div', { class: 'cp' }, el('label', {}, 'Client', clientName), matches),
+      el('div', { class: 'grid-2' }, el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'Client E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
+      el('div', { class: 'cp' }, el('label', {}, 'Client PM', clientPm), pmMatches),
+      el('div', { class: 'grid-2' }, el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
+      el('div', { class: 'cp' }, el('label', {}, 'Coordinator', coordinator), pcMatches),
+    ] },
+    { title: 'Site', fields: [
+      el('label', {}, 'Job address', input('address', { maxlength: 200, autocomplete: 'street-address' })),
+      el('label', {}, 'City', input('city', { maxlength: 80 })),
+      el('div', { class: 'grid-2' }, el('label', {}, 'State', input('state', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('zip', { maxlength: 12, inputmode: 'numeric' }))),
+    ] },
+    { title: 'Dates', fields: [
+      el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
+      el('div', { class: 'grid-2' }, el('label', {}, 'Awarded', input('awardedOn', { type: 'date' })), el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set'))),
+      el('label', {}, 'Notes', notes),
+    ] },
+  ];
+  const save = (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    // An empty date box or "none" choice means "not set", which the API takes as null.
+    for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate', 'awardedOn']) data[key] = data[key] || null;
+    submitting(form, () => onSave(data));
+  };
+  if (!steps) {
+    const form = el('form', { class: 'form', onsubmit: save }, groups.flatMap((g) => g.fields), el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), extra));
+    return form;
+  }
+
+  // New Job in steps (owner, 2026-12-17: "ask question in section instead of displaying the entire form at once").
+  // One form holds every step, so FormData still gathers all of them on save; only the current step shows. Only the
+  // job name is required, so Create job is offered on every step: a job can be made with just a name and filled in
+  // later, and nobody has to tap through steps they do not need. The step buttons along the top
+  // jump straight to a step. Enter in a box moves to the next step rather than saving half-way.
+  let at = 0;
+  const panes = groups.map((g, i) => el('fieldset', { class: 'nj-pane', hidden: i !== 0 }, el('legend', { class: 'nj-q' }, g.title), g.fields));
+  const stepButtons = groups.map((g, i) => el('button', { type: 'button', class: 'nj-step', 'aria-label': `Step ${i + 1}: ${g.title}`, onclick: () => goTo(i) }, el('span', { class: 'nj-dot' }, String(i + 1)), el('span', { class: 'nj-word' }, g.title)));
+  const back = el('button', { type: 'button', class: 'nj-back', 'aria-label': 'Back', onclick: () => goTo(at - 1) }, icon('chevLeft'), el('span', { class: 'nj-bword' }, 'Back'));
+  const next = el('button', { type: 'button', class: 'primary nj-next', onclick: () => goTo(at + 1, true) }, 'Next');
+  const create = el('button', { type: 'submit', class: 'primary nj-create' }, bid ? 'Create bid' : 'Create job');
+  const nameBox = panes[0].querySelector('input[name="name"]');
+  // `needName`: Next and Create ask for the job name before going on, as it would only fail at the end; the step
+  // buttons along the top go anywhere, so the steps can be looked through first.
+  const goTo = (i, needName = false) => {
+    const noName = needName && !nameBox.value.trim();
+    at = noName ? 0 : Math.max(0, Math.min(groups.length - 1, i));
+    panes.forEach((pane, n) => { pane.hidden = n !== at; });
+    stepButtons.forEach((b, n) => {
+      b.classList.toggle('done', n < at);
+      if (n === at) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+    });
+    const last = at === groups.length - 1;
+    back.hidden = at === 0;
+    // Cancel on the first step, Back after it: one way out of the left of the bar at a time.
+    if (extra) extra.hidden = at !== 0;
+    next.hidden = last;
+    // Before the last step Create sits beside Next as the quieter choice; on the last step it is the main one.
+    create.classList.toggle('primary', last);
+    if (noName) return nameBox.reportValidity();
+    panes[at].querySelector('input, select, textarea')?.focus();
+  };
   const form = el(
     'form',
-    {
-      class: 'form',
-      onsubmit: (e) => {
-        e.preventDefault();
-        const data = Object.fromEntries(new FormData(form));
-        // An empty date box or "none" choice means "not set", which the API takes as null.
-        for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate', 'awardedOn']) data[key] = data[key] || null;
-        submitting(form, () => onSave(data));
-      },
-    },
-    el('label', {}, 'Job name', input('name', { required: true, maxlength: 120 })),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Status', pick('groupId', 'group', 'No status')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
-    el('div', { class: 'cp' }, el('label', {}, 'Client', clientName), matches),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'Client E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
-    el('div', { class: 'cp' }, el('label', {}, 'Coordinator', coordinator), pcMatches),
-    el('div', { class: 'cp' }, el('label', {}, 'Client PM', clientPm), pmMatches),
-    el('div', { class: 'grid-2' }, el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
-    el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set')),
-    el('label', {}, 'Job address', input('address', { maxlength: 200 })),
-    el('label', {}, 'City', input('city', { maxlength: 80 })),
-    el('div', { class: 'grid-2' }, el('label', {}, 'State', input('state', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('zip', { maxlength: 12, inputmode: 'numeric' }))),
-    el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
-    el('label', {}, 'Awarded', input('awardedOn', { type: 'date' })),
-    el('label', {}, 'Notes', notes),
-    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), extra),
+    { class: 'form nj', novalidate: true, onsubmit: (e) => { if (!nameBox.value.trim()) { e.preventDefault(); goTo(0, true); return; } save(e); } },
+    el('nav', { class: 'nj-steps', 'aria-label': 'Steps' }, stepButtons),
+    panes,
+    el('div', { class: 'actions nj-actions' }, back, extra, el('span', { class: 'nj-gap' }), create, next),
   );
+  form.addEventListener('keydown', (e) => {
+    // Enter in a one-line box goes to the next step (the last step's Enter creates the job, as a form would).
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || e.isComposing || at === groups.length - 1) return;
+    if (e.target.getAttribute('aria-expanded') === 'true') return;
+    e.preventDefault();
+    goTo(at + 1, true);
+  });
+  goTo(0);
   return form;
 }
 
@@ -3397,9 +3452,9 @@ async function newJobScreen(me, bid = false) {
   const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, async (body) => {
     const job = await api('POST', '/api/projects', bid ? { ...body, stage: 'bid' } : body);
     go(`#/jobs/${job.id}`);
-  }, el('a', { class: 'button', href: back }, 'Cancel'));
-  show(header(bid ? 'New bid' : 'New job', me, { href: back, label: bid ? 'Bids' : 'Jobs' }), nav(bid ? 'more' : 'jobs'), el('main', { class: 'main' }, el('section', { class: 'card' }, form)));
-  form.querySelector('input').focus();
+  }, el('a', { class: 'button nj-cancel', href: back }, 'Cancel'), { steps: true, bid });
+  show(header(bid ? 'New bid' : 'New job', me, { href: back, label: bid ? 'Bids' : 'Jobs' }), nav(bid ? 'more' : 'jobs'), el('main', { class: 'main nj-main' }, el('section', { class: 'card nj-card' }, form)));
+  form.querySelector('input[name="name"]').focus();
 }
 
 /** Changing a job's details, on its own screen so the job page itself stays
@@ -4699,11 +4754,12 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   });
   // The figures are in the strip below; the contract opens from its own figure there.
   // The plus beside the paper plane records money from the client (owner, 2026-12-11): paymentSheet.
-  // Pay Invoice (owner, 2026-12-16; was Record Payment): records money received, as before. Orange while the job has
-  // an invoice out (sent, its client link still working, so not yet paid in full); gray but still usable when not,
-  // since money can come in without an invoice from Tectura.
-  const openInvoice = (invoices ?? []).some((i) => i.status === 'sent' && i.linkLive);
-  const addPayment = canEdit && contract !== null && el('button', { type: 'button', class: openInvoice ? 'primary pay-rec' : 'pay-rec idle', title: openInvoice ? 'Record the payment of the open invoice' : 'No open invoice; record a payment anyway', onclick: () => paymentSheet(job, payments, baseCents, reload) }, 'Pay Invoice');
+  // Pay Invoice (owner, 2026-12-16; was Record Payment): records money received. Shown only while something is
+  // actually waiting to be paid (owner, 2026-12-17): something has been billed (an invoice sent from Tectura, or a
+  // line marked billed, as when it was invoiced in QuickBooks) and the job still has a balance. A check recorded by
+  // hand does not close an invoice's link, so the balance is what hides it once the job is paid in full.
+  const billedOut = (invoices ?? []).some((i) => i.status === 'sent') || payments.some((p) => p.billedOn && !p.receivedOn && p.paidCents < p.amountCents);
+  const addPayment = canEdit && contract !== null && billedOut && received < contract && el('button', { type: 'button', class: 'primary pay-rec', title: 'Record the payment of the open invoice', onclick: () => paymentSheet(job, payments, baseCents, reload) }, 'Pay Invoice');
   // Milestone Payments, on every job (owner, 2026-12-13). With no milestones in Settings it leads there. With no
   // payment lines of the job's own yet, one tap splits the contract by the milestones. When the job has lines, it opens
   // milestoneSheet to show what is added and which unbilled lines (such as a "Balance") the milestones replace. It
@@ -9241,6 +9297,9 @@ function invoiceDoc(inv, logoSrc) {
           el('div', { class: 'inv-from' }, el('b', {}, 'Invoice details'), stack(`Invoice no.: ${inv.number}`, `Terms: ${termsWords}`, `Invoice date: ${issued}`, `Due date: ${dueDate}`)),
         ),
       ),
+      // Paid in Full (owner, 2026-12-17): a red stamp laid across the lines, where it cannot be missed, in place of
+      // the small green words under the balance. Only once nothing is left to pay.
+      due <= 0 && inv.totalCents > 0 && el('div', { class: 'inv-stamp', role: 'status' }, 'Paid in Full'),
       el(
         'table',
         { class: 'inv-lines' },
@@ -9252,7 +9311,7 @@ function invoiceDoc(inv, logoSrc) {
         { class: 'inv-foot' },
         // The company's own payment instructions (Settings > Money > Invoicing), line for line as typed.
         el('div', { class: 'inv-note' }, inv.note ? inv.note.split('\n').map((text) => el('span', {}, text)) : null),
-        el('div', { class: 'inv-sums' }, sum('Total', inv.totalCents, 'big'), sum('Payment', -inv.paidCents), sum('Balance due', due, 'big'), due <= 0 && el('b', { class: 'inv-paid' }, 'Paid in Full')),
+        el('div', { class: 'inv-sums' }, sum('Total', inv.totalCents, 'big'), sum('Payment', -inv.paidCents), sum('Balance due', due, 'big'), ),
       ),
     )
   );

@@ -1450,6 +1450,24 @@ function daysBetween(from, to) {
 
 /** The company's labels of one kind (group, phase, type, signature, step), in order. */
 const ofKind = (labels, kind) => labels.filter((l) => l.kind === kind);
+
+/**
+ * A job's payment status, worked out from its billing so it can never go stale (owner, 2026-12-17). It replaces
+ * the hand-picked Payment status copied from Monday, which billing never updated. Reads the job's money summary
+ * (/api/projects/money): receivedCents (paid), waitingCents (billed, not yet paid) and contractAmountCents, all in
+ * cents. Returns null when the job has no contract and no billing yet, else { word, tone } with tone 'none' (not
+ * billed), 'billed' or 'paid'. The percent rounds down so a job 99.6% paid does not read as 100%.
+ */
+function payState(money) {
+  if (!money) return null;
+  const received = money.receivedCents ?? 0;
+  const waiting = money.waitingCents ?? 0;
+  const contract = money.contractAmountCents;
+  if (contract > 0 && received >= contract) return { word: 'Paid', tone: 'paid' };
+  if (received > 0) return contract > 0 ? { word: `${Math.floor((received / contract) * 100)}% received`, tone: 'paid' } : { word: 'Received', tone: 'paid' };
+  if (waiting > 0) return { word: 'Billed', tone: 'billed' };
+  return contract === null ? null : { word: 'Not billed', tone: 'none' };
+}
 /** Labels as the choices of a dropdown: A to Z, numbers by value ("15% Received" before "100% Received"). Lists on screen keep the order set in Settings. */
 const byLabel = (list) => [...list].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
 const labelById = (labels, id) => labels.find((l) => l.id === id);
@@ -1639,11 +1657,6 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
     await api('PATCH', `/api/projects/${job.id}`, { [field]: value });
     job[field] = value;
   };
-  // The money card takes both of its values together, so the contract amount is sent back unchanged.
-  const savePay = async (value) => {
-    await api('PUT', `/api/projects/${job.id}/money`, { contractAmountCents: contract, paymentStatusId: value });
-    money.paymentStatusId = value;
-  };
 
   // The payment bar: one segment per payment line, as wide as its share. Green is received, amber is billed.
   const lines = money?.payments ?? [];
@@ -1737,7 +1750,8 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       'div',
       { class: 'jc-picks' },
       named('Contract', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
-      may.money && named('Payment', 'payment', money?.paymentStatusId, may.moneyEdit && savePay),
+      // Payment is worked out from billing (payState), so it shows as words, not a picker.
+      may.money && payState(money) && el('span', { class: 'jc-chip small' }, el('span', {}, `Payment: ${payState(money).word}`)),
       statusFace,
     ),
     opened && jobBody(job, money, labels, may, redraw, estimate),
@@ -2558,14 +2572,15 @@ function jobsTable(title, list, ctx) {
     const late = job.nextDue && job.nextDue < today();
     const saveJob = (field) => async (value) => { await api('PATCH', `/api/projects/${job.id}`, { [field]: value }); job[field] = value; };
     const lines = money?.payments ?? [];
-    const payLabel = labelById(labels, money?.paymentStatusId);
+    const payLabel = payState(money);
     const payCell = may.money && el(
       'td',
       { class: 'pay-cell' },
       (contract !== null || lines.length > 0) && el('span', { class: 'jc-track', 'aria-hidden': 'true' }, lines.length > 0
         ? lines.map((l) => { const seg = el('i', { class: l.received ? 'on' : l.billed ? 'bill' : '' }); seg.style.flexGrow = String(Math.max(l.amountCents, 1)); return seg; })
         : el('i', {})),
-      el('small', {}, payLabel && el('b', {}, payLabel.label), payLabel && contract !== null && ' · ', contract !== null ? `${whole(money.receivedCents)} of ${whole(contract)}` : estimate ? `Bid ${whole(estimate.totalCents)}` : !payLabel && '—'),
+      // Billed jobs also say how much is out ("Billed $2,580"), the figure the owner checks against invoices sent.
+      el('small', {}, payLabel && el('b', { class: `pay-${payLabel.tone}` }, payLabel.tone === 'billed' ? `Billed ${whole(money.waitingCents)}` : payLabel.word), payLabel && contract !== null && ' · ', contract !== null ? `${whole(money.receivedCents)} of ${whole(contract)}` : estimate ? `Bid ${whole(estimate.totalCents)}` : !payLabel && '—'),
     );
     const row = el(
       'tr',

@@ -16,7 +16,7 @@ const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
 function fakeGmail() {
   const g = { threads: new Map(), historyId: 100, history: [], asked: [], changed: [], sent: [], expired: false };
   g.put = (id, messages) => {
-    g.threads.set(id, { id, messages: messages.map((m, i) => ({ id: `${id}-${i}`, threadId: id, internalDate: String(m.at), labelIds: [...m.labels], snippet: m.snippet ?? '', payload: { headers: [{ name: 'Subject', value: m.subject }, { name: 'From', value: m.from }, { name: 'To', value: m.to ?? 'alice@example.com' }], parts: [{ mimeType: 'text/plain', body: { data: b64url(m.text ?? m.snippet ?? '') } }, ...(m.files ?? []).map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a' } }))] } })) });
+    g.threads.set(id, { id, messages: messages.map((m, i) => ({ id: `${id}-${i}`, threadId: id, internalDate: String(m.at), labelIds: [...m.labels], snippet: m.snippet ?? '', payload: { headers: [{ name: 'Subject', value: m.subject }, { name: 'From', value: m.from }, { name: 'To', value: m.to ?? 'alice@example.com' }], parts: [{ mimeType: 'text/plain', body: { data: b64url(m.text ?? m.snippet ?? '') } }, ...(m.files ?? []).map((filename) => ({ mimeType: 'application/pdf', filename, body: { attachmentId: 'a', size: 20 } }))] } })) });
     g.historyId += 1;
     g.history.push({ id: String(g.historyId), messages: [{ threadId: id }] });
   };
@@ -295,7 +295,9 @@ test('the full text finds the job, and files that came with it go into the job o
   // A new message in the conversation reads it again; the same file is not saved twice.
   g.put('b1', [
     { at: Date.UTC(2026, 11, 10, 17), labels: ['INBOX'], subject: 'Tile delivery', from: 'Supplier <s@example.com>', snippet: 'Hello', text: 'store 0693', files: ['INV-2231.pdf'] },
-    { at: Date.UTC(2026, 11, 11, 17), labels: ['INBOX'], subject: 'Re: Tile delivery', from: 'Supplier <s@example.com>', snippet: 'Thanks', text: 'Thanks' }]);
+    { at: Date.UTC(2026, 11, 11, 17), labels: ['INBOX'], subject: 'Re: Tile delivery', from: 'Supplier <s@example.com>', snippet: 'Thanks', text: 'Thanks' },
+    // The same invoice sent again in a later reply (another message, so another mail_ref): still one file.
+    { at: Date.UTC(2026, 11, 12, 17), labels: ['INBOX'], subject: 'Re: Tile delivery', from: 'Supplier <s@example.com>', snippet: 'Again', text: 'Resending', files: ['INV-2231.pdf'] }]);
   await syncAll('alice');
   const again = (await call('alice', 'GET', `/api/projects/${other.id}/files`)).body;
   assert.equal((Array.isArray(again) ? again : again.files).length, 1);

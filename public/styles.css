@@ -2688,3 +2688,21 @@ a.mr-chip { text-decoration: none; }
   .nj-bword { display: none; }
   .nj-actions .nj-gap { display: none; }
 }
+
+/* Plan viewer: Find, stamps and Find a symbol (owner, 2026-12-17). Find hits are yellow boxes, the one shown orange;
+   symbols found are green boxes, a left-out one gray and dashed; a stamp's box on the key is dashed blue with its
+   name. The stamp picker shows each stamp's own picture on white so a black symbol reads on the dark bar. */
+.pv-hit { fill: rgba(245, 197, 24, 0.25); stroke: #c99a00; stroke-width: 1.5; }
+.pv-hit.cur { fill: rgba(244, 119, 34, 0.25); stroke: #f47722; stroke-width: 3; }
+.pv-sym { fill: rgba(47, 158, 68, 0.15); stroke: #2f9e44; stroke-width: 2.5; }
+.pv-sym.off { fill: none; stroke: #8a8f87; stroke-dasharray: 4 3; }
+.pv-def rect { fill: none; stroke: #2b7de9; stroke-width: 1.5; stroke-dasharray: 5 3; }
+.pv-def text { fill: #2b7de9; font-weight: 700; }
+.pv-def.sel rect { stroke-width: 3; }
+.pv-ink rect.pv-wait { stroke: #8a8f87; stroke-dasharray: 3 3; }
+.pv-find { flex: 1 1 180px; min-width: 0; }
+.pv-stamps { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.pv-stampbtn { display: grid; place-items: center; width: 44px; height: 44px; padding: var(--sp-1); border-radius: 10px; border: 2px solid #4b5249; background: #fff; cursor: pointer; }
+.pv-stampbtn[aria-pressed="true"] { border-color: #f47722; box-shadow: 0 0 0 2px #f47722; }
+.pv-stampbtn:focus-visible { outline: 2px solid #f9a868; outline-offset: 2px; }
+.pv-stampbtn img { max-width: 100%; max-height: 100%; }

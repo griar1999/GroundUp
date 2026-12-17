@@ -111,3 +111,21 @@ test('markup drawings: pen, highlighter, box, circle, arrow, cloud and notes kee
   const cut = thin(long);
   assert.equal(cut.length, 200); assert.deepEqual(cut[0], [0, 0]); assert.deepEqual(cut[199], [899, 899]);
 });
+
+test('stamps: a named box on the key is a stamp; a placed stamp keeps only where its picture comes from', async () => {
+  const { call, upload } = await setup();
+  const plan = await upload('E1.0 Power plan.pdf', new TextEncoder().encode('%PDF-1.4 plan'));
+  const put = (marks) => call('alice', 'PUT', `/api/files/${plan.id}/sheets/2`, { marks });
+  const def = { kind: 'stampdef', points: [[10, 10], [30, 28]], label: ' Duplex   outlet ' };
+  const placed = { kind: 'stamp', points: [[100, 100], [120, 118]], label: 'Duplex outlet', src: { page: 1, box: [10, 10, 30, 28], extra: 'x' }, image: 'data:image/png;base64,AAAA' };
+  const saved = await put([def, placed]);
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual(saved.body.marks, [
+    { kind: 'stampdef', points: [[10, 10], [30, 28]], label: 'Duplex outlet' },
+    { kind: 'stamp', points: [[100, 100], [120, 118]], label: 'Duplex outlet', src: { page: 1, box: [10, 10, 30, 28] } },
+  ], 'only the numbers are kept, never a picture or anything else sent');
+  assert.equal((await put([{ ...def, label: '  ' }])).status, 400, 'a stamp needs a name');
+  assert.equal((await put([{ ...placed, src: { page: 0, box: [10, 10, 30, 28] } }])).status, 400, 'its source page must be a page');
+  assert.equal((await put([{ ...placed, src: { page: 1, box: [30, 10, 10, 28] } }])).status, 400, 'its source box must be a box');
+  assert.equal((await put([{ ...placed, points: [[1, 1]] }])).status, 400, 'a stamp has two corners');
+});

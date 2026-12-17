@@ -294,7 +294,7 @@ function header(pageName, me, back = null, tag = '') {
     // The installed desktop app has no browser reload button, and a mouse cannot
     // pull down; this loads the current screen's data again. Left off the
     // new/edit forms, where a redraw would wipe what is half typed.
-    me?.current && !/\/(new|edit)$/.test(location.hash) && iconButton('restore', 'Refresh', { class: 'wide-only', onclick: () => canRefresh() && pullRefresh() }),
+    me?.current && !/\/(new|edit)(\?|$)/.test(location.hash) && iconButton('restore', 'Refresh', { class: 'wide-only', onclick: () => canRefresh() && pullRefresh() }),
     me && iconButton('down', 'Install Tectura on this computer', { class: 'wide-only install-app', hidden: !installOffer, onclick: installApp }),
     me && iconButton('signout', 'Sign out', { class: 'wide-only', onclick: signOut }),
   );
@@ -1320,7 +1320,7 @@ function showPull(distance) {
 /** Half-typed forms would be wiped by a redraw, so those screens do not refresh. */
 function canRefresh() {
   if (refreshing || !session?.current) return false;
-  if (/\/(new|edit)$/.test(location.hash) || adding.size > 0) return false;
+  if (/\/(new|edit)(\?|$)/.test(location.hash) || adding.size > 0) return false;
   return !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
 }
 
@@ -2250,10 +2250,25 @@ function orderPick(job, t, mayEdit, redraw) {
   return el('span', { class: `pill pick-over order ${t.orderStatus ?? 'none'}` }, el('span', {}, text), pick);
 }
 
+/**
+ * Where an e-mail button goes (owner, 2026-12-17: "when clicked on the email, make it go to Mail within Tectura, not
+ * external email"): Tectura's own new e-mail screen (#/mail/new?to=&subject=&body=, read by mailThreadScreen), sent
+ * from the person's Gmail. Someone without the Mail section (crew: it needs projects.edit) keeps their own mail app.
+ */
+function mailHref(to, subject = '', body = '') {
+  const may = session?.current?.permissions?.includes('projects.edit');
+  const q = new URLSearchParams();
+  if (to) q.set('to', to);
+  if (subject) q.set('subject', subject);
+  if (body) q.set('body', body);
+  if (may) return `#/mail/new${q.toString() ? `?${q}` : ''}`;
+  return `mailto:${encodeURIComponent(to || '')}?${q.toString().replace(/^to=[^&]*&?/, '').replace(/\+/g, '%20')}`;
+}
+
 /** A new e-mail about a job (and one step of it), addressed to the client's PM when the job has that address. */
-function mailAbout(job, what) {
+function mailAbout(job, what, body = '') {
   // To the client's PM, or with none their project coordinator, or else the client.
-  return `mailto:${encodeURIComponent(job.clientPmEmail || job.coordinatorEmail || job.clientEmail || '')}?subject=${encodeURIComponent(what ? `${job.name} - ${what}` : job.name)}`;
+  return mailHref(job.clientPmEmail || job.coordinatorEmail || job.clientEmail || '', what ? `${job.name} - ${what}` : job.name, body);
 }
 
 /**
@@ -3097,7 +3112,7 @@ async function jobsScreen(me, message) {
           try {
             await api('PATCH', `/api/tasks/${t.id}`, { dueDate: to, dueTime: t.dueTime ?? null });
             toast(`${t.title}: ${day(to)}`);
-            if (tell) location.href = `${mailAbout(job, `${t.title} moved to ${words}`)}&body=${encodeURIComponent(`Hello,\n\n${t.title} has moved to ${words}.\n\nThank you,\n${session.current.companyName}`)}`;
+            if (tell) location.href = mailAbout(job, `${t.title} moved to ${words}`, `Hello,\n\n${t.title} has moved to ${words}.\n\nThank you,\n${session.current.companyName}`);
           } catch (err) { t.dueDate = was; draw(); toast(err.message); }
         };
         sheet.append(el('div', { class: 'form' },
@@ -3430,13 +3445,16 @@ function jobSummary(job, labels, canEdit, reload, glance) {
     contactWords(phone, email),
   ],
   phone && iconButton('phone', `Call ${name}`, { href: telHref(phone) }),
-  email && iconButton('mail', `E-mail ${name}`, { href: `mailto:${email}` }));
+  email && iconButton('mail', `E-mail ${name}`, { href: mailHref(email) }));
   const details = el(
     'section',
     { class: 'card job-sum job-facts detail-lines', 'aria-label': 'Job details' },
-    (job.startDate || canEdit) && line(
+    // Photo sits on this first line (owner, 2026-12-17: the row of Call client / E-mail / Directions buttons was
+    // removed, since each person and the address already carry their own call, e-mail and directions buttons).
+    (job.startDate || canEdit || glance.photo) && line(
       job.startDate && job.startDate <= today() ? 'Started' : 'Starts',
       dateEdit(job, canEdit, reload),
+      glance.photo && photoAct(job, reload),
       job.startDate && el('span', { class: 'jc-chip small' }, el('span', {}, awayWords(job.startDate))),
     ),
     (place || canEdit) && line('Address', words(place || 'Add', 'Edit address'),
@@ -3517,18 +3535,7 @@ function jobSummary(job, labels, canEdit, reload, glance) {
       fresh && el('div', { class: 'js-row add' }, fresh, iconButton('plus', 'Add update', { onclick: add })),
     );
   }
-  // The things done most from a job, as one row of named buttons at the top.
-  const act = (glyph, words, attrs) => el('a', { class: 'job-act', ...attrs }, icon(glyph), el('span', {}, words));
-  const acts = [
-    job.clientPhone && act('phone', 'Call client', { href: telHref(job.clientPhone) }),
-    (job.clientEmail || job.clientPmEmail || job.coordinatorEmail) && act('mail', 'E-mail', { href: mailAbout(job) }),
-    place && act('pin', 'Directions', { href: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(place)}`, target: '_blank', rel: 'noopener' }),
-    // Photo opens the phone's camera (or its pictures) and saves straight into the job's Site photos.
-    glance.photo && photoAct(job, reload),
-    job.coordinatorPhone && act('person', 'Call coordinator', { href: telHref(job.coordinatorPhone) }),
-  ].filter(Boolean);
-  const actions = acts.length > 0 && el('nav', { class: 'job-acts', 'aria-label': 'Quick actions' }, acts);
-  return [actions, details, glanceCard, updates, more].filter(Boolean);
+  return [details, glanceCard, updates, more].filter(Boolean);
 }
 
 /**
@@ -3559,7 +3566,8 @@ function photoAct(job, reload) {
       }
     },
   });
-  return el('button', { type: 'button', class: 'job-act', onclick: () => picker.click() }, icon('camera'), el('span', {}, 'Photo'), picker);
+  // A small button beside the start date: the camera icon and the word, opening the camera or the phone's pictures.
+  return el('button', { type: 'button', class: 'js-photo', 'aria-label': 'Photo', onclick: () => picker.click() }, icon('camera'), el('span', {}, 'Photo'), picker);
 }
 
 // Which cards are open for editing, as "<job id>:<card>". Kept while the job
@@ -11811,7 +11819,7 @@ function mailCard(path, subject = '', opts = {}) {
       ].filter(Boolean)));
     card.removeAttribute('aria-busy');
   }
-  const start = () => (opts.thread ? open(opts.thread) : opts.compose ? (card.removeAttribute('aria-busy'), write({ subject })) : list());
+  const start = () => (opts.thread ? open(opts.thread) : opts.compose ? (card.removeAttribute('aria-busy'), write({ subject, to: opts.start?.to, html: opts.start?.body ? `<div>${asText(opts.start.body)}</div><div><br></div>` : undefined })) : list());
   const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); start(); } });
   seen.observe(card);
   return card;
@@ -12123,8 +12131,11 @@ async function mailScreen(me, id) {
 /** One conversation of the Mail section (or a new message for #/mail/new), with its actions. */
 async function mailThreadScreen(me, id) {
   const back = () => go('#/mail');
-  if (id === 'new') {
-    return show(header('New e-mail', me, { href: '#/mail', label: 'Mail' }), nav('mail'), el('main', { class: 'main narrow' }, mailCard('/api/mail', '', { sendPath: '/api/mail/send', readPath: '/api/mail/threads', compose: true, onBack: back })));
+  if (id === 'new' || id.startsWith('new?')) {
+    // An e-mail button elsewhere (mailHref) fills in who it goes to, the subject and the text.
+    const q = new URLSearchParams(id.slice(4));
+    const start = { to: q.get('to') ? [q.get('to')] : [], body: q.get('body') ?? '' };
+    return show(header('New e-mail', me, { href: '#/mail', label: 'Mail' }), nav('mail'), el('main', { class: 'main narrow' }, mailCard('/api/mail', q.get('subject') ?? '', { sendPath: '/api/mail/send', readPath: '/api/mail/threads', compose: true, start, onBack: back })));
   }
   const actions = el('div', { class: 'mail-actions', role: 'toolbar', 'aria-label': 'Conversation actions' });
   // Jobs for the "file under a job" picker; an empty list just leaves the picker out.
@@ -12245,7 +12256,7 @@ async function coordinatorScreen(me, id, isEditing) {
       { class: 'job-sum' },
       who.organization && fact('Organization', who.organization),
       who.phone && fact('Phone', who.phone, iconButton('phone', `Call ${who.phone}`, { href: telHref(who.phone) })),
-      who.email && fact('E-mail', who.email, iconButton('mail', `Email ${who.email}`, { href: `mailto:${who.email}` })),
+      who.email && fact('E-mail', who.email, iconButton('mail', `Email ${who.email}`, { href: mailHref(who.email) })),
       who.notes && el('div', { class: 'js-row' }, el('div', { class: 'js-fact' }, el('small', { class: 'jc-lab' }, 'Notes'), el('span', { class: 'js-val notes' }, who.notes))),
     ),
   );
@@ -12320,7 +12331,7 @@ async function clientScreen(me, id, isEditing) {
   const key = `client:${id}`;
   const where = [client.addressLine, [client.city, [client.region, client.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
   // Call and e-mail buttons for a contact, named for the person so a screen reader says who.
-  const reach = (name, phone, email) => [phone && iconButton('phone', `Call ${name}`, { href: telHref(phone) }), email && iconButton('mail', `E-mail ${name}`, { href: `mailto:${email}` })].filter(Boolean);
+  const reach = (name, phone, email) => [phone && iconButton('phone', `Call ${name}`, { href: telHref(phone) }), email && iconButton('mail', `E-mail ${name}`, { href: mailHref(email) })].filter(Boolean);
 
   // A contact's own small form: used to add one and, with the pencil on, to change one.
   const contactForm = (contact) => {
@@ -12364,8 +12375,8 @@ async function clientScreen(me, id, isEditing) {
       { class: 'job-sum detail-lines' },
       client.phone && detailLine('Phone', client.phone, iconButton('phone', `Call ${client.name}`, { href: telHref(client.phone) })),
       client.mobile && detailLine('Mobile', [client.mobile, client.smsOk && el('small', { class: 'js-sub' }, 'Text alerts on')], iconButton('phone', `Call ${client.name} mobile`, { href: telHref(client.mobile) })),
-      client.email && detailLine('E-mail', client.email, iconButton('mail', `E-mail ${client.name}`, { href: `mailto:${client.email}` })),
-      client.billingEmail && detailLine('Billing', client.billingEmail, iconButton('mail', `E-mail ${client.name} billing`, { href: `mailto:${client.billingEmail}` })),
+      client.email && detailLine('E-mail', client.email, iconButton('mail', `E-mail ${client.name}`, { href: mailHref(client.email) })),
+      client.billingEmail && detailLine('Billing', client.billingEmail, iconButton('mail', `E-mail ${client.name} billing`, { href: mailHref(client.billingEmail) })),
       where && detailLine('Address', where,
         iconButton('pin', 'Open the address in maps', { href: `https://maps.apple.com/?q=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener' })),
       client.paymentTerms && detailLine('Terms', client.paymentTerms),

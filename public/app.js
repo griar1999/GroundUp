@@ -3566,8 +3566,8 @@ function photoAct(job, reload) {
       }
     },
   });
-  // A small button beside the start date: the camera icon and the word, opening the camera or the phone's pictures.
-  return el('button', { type: 'button', class: 'js-photo', 'aria-label': 'Photo', onclick: () => picker.click() }, icon('camera'), el('span', {}, 'Photo'), picker);
+  // The camera icon alone beside the start date (named for screen readers), opening the camera or the phone's pictures.
+  return el('button', { type: 'button', class: 'js-photo', 'aria-label': 'Photo', title: 'Add photo', onclick: () => picker.click() }, icon('camera'), picker);
 }
 
 // Which cards are open for editing, as "<job id>:<card>". Kept while the job

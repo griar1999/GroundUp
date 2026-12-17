@@ -2274,12 +2274,11 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .detail-lines .js-contact { display: flex; flex-wrap: wrap; gap: 0 var(--sp-1); }
 .detail-lines .js-contact > span + span::before { content: "· "; }
 .detail-lines .js-icons { display: flex; gap: var(--sp-1); align-items: center; }
-/* Photo on the start-date line of a job (owner, 2026-12-17): camera icon and word, as tall as the call buttons. */
-.js-photo { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
-.js-photo svg { width: 18px; height: 18px; color: var(--action-ink); }
-.js-photo:active { transform: scale(.97); background: var(--hover, #eef2e8); }
-/* Narrow phones: the camera icon alone, the size of the call buttons, so it never runs into the date. */
-@media (max-width: 399px) { .js-photo { width: 44px; padding: 0; justify-content: center; } .js-photo span { display: none; } }
+/* Photo on the start-date line of a job (owner, 2026-12-17): the camera icon alone in Tectura green, the same size and
+   border as the call and directions buttons beside it. */
+.js-photo { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--green); cursor: pointer; }
+.js-photo svg { width: 20px; height: 20px; color: var(--green); }
+.js-photo:active { transform: scale(.95); background: var(--hover, #eef2e8); }
 .detail-lines .js-icons .icon-btn { width: 44px; height: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; }
 .detail-lines .js-line .jc-chip { justify-self: end; }
 @media (max-width: 599px) {

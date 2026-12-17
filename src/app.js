@@ -1154,6 +1154,16 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     return c.json(out);
   });
   app.get('/api/mail/count', tenant('projects.edit', (c, tx) => mailbox.unreadCount(tx)));
+  // The writing helper in the e-mail editor (src/services/mailbox.js assistInput, receipts.js writeMail). It costs
+  // money on the company's Anthropic account, so it goes through the same daily AI cap as reading receipts.
+  // Address suggestions while typing To, Cc or Bcc (src/services/mailbox.js contacts).
+  app.get('/api/mail/contacts', async (c) => c.json({ contacts: await mailbox.contacts({ db }, await mailPerson(c), c.req.query('q')) }));
+  app.post('/api/mail/assist', async (c) => {
+    const ctx = await mailPerson(c);
+    const input = await mailbox.assistInput({ db, connectors }, ctx, await jsonBody(c));
+    if (!reader?.writeMail) throw new HttpError(409, 'reader_off', 'The AI helper is not set up yet.');
+    return c.json(await receipts.readCapped((fn) => withSystem(db, fn), reader, ctx.companyId, null, 'text/plain', () => reader.writeMail(input)));
+  });
   app.get('/api/mail/signature', tenant('projects.edit', (c, tx) => mailbox.signature(tx)));
   app.get('/api/mail', async (c) => c.json(await mailbox.listMailbox({ db, connectors }, await mailPerson(c), { folder: c.req.query('folder') || 'inbox', before: c.req.query('before') || null, q: c.req.query('q') || '' })));
   app.get('/api/mail/threads/:threadId', async (c) => c.json(await mailbox.openThread({ db, connectors }, await mailPerson(c), c.req.param('threadId'))));

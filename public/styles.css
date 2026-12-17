@@ -1224,9 +1224,6 @@ span.mail-file { cursor: default; }
 .jc-bar.two i.bill { background: #f2b530; }
 
 /* --- Job screen: named quick actions across the top; chips that say what they are ------------- */
-.job-acts { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-2); }
-.job-act { display: grid; justify-items: center; gap: var(--sp-1); min-height: 56px; padding: var(--sp-2) var(--sp-1) var(--sp-2); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 2px rgba(10, 18, 48, .06); color: var(--text); font-size: 11.5px; font-weight: 600; text-align: center; text-decoration: none; }
-.job-act svg { width: 20px; height: 20px; color: var(--action-ink); }
 .js-chips { flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-1) 0 var(--sp-2); }
 .js-row .jc-date { margin-left: 0; font-size: 15px; }
 .js-row .jc-when { margin-left: 0; }
@@ -1286,7 +1283,6 @@ input[type="search"] { padding-left: 40px; background: var(--surface) url("data:
 .card.job-sum > .js-row > a.js-words { font-weight: 700; padding: var(--sp-2) 0; }
 .card.job-sum > .js-row > a.js-words small { font-weight: 400; font-size: 13px; }
 /* Job screen. */
-.job-act { background: none; box-shadow: none; min-height: 52px; }
 .job-facts .js-fact { padding: var(--sp-2) 0; }
 .job-facts .js-fact > .js-words, .job-facts .js-val { font-size: 15px; }
 .job-facts .jc-undate { display: none; }
@@ -1323,10 +1319,6 @@ input[type="search"] { padding-left: 40px; background: var(--surface) url("data:
 /* The search box runs the full width as drawn. */
 .search-wrap { position: relative; flex: 1 1 0; min-width: 0; display: block; }
 .search-wrap > input[type="search"] { width: 100%; }
-.job-acts { gap: var(--sp-1); }
-.job-act { border: 0; cursor: pointer; font-family: inherit; }
-.job-act svg { width: 22px; height: 22px; }
-.job-act span { font-size: 12.5px; }
 .job-facts .jc-date, .job-facts .js-val { font-weight: 400; font-size: 16px; }
 .job-facts .js-name { font-size: 16px; }
 .job-glance b { font-size: 17px; }
@@ -2281,7 +2273,13 @@ button.primary, a.button.primary, .pay-rec { min-height: 48px; }
 .detail-lines .js-line .js-sub { font-size: 14px; }
 .detail-lines .js-contact { display: flex; flex-wrap: wrap; gap: 0 var(--sp-1); }
 .detail-lines .js-contact > span + span::before { content: "· "; }
-.detail-lines .js-icons { display: flex; gap: var(--sp-1); }
+.detail-lines .js-icons { display: flex; gap: var(--sp-1); align-items: center; }
+/* Photo on the start-date line of a job (owner, 2026-12-17): camera icon and word, as tall as the call buttons. */
+.js-photo { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.js-photo svg { width: 18px; height: 18px; color: var(--action-ink); }
+.js-photo:active { transform: scale(.97); background: var(--hover, #eef2e8); }
+/* Narrow phones: the camera icon alone, the size of the call buttons, so it never runs into the date. */
+@media (max-width: 399px) { .js-photo { width: 44px; padding: 0; justify-content: center; } .js-photo span { display: none; } }
 .detail-lines .js-icons .icon-btn { width: 44px; height: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 10px; }
 .detail-lines .js-line .jc-chip { justify-self: end; }
 @media (max-width: 599px) {

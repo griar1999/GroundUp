@@ -294,6 +294,8 @@ function header(pageName, me, back = null, tag = '') {
     // The installed desktop app has no browser reload button, and a mouse cannot
     // pull down; this loads the current screen's data again. Left off the
     // new/edit forms, where a redraw would wipe what is half typed.
+    // A second window on this page, beside this one (newWindow): on a computer, where windows sit side by side.
+    me?.current && iconButton('external', 'Open in a new window', { class: 'wide-only', onclick: () => newWindow() }),
     me?.current && !/\/(new|edit)(\?|$)/.test(location.hash) && iconButton('restore', 'Refresh', { class: 'wide-only', onclick: () => canRefresh() && pullRefresh() }),
     me && iconButton('down', 'Install Tectura on this computer', { class: 'wide-only install-app', hidden: !installOffer, onclick: installApp }),
     me && iconButton('signout', 'Sign out', { class: 'wide-only', onclick: signOut }),
@@ -1113,7 +1115,33 @@ function tabbed(key, tabs) {
 }
 
 /** Goes to a screen, optionally with a message to show there. */
+/**
+ * A second Tectura window (owner, 2026-12-17: "open clients in a separate page and retrieve the info" while an
+ * e-mail is half written). Opens `hash` in a new window of its own; in the installed desktop app that is another
+ * Tectura window, signed in already, and the page left behind keeps whatever is half typed. noopener: the new
+ * window cannot reach back into this one.
+ */
+function newWindow(hash = location.hash) {
+  window.open(`${location.origin}/${hash || '#/'}`, '_blank', 'popup,width=1280,height=880,noopener');
+}
+
+// Cmd-click (Mac), Ctrl-click (Windows) or a middle click on anything that opens another Tectura page opens it in a
+// new window instead: links to #/… directly, and rows and buttons that move with go() through the flag below.
+let wantsWindow = false;
+const asWindow = (e) => e.metaKey || e.ctrlKey || e.button === 1;
+for (const type of ['click', 'auxclick']) {
+  document.addEventListener(type, (e) => {
+    if (type === 'auxclick' && e.button !== 1) return;
+    const link = e.target.closest?.('a[href^="#/"]');
+    if (link && asWindow(e)) { e.preventDefault(); e.stopPropagation(); newWindow(link.getAttribute('href')); return; }
+    wantsWindow = asWindow(e);
+    setTimeout(() => { wantsWindow = false; }, 0);
+  }, true);
+}
+
 function go(hash, message = null) {
+  // Reached from a Cmd/Ctrl-click or a middle click: the page opens in a new window and this one stays as it is.
+  if (wantsWindow && hash.startsWith('#/')) { wantsWindow = false; newWindow(hash); return; }
   flash = message;
   if (location.hash === hash) route();
   else location.hash = hash;

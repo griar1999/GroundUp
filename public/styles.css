@@ -802,6 +802,9 @@ table.jb { width: 100%; border-collapse: collapse; }
 .jb .pay-cell .jc-track i { height: 6px; }
 .jb .pay-cell small { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .jb .pay-cell small b { color: var(--text); }
+/* Worked-out payment status (payState): billed in the bar's amber ink, paid in green, not billed stays plain. */
+.jb .pay-cell small b.pay-billed { color: var(--action-ink); }
+.jb .pay-cell small b.pay-paid { color: #137a45; }
 .jb .next.late { color: var(--danger); font-weight: 600; }
 .jb .dash { color: var(--border); }
 .jb .acts { width: 1%; white-space: nowrap; }

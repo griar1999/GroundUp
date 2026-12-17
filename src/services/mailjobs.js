@@ -24,6 +24,9 @@ const BRANDS = [
   ['littlecaesars', /\b(little\s*caesars?|littlecaesars)\b/i],
 ];
 const brandsIn = (text) => new Set(BRANDS.filter(([, re]) => re.test(String(text ?? ''))).map(([b]) => b));
+// A job of one brand is never matched by number when the words name only other brands: a UPS Store e-mail that
+// happens to carry "0002" is not about Little Caesars - 0002. Words naming no brand at all still match.
+const brandFits = (key, brands) => !key.brand || brands.size === 0 || brands.has(key.brand);
 
 /** A job's store number (digits, leading zeros dropped) and brand, or null when its name has no number. */
 export function jobKey(job) {
@@ -35,10 +38,14 @@ export function jobKey(job) {
   return { number: String(Number(digits)), brand };
 }
 
-/** The store numbers standing on their own in some words (not part of a date, a time, an amount or a longer code). */
+/**
+ * The store numbers standing on their own in some words (not part of a date, a time, an amount or a longer code).
+ * Digits right after a letter are part of a code, not a store number: "CWFUP0002" in a landlord's reference once
+ * filed a UPS Store 8466 estimate request under Little Caesars - 0002 (2026-12-17).
+ */
 export function numbersIn(text) {
   const out = [];
-  for (const m of String(text ?? '').matchAll(/(?<![\d$./:-])#?\s?(\d{3,6})(?![\d/:]|\.\d|-\d)/g)) out.push(String(Number(m[1])));
+  for (const m of String(text ?? '').matchAll(/(?<![\dA-Za-z$./:-])#?\s?(\d{3,6})(?![\d/:]|\.\d|-\d)/g)) out.push(String(Number(m[1])));
   return out;
 }
 
@@ -60,7 +67,7 @@ export function jobFor(jobs, row) {
   for (const words of [subject, snippet]) {
     const named = new Map();
     for (const number of numbersIn(words)) {
-      let found = keyed.filter((x) => x.key.number === number);
+      let found = keyed.filter((x) => x.key.number === number && brandFits(x.key, brands));
       if (found.length > 1) found = found.filter((x) => !x.key.brand || brands.has(x.key.brand));
       if (found.length > 1) found = found.filter((x) => x.key.brand && brands.has(x.key.brand));
       if (found.length === 1) named.set(found[0].job.id, found[0].job);
@@ -106,7 +113,7 @@ export function jobInText(jobs, text, addresses = []) {
   const brands = brandsIn(`${words} ${addresses.join(' ')}`);
   const named = new Map();
   for (const number of new Set(numbersIn(words))) {
-    let found = keyed.filter((x) => x.key.number === number);
+    let found = keyed.filter((x) => x.key.number === number && brandFits(x.key, brands));
     if (found.length > 1) found = found.filter((x) => !x.key.brand || brands.has(x.key.brand));
     if (found.length > 1) found = found.filter((x) => x.key.brand && brands.has(x.key.brand));
     if (found.length === 1) named.set(found[0].job.id, found[0].job);
@@ -120,6 +127,8 @@ const SAVEABLE_NAME = /\.(pdf|jpe?g|png|xlsx?|docx?|csv)$/i;
 // Pictures smaller than this are logos and signature icons, not photos of the work.
 export const MIN_PHOTO_BYTES = 20 * 1024;
 const MAX_BYTES = 25 * 1024 * 1024;
+// Pictures named like Outlook's inline images (image001.png) smaller than this are signature logos.
+export const SIGNATURE_BYTES = 150 * 1024;
 
 /**
  * The files of a conversation worth saving to its job: [{ message, file, ref, kind }]. Only mail that came in (not
@@ -138,6 +147,9 @@ export function mailFiles(messages, subject = '') {
       if (f.size > MAX_BYTES) continue;
       const photo = /^image\//.test(f.mime) || /\.(jpe?g|png)$/i.test(name);
       if (photo && (f.size < MIN_PHOTO_BYTES || (f.cid && String(m.html ?? '').includes(`cid:${f.cid}`)))) continue;
+      // Outlook names the pictures in a signature image001.png, image002.png… and does not always mark them as shown
+      // inside the message; small ones are logos, not site photos (seen 2026-12-17: image003-005.png, 35-102 KB).
+      if (photo && /^image\d*\.(png|jpe?g|gif)$/i.test(name) && f.size < SIGNATURE_BYTES) continue;
       const pdf = f.mime === 'application/pdf' || /\.pdf$/i.test(name);
       const invoice = pdf && (/invoice|\binv\b|\binv[-_#\s]?\d/i.test(name) || /\binvoice/i.test(subject));
       const ref = `${String(m.messageId || m.id).replace(/[<>\s]/g, '').slice(0, 500)}#${f.index}`;

@@ -150,7 +150,12 @@ async function readBodies(deps, ctx, box, jobs) {
       if (projectId && deps.files) {
         const wanted = mailFiles(messages, t.subject);
         const have = wanted.length === 0 ? new Set() : new Set((await tenant((tx) => tx.query('SELECT mail_ref FROM files WHERE mail_ref = ANY($1)', [wanted.map((w) => w.ref)]))).rows.map((r) => r.mail_ref));
+        // The same file sent again later in the conversation (a reply or forward carrying it) is one file: a file of
+        // the same name and size already in the job is not saved twice (owner saw duplicates, 2026-12-17).
+        const kept = wanted.length === 0 ? new Set() : new Set((await tenant((tx) => tx.query('SELECT file_name, size_bytes FROM files WHERE project_id = $1', [projectId]))).rows.map((r) => `${r.file_name}|${Number(r.size_bytes)}`));
         for (const w of wanted.filter((x) => !have.has(x.ref))) {
+          const same = `${w.file.name}|${Number(w.file.size)}`;
+          if (kept.has(same)) continue;
           if (saves === 0) { done = false; break; }
           saves -= 1;
           const bytes = await box.app.attachment(box.tokens, w.message.id, w.file.attachmentId);
@@ -161,7 +166,7 @@ async function readBodies(deps, ctx, box, jobs) {
             await addFile(tx, ctx, { kind: 'job', id: projectId }, { labelIds: [label.id], fileName: w.file.name, bytes, mailRef: w.ref }, deps.files);
             return true;
           }).catch(() => false); // not allowed for this person, not a job file after all, or already saved by someone else
-          if (ok) saved += 1;
+          if (ok) { saved += 1; kept.add(same); }
         }
       }
       // Only marked read once all its files are in; a job found here is set unless a person chose meanwhile.

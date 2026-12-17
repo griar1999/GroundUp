@@ -66,3 +66,21 @@ test('which files of a conversation are saved to its job', () => {
   // A PDF in a conversation whose subject says invoice is an invoice.
   assert.equal(mailFiles(messages, 'Invoice 1001 for UPS 4418').find((p) => p.file.name === 'scope.pdf').kind, 'invoice');
 });
+
+test('a code with digits after letters is not a store number, and another brand\'s job is not matched (2026-12-17)', () => {
+  const lc = [{ id: 'a', name: 'Little Caesars - 0002', jobNumber: '' }, { id: 'b', name: 'UPS 4418', jobNumber: '' }];
+  assert.deepEqual(numbersIn('Due Diligence Report_TUPPS_8466_CWFUP0366 ref CWFUP0002'), ['8466']);
+  assert.equal(jobInText(lc, 'TUPSS will now be working with a single vendor. Store 0002 opens soon.', ['jllamasgonzalez@upsstore.com']), null, 'a UPS e-mail does not file under a Little Caesars job by number');
+  assert.equal(jobInText(lc, 'Little Caesars store 0002 sign permit'), lc[0], 'the brand named: still matched');
+  assert.equal(jobInText(lc, 'Store 0002 sign permit'), lc[0], 'no brand named: matched by number as before');
+});
+
+test('Outlook signature pictures are not saved as site photos', () => {
+  const m = { id: 'm1', messageId: '<a@b>', html: '', files: [
+    { name: 'image003.png', mime: 'image/png', size: 35 * 1024, index: 0 },
+    { name: 'image.png', mime: 'image/png', size: 102 * 1024, index: 1 },
+    { name: 'image004.png', mime: 'image/png', size: 900 * 1024, index: 2 },
+    { name: 'IMG_0231.jpeg', mime: 'image/jpeg', size: 60 * 1024, index: 3 },
+  ] };
+  assert.deepEqual(mailFiles([m]).map((w) => w.file.name), ['image004.png', 'IMG_0231.jpeg']);
+});

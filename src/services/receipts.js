@@ -24,6 +24,9 @@
 //   * Reading costs money on Metivo's one Anthropic account, so every read goes
 //     through a daily cap (readCapped; table reader_usage, 0050): $25 a Pacific
 //     day across all companies unless READER_DAILY_CAP_USD says otherwise.
+//   * Mail's writing helper (writeMail, owner 2026-12-17) uses the same key and
+//     the same daily cap. It sends only the words of the one e-mail being
+//     written (see writeMail); its text goes back into the editor, never sent.
 //
 // Security: receipts are money (financials.view / financials.edit, checked by
 // the routes and again by row-level security). The reader's key stays on the
@@ -327,15 +330,53 @@ export function createReader(env = {}, fetchFn = undefined) {
       ].filter(Boolean).join('\n\n'),
       shape: plansAnswerFrom,
     }),
+    /**
+     * Mail's writing helper (owner, 2026-12-17: "add Ai assistant to help compose emails"; src/app.js POST
+     * /api/mail/assist). Writes or rewrites the text of one e-mail from what the person asks. Only what this e-mail
+     * needs goes to the service: the person's request, the subject, who it is to, the text written so far and, for a
+     * reply, the recent messages of that conversation (own words only). Nothing is sent or saved: the text comes back
+     * into the person's editor, to check and change before they press Send.
+     * @param mode 'write' (from the request), 'improve', 'shorter', 'formal', 'friendly'
+     * @returns { subject, body } (see mailDraftFrom)
+     */
+    writeMail: ({ mode, instruction = '', subject = '', to = '', draft = '', conversation = '', sender = '', company = '' }) => ask(null, 'text/plain', {
+      what: 'e-mail',
+      schema: MAIL_SCHEMA,
+      timeoutMs: 45_000,
+      maxTokens: 4000,
+      system: [
+        `You write business e-mails for ${company || 'a construction company'}${sender ? `, as ${sender}` : ''}. The readers are clients, property managers, suppliers and subcontractors.`,
+        'Write plain text paragraphs separated by a blank line: no markdown, no bullet symbols unless a short list truly helps, no subject line inside the body.',
+        'Open with a short greeting using the recipient\'s first name when it is known ("Hello Johnny,"). End with a short closing line such as "Thank you," and stop there: never write a name, title, phone number or signature block, the app adds the sender\'s signature.',
+        'Never invent facts: prices, amounts, dates, store numbers, addresses or promises the person did not give. Where a specific is needed and missing, leave a short placeholder in square brackets, like [date].',
+        'Keep it clear, polite and brief; contractors read on phones. Write in the language of the request or the draft.',
+        'subject: a short subject line when the e-mail has none yet, else repeat the given subject unchanged.',
+      ].join(' '),
+      prompt: [
+        to && `To: ${to}`,
+        `Subject: ${subject || '(none yet)'}`,
+        conversation && `The conversation being answered (newest last):\n${conversation}`,
+        draft && `The text written so far:\n${draft}`,
+        {
+          write: `Write the e-mail. What it should say: ${instruction || (conversation ? 'a helpful reply to the last message' : 'use the subject')}`,
+          improve: `Improve the text written so far: fix spelling and grammar, make it clear and professional, keep its meaning, facts and length.${instruction ? ` Also: ${instruction}` : ''}`,
+          shorter: `Make the text written so far shorter and to the point, keeping every fact and request.${instruction ? ` Also: ${instruction}` : ''}`,
+          formal: `Rewrite the text written so far in a more formal, professional tone, keeping every fact.${instruction ? ` Also: ${instruction}` : ''}`,
+          friendly: `Rewrite the text written so far in a warmer, friendlier tone, still professional, keeping every fact.${instruction ? ` Also: ${instruction}` : ''}`,
+        }[mode],
+      ].filter(Boolean).join('\n\n'),
+      shape: mailDraftFrom,
+    }),
   };
 
   // One read: a picture or PDF asked against a JSON schema, under the error wording below. `what` names the
   // paper in messages ("receipt", "quote").
   // extra: more pictures sent after the first, as [{ mime, bytes }] (each under the same size limit).
   async function ask(bytes, mime, { what, schema, system, prompt, shape, maxBytes = MAX_RECEIPT_BYTES, timeoutMs = 60_000, maxTokens = 8000, extra = [], effort = 'low' }) {
-    if (!key) throw new HttpError(409, 'reader_off', `Reading ${what}s is not set up yet.`);
-    if (!READABLE.includes(mime)) throw invalid(`Only a picture or a PDF of the ${what} can be read.`);
-    if (bytes.length > maxBytes) throw invalid(`The file can be up to ${Math.round(maxBytes / 1024 / 1024)} MB to be read.`);
+    if (!key) throw new HttpError(409, 'reader_off', bytes ? `Reading ${what}s is not set up yet.` : 'The AI helper is not set up yet.');
+    // bytes null: a request in words only (the e-mail helper), with no picture or PDF to check or attach.
+    if (bytes && !READABLE.includes(mime)) throw invalid(`Only a picture or a PDF of the ${what} can be read.`);
+    if (bytes && bytes.length > maxBytes) throw invalid(`The file can be up to ${Math.round(maxBytes / 1024 / 1024)} MB to be read.`);
     for (const x of extra) if (!READABLE.includes(x.mime) || x.mime === 'application/pdf' || x.bytes.length > MAX_RECEIPT_BYTES) throw invalid('A picture can be up to 5 MB.');
     // A key that is not tied to one workspace must say which workspace to bill: its id (not a secret) is the
     // Worker variable ANTHROPIC_WORKSPACE_ID, sent as the anthropic-workspace-id header.
@@ -348,7 +389,7 @@ export function createReader(env = {}, fetchFn = undefined) {
       output_config: { effort, format: { type: 'json_schema', schema } },
       system,
       messages: [{ role: 'user', content: [
-        { type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: base64(bytes) } },
+        ...(bytes ? [{ type: mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data: base64(bytes) } }] : []),
         ...extra.map((x) => ({ type: 'image', source: { type: 'base64', media_type: x.mime, data: base64(x.bytes) } })),
         { type: 'text', text: prompt },
       ] }],
@@ -375,11 +416,26 @@ export function createReader(env = {}, fetchFn = undefined) {
       try { response = await client.messages.create(request); } catch (again) { throw explain(again); }
     }
     // From here on the read has been paid for, so even a failure carries its cost back to the daily cap.
-    const failed = () => Object.assign(new HttpError(502, 'reader_failed', `The ${what} could not be read. Type it in, or try another ${what === 'quote' ? 'file' : 'picture'}.`), { costMicros: costMicros(response) });
+    const failed = () => Object.assign(new HttpError(502, 'reader_failed', bytes ? `The ${what} could not be read. Type it in, or try another ${what === 'quote' ? 'file' : 'picture'}.` : 'The AI helper could not write that. Try asking another way.'), { costMicros: costMicros(response) });
     if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') throw failed();
     const text = response.content.find((block) => block.type === 'text')?.text ?? '';
     try { return { ...shape(JSON.parse(text)), costMicros: costMicros(response) }; } catch { throw failed(); }
   }
+}
+
+// The e-mail helper's answer: a subject and the body as plain text.
+const MAIL_SCHEMA = {
+  type: 'object',
+  properties: { subject: { type: 'string' }, body: { type: 'string' } },
+  required: ['subject', 'body'],
+  additionalProperties: false,
+};
+
+/** The helper's e-mail, trimmed to what the editor and Gmail take (subject one line, 250; body 20,000). */
+function mailDraftFrom(read) {
+  const body = String(read?.body ?? '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 20000);
+  if (!body) throw new Error('empty');
+  return { subject: String(read?.subject ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 250), body };
 }
 
 /** Checks what the person saved. @returns the clean receipt */

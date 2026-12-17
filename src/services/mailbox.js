@@ -11,6 +11,8 @@
 // store number, src/services/mailjobs.js), connections (the caller's own Gmail tokens, via mail.js),
 // invoices (the ones a row names, for its chip; src/services/mailhints.js
 // works out each row's badge, date tile and invoice from its words).
+// assistInput gathers what the e-mail writing helper (POST /api/mail/assist) needs: the
+// conversation being answered, and the company's and sender's names.
 //
 // Rules:
 //   * A mailbox is personal: every query here runs as the signed-in person,
@@ -28,7 +30,7 @@
 //   * Nothing is deleted for good: "delete" moves a conversation to Trash.
 
 import { HttpError } from '../errors.js';
-import { withTenant } from '../db/tenant.js';
+import { withSystem, withTenant } from '../db/tenant.js';
 import { mailbox, readMail } from './mail.js';
 import { hintsFor, invoiceNumbers } from './mailhints.js';
 import { jobFor, jobInText, ownText, mailFiles } from './mailjobs.js';
@@ -364,4 +366,79 @@ export async function changeThread(deps, ctx, threadId, input) {
     await tenant((tx) => tx.query(`UPDATE mail_threads SET ${action[1]} WHERE gmail_thread_id = $1`, [threadId]));
   }
   return (await tenant((tx) => tx.query(`SELECT ${ROW} FROM mail_threads t WHERE t.gmail_thread_id = $1`, [threadId]))).rows[0];
+}
+
+// --- The writing helper's input (owner, 2026-12-17: "add Ai assistant to help compose emails") -----------------------
+// POST /api/mail/assist in src/app.js passes this to the AI reader (src/services/receipts.js writeMail) under the daily
+// AI cap. Only what the one e-mail needs is gathered: the request, subject, To, the text written so far, and for a
+// reply the last few messages of that conversation from the person's own Gmail (their own words, quoted mail cut).
+const ASSIST_MODES = ['write', 'improve', 'shorter', 'formal', 'friendly'];
+
+/** Checks the screen's request and adds the conversation, the company's name and the sender's name. */
+export async function assistInput(deps, ctx, body) {
+  const mode = ASSIST_MODES.includes(body?.mode) ? body.mode : null;
+  if (!mode) throw new HttpError(400, 'invalid_mail', 'Choose what the helper should do.');
+  const text = (value, max) => String(value ?? '').replace(/\r\n/g, '\n').trim().slice(0, max);
+  const instruction = text(body.instruction, 1000);
+  const draft = ownText(text(body.draft, 12000)).trim();
+  if (mode === 'write' && !instruction && !body.threadId && !text(body.subject, 250)) throw new HttpError(400, 'invalid_mail', 'Say what the e-mail should be about.');
+  if (mode !== 'write' && !draft) throw new HttpError(400, 'invalid_mail', 'Write something first, then the helper can rework it.');
+  let conversation = '';
+  if (body.threadId) {
+    if (!THREAD_ID.test(String(body.threadId))) throw new HttpError(404, 'mail_not_found');
+    const box = await mailbox(deps, ctx);
+    if (!box) throw new HttpError(409, 'mail_not_connected', 'Gmail is not connected.');
+    const messages = ((await box.app.thread(box.tokens, String(body.threadId))) ?? []).filter((m) => !m.draft).slice(-6);
+    conversation = messages.map((m) => `${m.sent ? 'Me' : m.from}, ${String(m.at ?? '').slice(0, 10)}:\n${ownText(m.text).trim().slice(0, 2500)}`).join('\n\n').slice(-12000);
+  }
+  // Names for the greeting and tone only: the company's name and the person's own name (no addresses or ids).
+  const names = (await withSystem(deps.db, (tx) => tx.query('SELECT (SELECT name FROM companies WHERE id = $1) AS company, (SELECT full_name FROM users WHERE id = $2) AS sender', [ctx.companyId, ctx.userId]))).rows[0] ?? {};
+  return { mode, instruction, draft, conversation, subject: text(body.subject, 250).replace(/\n/g, ' '), to: text(body.to, 600).replace(/\n/g, ' '), company: names.company ?? '', sender: names.sender ?? '' };
+}
+
+// --- Address suggestions while typing To, Cc or Bcc (owner, 2026-12-17: "help recall the emails from clients and
+// previous emails, show as I am typing like Gmail") -------------------------------------------------------------------
+// GET /api/mail/contacts?q= in src/app.js. Matches the typed words against the company's people (clients and their
+// billing address, client contacts, client PMs on jobs, project coordinators, subcontractors, team members) and the
+// addresses in this person's own mail index (mail_threads.addresses, theirs only through row-level security). Every
+// source is read as the signed-in person, so they only get addresses they could already see elsewhere in Tectura.
+// Ranked: starts-with before contains, people in Tectura before addresses only seen in mail, then how often mailed.
+const CONTACT_SOURCES = [
+  ['Client', `SELECT name, email FROM clients WHERE email <> '' AND (name ILIKE $1 OR email ILIKE $1) LIMIT 20`],
+  ['Client billing', `SELECT name, billing_email AS email FROM clients WHERE billing_email <> '' AND (name ILIKE $1 OR billing_email ILIKE $1) LIMIT 20`],
+  ['Client contact', `SELECT name, email FROM client_contacts WHERE email <> '' AND (name ILIKE $1 OR email ILIKE $1) LIMIT 20`],
+  ['Client PM', `SELECT DISTINCT btrim(client_pm) AS name, client_pm_email AS email FROM projects WHERE client_pm_email <> '' AND (client_pm ILIKE $1 OR client_pm_email ILIKE $1) LIMIT 20`],
+  ['Coordinator', `SELECT name, email FROM coordinators WHERE email <> '' AND (name ILIKE $1 OR email ILIKE $1) LIMIT 20`],
+  ['Subcontractor', `SELECT COALESCE(NULLIF(btrim(contact_name), ''), name) AS name, email FROM subs WHERE email <> '' AND (name ILIKE $1 OR contact_name ILIKE $1 OR email ILIKE $1) LIMIT 20`],
+  ['Team', `SELECT u.full_name AS name, u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.status = 'active' AND (u.full_name ILIKE $1 OR u.email ILIKE $1) LIMIT 20`],
+];
+
+/** Up to 8 suggestions for the words typed: [{ name, email, from }]. */
+export async function contacts(deps, ctx, typed) {
+  const q = String(typed ?? '').trim().toLowerCase().slice(0, 100);
+  if (!q) return [];
+  const like = `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
+  const tenant = (fn) => withTenant(deps.db, ctx, fn);
+  // One transaction per source: a source this role may not read fails alone instead of ending the rest.
+  const people = await Promise.all(CONTACT_SOURCES.map(([from, sql]) => tenant((tx) => tx.query(sql, [like])).then((r) => r.rows.map((x) => ({ ...x, from })), () => [])));
+  const mailed = await tenant((tx) => tx.query(
+    `SELECT a AS email, count(*)::int AS n, max(last_at) AS at FROM mail_threads, unnest(addresses) a WHERE a ILIKE $1 GROUP BY a ORDER BY count(*) DESC, max(last_at) DESC LIMIT 30`, [like],
+  )).then((r) => r.rows, () => []);
+  const seen = new Map(mailed.map((m) => [m.email.toLowerCase(), m.n]));
+  const all = new Map();
+  const valid = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}$/;
+  for (const p of people.flat()) {
+    const email = String(p.email ?? '').trim().toLowerCase();
+    if (!valid.test(email) || all.has(email)) continue;
+    all.set(email, { name: String(p.name ?? '').trim(), email, from: p.from, known: true, n: seen.get(email) ?? 0 });
+  }
+  for (const m of mailed) {
+    const email = m.email.toLowerCase();
+    if (valid.test(email) && !all.has(email)) all.set(email, { name: '', email, from: 'Mail', known: false, n: m.n });
+  }
+  const starts = (c) => c.email.startsWith(q) || c.name.toLowerCase().split(/\s+/).some((w) => w.startsWith(q));
+  return [...all.values()]
+    .sort((a, b) => Number(starts(b)) - Number(starts(a)) || Number(b.known) - Number(a.known) || b.n - a.n || a.email.localeCompare(b.email))
+    .slice(0, 8)
+    .map(({ name, email, from }) => ({ name, email, from }));
 }

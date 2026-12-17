@@ -841,7 +841,7 @@ function richEditor(label, startHtml = '') {
   const frame = el('iframe', { class: 'mail-editor', title: label, src: '/api/mail/editor', sandbox: 'allow-same-origin' });
   let doc = null;
   let waiting = startHtml;
-  const fit = () => { if (doc) frame.style.height = `${Math.min(Math.max(170, doc.documentElement.scrollHeight), 600)}px`; };
+  const fit = () => { if (doc) frame.style.height = `${Math.min(Math.max(innerWidth >= 700 ? 320 : 200, doc.documentElement.scrollHeight), 700)}px`; };
   const run = (command, value = null) => { if (!doc || !frame.contentWindow) return; frame.contentWindow.focus(); doc.execCommand(command, false, value); fit(); };
   frame.addEventListener('load', () => {
     doc = frame.contentDocument;
@@ -1468,6 +1468,7 @@ const ICONS = {
   filter: 'M4 6h16M7 12h10M10 18h4',
   upload: 'M12 16V5M8 9l4-4 4 4M5 19h14',
   camera: 'M4 8h3l1.5-2h7L17 8h3v11H4zM12 16.5a3 3 0 100-6 3 3 0 000 6z',
+  spark: 'M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9zM18.5 14l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z',
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
   up: 'M12 19V5M6 11l6-6 6 6',
   down: 'M12 5v14M6 13l6 6 6-6',
@@ -11619,7 +11620,9 @@ function mailCard(path, subject = '', opts = {}) {
     // An answer carries the message it answers underneath, the way mail programs do.
     const last = thread && !m.html ? [...thread.messages].reverse().find((x) => !x.draft) : null;
     const quoted = last ? `<br><div>On ${when(last.at)}, ${asText(last.sent ? 'you' : last.from)} wrote:</div><blockquote>${asText(last.text.slice(0, 5000))}</blockquote>` : '';
-    const blank = m.html ?? `<div><br></div>${quoted}`;
+    // m.text: words handed in by an e-mail button elsewhere (mailHref), put above the signature.
+    const lead = m.text ? `<div>${asText(m.text)}</div>` : '';
+    const blank = m.html ?? `${lead}<div><br></div>${quoted}`;
     const editor = richEditor('Message', blank);
     let draftId = m.draftId ?? null;
 
@@ -11642,6 +11645,55 @@ function mailCard(path, subject = '', opts = {}) {
     } });
     drawChips();
 
+    // --- The AI helper (owner, 2026-12-17: "add Ai assistant to help compose emails"; POST /api/mail/assist) ---
+    // "AI" opens a small panel: say what to write and press Write, or rework what is written (Improve, Shorter,
+    // Formal, Friendly). The answer replaces the words above the signature; Undo puts the earlier text back.
+    // Nothing is sent: the person reads and changes it, then presses Send.
+    let before = null;
+    const ask = el('textarea', { rows: 2, maxlength: 1000, 'aria-label': 'What should the e-mail say?', placeholder: thread ? 'What should the reply say? (or leave empty for a helpful reply)' : 'What should the e-mail say? e.g. ask for the permit status and next inspection date' });
+    const undo = el('button', { type: 'button', class: 'ai-undo', hidden: true, onclick: () => { if (before !== null) editor.set(before); before = null; undo.hidden = true; } }, 'Undo');
+    const status = el('span', { class: 'meta ai-status', role: 'status' });
+    // Only the words above the signature are the draft (the server also cuts any quoted earlier mail).
+    const draftWords = async () => {
+      let text = editor.text();
+      const sig = await (mailSignature ?? Promise.resolve('')).catch(() => '');
+      const first = sig ? String(sig).replace(/<[^>]+>/g, '\n').split('\n').map((l) => l.trim()).find(Boolean) : '';
+      if (first && text.includes(first)) text = text.slice(0, text.indexOf(first));
+      return text.trim();
+    };
+    const assist = async (mode, button) => {
+      const buttons = [...aiPanel.querySelectorAll('button')];
+      buttons.forEach((b) => { b.disabled = true; });
+      button.classList.add('busy');
+      status.textContent = 'Writing…';
+      try {
+        const got = await api('POST', '/api/mail/assist', { mode, instruction: ask.value.trim(), subject: form.subject.value, to: form.to.value, draft: await draftWords(), threadId: thread?.id });
+        before = editor.html();
+        const sig = await (mailSignature ?? Promise.resolve('')).catch(() => '');
+        editor.set(`<div>${asText(got.body)}</div><div><br></div>${sig ? `<div>${asHtml(sig)}</div>` : ''}${quoted}`);
+        if (!form.subject.value.trim() && got.subject) form.subject.value = got.subject;
+        undo.hidden = false;
+        status.textContent = 'Check it, then Send.';
+      } catch (err) {
+        status.textContent = '';
+        toast(err.message);
+      } finally {
+        buttons.forEach((b) => { b.disabled = false; });
+        button.classList.remove('busy');
+      }
+    };
+    const aiButton = (mode, words, cls = '') => el('button', { type: 'button', class: `ai-chip ${cls}`.trim(), onclick: (e) => assist(mode, e.currentTarget) }, words);
+    const aiPanel = el('div', { class: 'ai-panel', hidden: true },
+      ask,
+      el('div', { class: 'ai-row' },
+        aiButton('write', thread ? 'Write reply' : 'Write', 'primary'),
+        aiButton('improve', 'Improve'), aiButton('shorter', 'Shorter'), aiButton('formal', 'Formal'), aiButton('friendly', 'Friendly'),
+        undo, status));
+    const aiToggle = el('button', { type: 'button', class: 'ai-toggle', 'aria-expanded': 'false', onclick: (e) => {
+      aiPanel.hidden = !aiPanel.hidden;
+      e.currentTarget.setAttribute('aria-expanded', String(!aiPanel.hidden));
+      if (!aiPanel.hidden) ask.focus();
+    } }, icon('spark'), el('span', {}, 'AI help'));
     const body = () => ({ ...Object.fromEntries(new FormData(form)), text: editor.text(), html: editor.html(), threadId: thread?.id, draftId, files: files.map(({ name, mime, base64 }) => ({ name, mime, base64 })) });
     const more = el('div', { class: 'mail-more-fields', hidden: !(m.cc || m.bcc) }, input('cc', 'Cc', { value: m.cc ?? '', maxlength: 600 }), input('bcc', 'Bcc', { value: m.bcc ?? '', maxlength: 600 }));
     const form = el(
@@ -11656,6 +11708,8 @@ function mailCard(path, subject = '', opts = {}) {
             if (!data.text) { toast('Write a message.'); return; }
             const sent = await api('POST', sendAt, { ...data, forward: m.forward ? { threadId: m.forward.threadId, messageId: m.forward.messageId } : undefined });
             toast('Sent');
+            // From the New e-mail page, the sent conversation opens as its own page (its header then says Mail).
+            if (opts.compose && !thread) return go(`#/mail/${encodeURIComponent(sent.threadId)}`);
             await open(sent.threadId);
           });
         },
@@ -11663,7 +11717,7 @@ function mailCard(path, subject = '', opts = {}) {
       el('div', { class: 'mail-to' }, input('to', 'To', { value: (m.to ?? []).join(', '), required: true, maxlength: 600 }), el('button', { type: 'button', class: 'mail-ccbcc', hidden: !more.hidden, onclick: (e) => { more.hidden = false; e.currentTarget.hidden = true; form.cc.focus(); } }, 'Cc Bcc')),
       more,
       input('subject', 'Subject', { value: m.subject ?? '', required: true, maxlength: 250 }),
-      el('div', { class: 'mail-field' }, el('span', {}, 'Message'), editor.node),
+      el('div', { class: 'mail-field' }, el('div', { class: 'mail-field-head' }, el('span', {}, 'Message'), aiToggle), aiPanel, editor.node),
       chips,
       el(
         'div',
@@ -11687,6 +11741,7 @@ function mailCard(path, subject = '', opts = {}) {
     );
     card.classList.remove('mail-conv');
     card.replaceChildren(form);
+    for (const name of ['to', 'cc', 'bcc']) addressSuggest(form[name]);
     if (!(m.to ?? []).length) form.to.focus(); else if (!m.subject) form.subject.focus(); else setTimeout(() => editor.focus(), 300);
     // The person's signature goes at the foot, two lines down, with the cursor left at the top to
     // write above it. A draft being carried on already has whatever it was given.
@@ -11695,7 +11750,7 @@ function mailCard(path, subject = '', opts = {}) {
     mailSignature.then((sig) => {
       // Only while nothing has been written yet.
       if (!sig || !form.isConnected || editor.html() !== blank) return;
-      editor.set(`<div><br></div><div><br></div><div>${asHtml(sig)}</div>${quoted}`);
+      editor.set(`${lead}<div><br></div><div><br></div><div>${asHtml(sig)}</div>${quoted}`);
     });
   };
   const re = (subject) => (/^re:/i.test(subject) ? subject : `Re: ${subject}`);
@@ -11819,7 +11874,7 @@ function mailCard(path, subject = '', opts = {}) {
       ].filter(Boolean)));
     card.removeAttribute('aria-busy');
   }
-  const start = () => (opts.thread ? open(opts.thread) : opts.compose ? (card.removeAttribute('aria-busy'), write({ subject, to: opts.start?.to, html: opts.start?.body ? `<div>${asText(opts.start.body)}</div><div><br></div>` : undefined })) : list());
+  const start = () => (opts.thread ? open(opts.thread) : opts.compose ? (card.removeAttribute('aria-busy'), write({ subject, to: opts.start?.to, text: opts.start?.body || undefined })) : list());
   const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); start(); } });
   seen.observe(card);
   return card;
@@ -12128,6 +12183,57 @@ async function mailScreen(me, id) {
   mailTimer = setInterval(() => { if (list.isConnected) sync(); else clearInterval(mailTimer); }, 60000);
 }
 
+/**
+ * Gmail-style suggestions under an address box (To, Cc, Bcc) as the person types (owner, 2026-12-17): clients,
+ * client PMs, coordinators, subcontractors, team and people already mailed (GET /api/mail/contacts). Works on the
+ * last address in a comma-separated list. Arrow keys move, Enter or Tab picks, Escape closes; a tap picks.
+ */
+function addressSuggest(input) {
+  const list = el('ul', { class: 'addr-list', role: 'listbox', hidden: true });
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute('autocomplete', 'off');
+  let items = [];
+  let active = -1;
+  let timer = null;
+  let asked = 0;
+  const part = () => { const v = input.value; const i = Math.max(v.lastIndexOf(','), v.lastIndexOf(';')); return { head: v.slice(0, i + 1), word: v.slice(i + 1).trim() }; };
+  const close = () => { list.hidden = true; items = []; active = -1; input.setAttribute('aria-expanded', 'false'); };
+  const pick = (c) => { const { head } = part(); input.value = `${head ? `${head.trimEnd()} ` : ''}${c.email}, `; close(); input.focus(); };
+  const draw = () => {
+    list.replaceChildren(...items.map((c, i) => el('li', { role: 'option', class: i === active ? 'on' : '', 'aria-selected': String(i === active),
+      // mousedown, not click: the box would lose focus (and the list close) before a click lands.
+      onmousedown: (e) => { e.preventDefault(); pick(c); } },
+    el('span', { class: 'addr-av', 'aria-hidden': 'true' }, (c.name || c.email).slice(0, 1).toUpperCase()),
+    el('span', { class: 'addr-words' }, el('b', {}, c.name || c.email), el('small', {}, c.name ? `${c.email} · ${c.from}` : c.from)))));
+    list.hidden = items.length === 0;
+    input.setAttribute('aria-expanded', String(!list.hidden));
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const { word } = part();
+    if (!word) return close();
+    timer = setTimeout(async () => {
+      const mine = ++asked;
+      const got = await api('GET', `/api/mail/contacts?q=${encodeURIComponent(word)}`).catch(() => ({ contacts: [] }));
+      if (mine !== asked || part().word !== word) return;
+      items = got.contacts ?? [];
+      active = items.length > 0 ? 0 : -1;
+      draw();
+    }, 150);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (list.hidden || items.length === 0) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); active = (active + 1) % items.length; draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); active = (active - 1 + items.length) % items.length; draw(); }
+    else if ((e.key === 'Enter' || e.key === 'Tab') && active >= 0) { e.preventDefault(); pick(items[active]); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  });
+  input.addEventListener('blur', () => setTimeout(close, 150));
+  input.after(list);
+}
+
 /** One conversation of the Mail section (or a new message for #/mail/new), with its actions. */
 async function mailThreadScreen(me, id) {
   const back = () => go('#/mail');
@@ -12135,7 +12241,7 @@ async function mailThreadScreen(me, id) {
     // An e-mail button elsewhere (mailHref) fills in who it goes to, the subject and the text.
     const q = new URLSearchParams(id.slice(4));
     const start = { to: q.get('to') ? [q.get('to')] : [], body: q.get('body') ?? '' };
-    return show(header('New e-mail', me, { href: '#/mail', label: 'Mail' }), nav('mail'), el('main', { class: 'main narrow' }, mailCard('/api/mail', q.get('subject') ?? '', { sendPath: '/api/mail/send', readPath: '/api/mail/threads', compose: true, start, onBack: back })));
+    return show(header('New e-mail', me, { href: '#/mail', label: 'Mail' }), nav('mail'), el('main', { class: 'main mail-write' }, mailCard('/api/mail', q.get('subject') ?? '', { sendPath: '/api/mail/send', readPath: '/api/mail/threads', compose: true, start, onBack: back })));
   }
   const actions = el('div', { class: 'mail-actions', role: 'toolbar', 'aria-label': 'Conversation actions' });
   // Jobs for the "file under a job" picker; an empty list just leaves the picker out.

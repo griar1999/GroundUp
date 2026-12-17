@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { freshDb, testApp, person } from './helpers.mjs';
 import { createConnectors } from '../src/services/connections.js';
 import { withSystem } from '../src/db/tenant.js';
+import { createReader } from '../src/services/receipts.js';
 
 const KEY = Buffer.from(new Uint8Array(32).fill(7)).toString('base64');
 const b64url = (text) => Buffer.from(text, 'utf8').toString('base64url');
@@ -63,11 +64,11 @@ function fakeGmail() {
   return g;
 }
 
-async function setup() {
+async function setup(extra = {}) {
   const g = fakeGmail();
   const db = await freshDb();
   const connectors = createConnectors({ CONNECTIONS_KEY: KEY, GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret' }, g.fetch);
-  const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam'), carl: person('carl') }, { connectors });
+  const { app, call } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam'), carl: person('carl') }, { connectors, ...extra });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   for (const [who, role] of [['pam', 'pm'], ['carl', 'crew']]) {
@@ -306,4 +307,51 @@ test('the full text finds the job, and files that came with it go into the job o
   assert.equal((await call('alice', 'GET', '/api/mail?folder=all')).body.threads.find((t) => t.id === 'b2').projectId, job.id);
   const now = (await call('alice', 'GET', `/api/projects/${job.id}/files`)).body;
   assert.deepEqual((Array.isArray(now) ? now : now.files).map((f) => f.fileName).sort(), ['photo-sheet.pdf', 'schedule.pdf']);
+});
+
+test('the AI helper writes from what the e-mail needs, and only for people with Mail', async () => {
+  const asked = [];
+  const fakeApi = async (url, init) => {
+    asked.push(JSON.parse(init.body));
+    const text = JSON.stringify({ subject: 'Permit status', body: 'Hello Eddie,\n\nCould you send the permit status?\n\n\n\nThank you,' });
+    return new Response(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const { call, connect, syncAll } = await setup({ reader: createReader({ ANTHROPIC_API_KEY: 'test-key' }, fakeApi) });
+  await connect('alice');
+  await syncAll('alice');
+  const wrote = await call('alice', 'POST', '/api/mail/assist', { mode: 'write', instruction: 'ask for the permit status', to: 'eddie@example.com', subject: '' });
+  assert.equal(wrote.status, 200);
+  assert.deepEqual(wrote.body, { subject: 'Permit status', body: 'Hello Eddie,\n\nCould you send the permit status?\n\nThank you,' });
+  const first = asked[0];
+  assert.equal(first.model, 'claude-opus-5-5');
+  assert.match(first.system, /Alpha Builders/);
+  assert.match(first.system, /never write a name/);
+  const prompt = first.messages[0].content.map((c) => c.text ?? '').join('');
+  assert.match(prompt, /ask for the permit status/);
+  assert.match(prompt, /To: eddie@example\.com/);
+  assert.equal(first.messages[0].content.some((c) => c.type === 'image' || c.type === 'document'), false, 'words only');
+  // A reply carries the conversation; reworking needs words to rework; quoted mail in the draft is cut.
+  await call('alice', 'POST', '/api/mail/assist', { mode: 'improve', draft: 'pls send permit\n\nOn Mon, Dec 7, 2026 at 9:00 AM Eddie <eddie@example.com> wrote:\n> secret old text', threadId: 't1' });
+  const second = asked[1].messages[0].content.map((c) => c.text ?? '').join('');
+  assert.match(second, /Perfect, thank you/);
+  assert.match(second, /pls send permit/);
+  assert.doesNotMatch(second, /secret old text/);
+  assert.equal((await call('alice', 'POST', '/api/mail/assist', { mode: 'shorter', draft: '' })).status, 400);
+  assert.equal((await call('alice', 'POST', '/api/mail/assist', { mode: 'nonsense', draft: 'x' })).status, 400);
+  assert.equal((await call('carl', 'POST', '/api/mail/assist', { mode: 'write', instruction: 'x' })).status, 403);
+  assert.equal(asked.length, 2);
+});
+
+test('address suggestions come from the company\'s people and the person\'s own mail', async () => {
+  const { call, connect, syncAll } = await setup();
+  await connect('alice');
+  await syncAll('alice');
+  await call('alice', 'POST', '/api/clients', { name: 'Eddington Retail', email: 'ap@eddington.example.com' });
+  const ed = (await call('alice', 'GET', '/api/mail/contacts?q=ed')).body.contacts;
+  assert.deepEqual(ed.map((c) => [c.email, c.from]), [['ap@eddington.example.com', 'Client'], ['eddie@example.com', 'Mail']]);
+  assert.equal(ed[0].name, 'Eddington Retail');
+  assert.deepEqual((await call('alice', 'GET', '/api/mail/contacts?q=')).body.contacts, []);
+  // Another company sees neither alice's client nor her mail.
+  assert.deepEqual((await call('bob', 'GET', '/api/mail/contacts?q=ed')).body.contacts, []);
+  assert.equal((await call('carl', 'GET', '/api/mail/contacts?q=ed')).status, 403);
 });

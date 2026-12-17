@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, testApp, person } from './helpers.mjs';
-import { feetInches, parseLength, measure } from '../public/plan-viewer.js';
+import { feetInches, parseLength, measure, cloudPath, thin } from '../public/plan-viewer.js';
 
 test('lengths read and shown in feet and inches; areas in square feet; counts', () => {
   assert.equal(feetInches(12.5), "12' 6\"");
@@ -84,4 +84,30 @@ test('questions about the plans: a sheet picture or the whole set to the reader,
   assert.equal((await call('carl', 'POST', `/api/files/${plan.id}/ask`, { question: 'x', imageBase64: jpeg })).status, 403, 'crew do not ask (each question costs money)');
   assert.equal((await call('bob', 'POST', `/api/files/${plan.id}/ask`, { question: 'x', imageBase64: jpeg })).status, 404, 'not another company\'s plans');
   assert.equal(asked.length, 2);
+});
+
+test('markup drawings: pen, highlighter, box, circle, arrow, cloud and notes keep their colour; nothing else gets in', async () => {
+  const { call, upload } = await setup();
+  const plan = await upload('A2.1 Reflected ceiling.pdf', new TextEncoder().encode('%PDF-1.4 plan'));
+  const marks = [
+    { kind: 'pen', points: [[1, 1], [5, 6], [9, 4]], color: '#2b7de9' },
+    { kind: 'highlight', points: [[0, 0], [40, 0]], color: '#f5c518' },
+    { kind: 'box', points: [[10, 10], [60, 40]], color: '#e5484d' },
+    { kind: 'ellipse', points: [[10, 10], [60, 40]] },
+    { kind: 'arrow', points: [[0, 0], [30, 30]], color: 'red; background:url(x)' },
+    { kind: 'cloud', points: [[100, 100], [200, 150]], color: '#2f9e44' },
+    { kind: 'text', points: [[50, 50]], label: '  Relocate   this diffuser ', color: '#1f2328' },
+  ];
+  const saved = await call('alice', 'PUT', `/api/files/${plan.id}/sheets/1`, { pointsPerFoot: 18, scaleLabel: 'x', marks });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const out = saved.body.marks;
+  assert.deepEqual(out.map((m) => [m.kind, m.color ?? null]), [['pen', '#2b7de9'], ['highlight', '#f5c518'], ['box', '#e5484d'], ['ellipse', null], ['arrow', null], ['cloud', '#2f9e44'], ['text', '#1f2328']], 'only a known colour is kept');
+  assert.equal(out[6].label, 'Relocate this diffuser');
+  assert.equal((await call('alice', 'PUT', `/api/files/${plan.id}/sheets/1`, { marks: [{ kind: 'text', points: [[1, 1]], label: '   ' }] })).status, 400, 'a note needs words');
+  assert.equal((await call('alice', 'PUT', `/api/files/${plan.id}/sheets/1`, { marks: [{ kind: 'box', points: [[1, 1]] }] })).status, 400, 'a box needs two corners');
+  assert.equal(measure(marks[2], 18), '', 'drawings measure nothing');
+  assert.match(cloudPath([[0, 0], [100, 40]]), /^M0,0( A[\d.]+,[\d.]+ 0 0 1 [\d.]+,[\d.]+)+ Z$/);
+  const long = Array.from({ length: 900 }, (_, i) => [i, i]);
+  const cut = thin(long);
+  assert.equal(cut.length, 200); assert.deepEqual(cut[0], [0, 0]); assert.deepEqual(cut[199], [899, 899]);
 });

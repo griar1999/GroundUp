@@ -150,11 +150,20 @@ export async function overview(tx, month) {
     `SELECT s.id, a.name AS "accountName", a.kind, s.closed_at IS NOT NULL AS closed,
             count(l.id)::int AS lines, count(l.id) FILTER (WHERE NOT ${SETTLED})::int AS open,
             count(l.id) FILTER (WHERE l.check_id IS NOT NULL OR l.qb_payment_id IS NOT NULL)::int AS matched,
-            count(l.id) FILTER (WHERE l.qb_payment_id IS NULL AND ${SETTLED})::int AS "notInBooks"
+            count(l.id) FILTER (WHERE l.qb_payment_id IS NULL AND ${SETTLED})::int AS "notInBooks",
+            s.opening_cents::float8 AS "openingCents", s.closing_cents::float8 AS "closingCents",
+            COALESCE(sum(l.amount_cents), 0)::float8 AS "netCents", to_char(max(l.txn_date), 'YYYY-MM-DD') AS "lastDay"
        FROM recon_statements s JOIN recon_accounts a ON a.id = s.account_id LEFT JOIN recon_lines l ON l.statement_id = s.id
       WHERE s.month = $1 GROUP BY s.id, a.name, a.kind ORDER BY a.kind, lower(a.name)`,
     [first],
   )).rows;
+  // The balance shown on each statement's row (owner, 2026-12-18: "Show Daily Balance here, like tobi"): the
+  // statement's closing balance, or its opening balance plus every line (a statement is only saved when opening plus
+  // its lines equals closing, addStatement). Null when the statement came with neither balance. Cents.
+  for (const st of statements) {
+    st.balanceCents = st.closingCents ?? (st.openingCents == null ? null : st.openingCents + st.netCents);
+    delete st.netCents;
+  }
   // A check is outstanding until a statement line clears it. Only real check numbers: the register also holds "ACH" and the like.
   const outstanding = (await tx.query(
     `SELECT c.id, c.check_number AS "checkNumber", c.payee, to_char(c.check_date, 'YYYY-MM-DD') AS "checkDate", c.amount_cents::float8 AS "amountCents", p.name AS "projectName"

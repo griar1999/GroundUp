@@ -764,6 +764,8 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     clientEmail: body.clientEmail,
     clientPmEmail: body.clientPmEmail,
     coordinatorName: body.coordinatorName,
+    // The client's Corp/Mailing address typed on the job form; saved on the client (clients.js saveJobClientAddress).
+    mailingAddress: body.mailingAddress,
     groupId: body.groupId,
     phaseId: body.phaseId,
     typeId: body.typeId,

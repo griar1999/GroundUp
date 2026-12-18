@@ -2714,3 +2714,28 @@ a.mr-chip { text-decoration: none; }
 .pv-stampbtn[aria-pressed="true"] { border-color: #f47722; box-shadow: 0 0 0 2px #f47722; }
 .pv-stampbtn:focus-visible { outline: 2px solid #f9a868; outline-offset: 2px; }
 .pv-stampbtn img { max-width: 100%; max-height: 100%; }
+.inv-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+
+/* Other jobs beside a job's page (jobRail). From 1100px a list down the left, between the menu and the job; below
+   that the job's name in the header opens the same list in a sheet. */
+.title-menu { display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 44px; max-width: 100%; padding: 0 var(--sp-1); border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.title-menu span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title-menu svg { flex: none; width: 18px; height: 18px; color: var(--muted); }
+.job-rail { display: none; }
+.jr-search { width: 100%; min-height: 44px; }
+.jr-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+.jr-row { display: flex; flex-direction: column; justify-content: center; min-height: 48px; padding: var(--sp-1) var(--sp-2); border-radius: 10px; color: inherit; text-decoration: none; }
+.jr-row b { font-weight: 600; overflow-wrap: anywhere; }
+.jr-row small { color: var(--muted); font-size: 13px; }
+.jr-row:hover { background: var(--soft); }
+.jr-row.cur { background: var(--soft); box-shadow: inset 3px 0 0 var(--action); }
+.jr-none { padding: var(--sp-2); }
+.jr-sheet .jr-body { display: grid; gap: var(--sp-2); }
+.jr-sheet .jr-list { max-height: calc(80vh - 120px); }
+@media (min-width: 1100px) {
+  body:has(.job-rail) { padding-left: 440px; }
+  body:has(.job-rail) .header { margin-left: -440px; }
+  .job-rail { display: flex; flex-direction: column; gap: var(--sp-2); position: fixed; z-index: 19; top: 0; bottom: 0; left: 200px; width: 240px; padding: 80px var(--sp-2) var(--sp-2); background: var(--surface); border-right: 1px solid var(--border); }
+  .title-menu svg { display: none; }
+}
+.daily-bal { max-height: 360px; overflow-y: auto; }

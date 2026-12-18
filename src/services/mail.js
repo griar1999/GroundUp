@@ -14,7 +14,8 @@
 //     connected Gmail; nobody reaches a colleague's mailbox through Metivo.
 //   * Only what belongs to the screen is asked for: a profile's conversations
 //     are those to or from the addresses on that profile; a job's are those
-//     whose subject names the job. A conversation is opened or answered only
+//     with its client's people across all the client's jobs, or whose subject
+//     names the job. A conversation is opened or answered only
 //     after checking it belongs there, so these routes cannot be used to
 //     browse the rest of the mailbox.
 //   * A message's own formatting (its HTML) is never put into Metivo's pages.
@@ -36,6 +37,9 @@ import { recordAudit } from './audit.js';
 
 const MAX_THREADS = 20;
 const MAX_RECIPIENTS = 10;
+// The most addresses one screen searches by (a job's client side across all its jobs); each adds three terms to the
+// Gmail search, which stays well inside its length limit at this size.
+const MAX_SEARCH_ADDRESSES = 25;
 // What an address may look like before it goes into a Gmail search or a header: no spaces,
 // quotes, brackets or search operators, so a stored or typed address can never widen a search
 // or add a header.
@@ -78,25 +82,44 @@ async function scopeOf(db, ctx, kind, id) {
       return { addresses, to: addresses.slice(0, 1), jobs: (await tx.query('SELECT id, name FROM projects WHERE client_id = $1', [id])).rows };
     }
     const job = (await tx.query(
-      `SELECT p.id, p.name, p.client_email AS "clientEmail", (SELECT k.email FROM coordinators k WHERE k.id = p.coordinator_id) AS "coordinatorEmail" FROM projects p WHERE p.id = $1`,
+      `SELECT p.id, p.name, p.client_id AS "clientId", p.client_email AS "clientEmail", p.client_pm_email AS "pmEmail",
+              (SELECT k.email FROM coordinators k WHERE k.id = p.coordinator_id) AS "coordinatorEmail" FROM projects p WHERE p.id = $1`,
       [id],
     )).rows[0];
     if (!job) throw new HttpError(404, 'project_not_found');
+    // A job's E-mail tab shows all the conversation with its client, across every job of that client (owner,
+    // 2026-12-18: "All communication ... between all the jobs ... based on the client's email, PM's and PC's email
+    // related to all jobs for this client"): mail to or from the client's own addresses (profile, billing, contacts)
+    // and each of its jobs' client e-mail, client PM and coordinator, plus mail whose subject names this job. A job
+    // with no client record uses its own people. Each conversation is tied to the job its subject names.
+    const jobs = job.clientId ? (await tx.query(
+      `SELECT p.id, p.name, p.client_email AS "clientEmail", p.client_pm_email AS "pmEmail",
+              (SELECT k.email FROM coordinators k WHERE k.id = p.coordinator_id) AS "coordinatorEmail"
+         FROM projects p WHERE p.client_id = $1 ORDER BY p.created_at DESC`,
+      [job.clientId],
+    )).rows : [job];
+    const client = job.clientId ? (await tx.query('SELECT email, billing_email AS "billingEmail" FROM clients WHERE id = $1', [job.clientId])).rows[0] : null;
+    const contacts = job.clientId ? (await tx.query('SELECT email FROM client_contacts WHERE client_id = $1 ORDER BY created_at', [job.clientId])).rows : [];
+    // This job's own people come first, so they are kept when the list is cut to the search's size.
+    const addresses = plainAddresses([
+      job.clientEmail, job.pmEmail, job.coordinatorEmail, client?.email, client?.billingEmail, ...contacts.map((k) => k.email),
+      ...jobs.flatMap((j) => [j.clientEmail, j.pmEmail, j.coordinatorEmail]),
+    ]).slice(0, MAX_SEARCH_ADDRESSES);
     // A new message from a job goes to its coordinator first, else its client.
-    return { jobName: job.name, to: plainAddresses([job.coordinatorEmail || job.clientEmail]), jobs: [{ id: job.id, name: job.name }] };
+    return { jobName: job.name, addresses, to: plainAddresses([job.coordinatorEmail || job.clientEmail]), jobs: jobs.map((j) => ({ id: j.id, name: j.name })) };
   });
 }
 
 /** The Gmail search for a screen, or null when there is nothing to search by. */
 function searchFor(scope) {
-  if (scope.addresses) {
-    if (scope.addresses.length === 0) return null;
-    // Braces mean "any of" in Gmail's search.
-    return `{${scope.addresses.flatMap((a) => [`from:${a}`, `to:${a}`, `cc:${a}`]).join(' ')}}`;
+  // Braces mean "any of" in Gmail's search: any of the addresses, or (a job) its name in the subject.
+  const terms = (scope.addresses ?? []).flatMap((a) => [`from:${a}`, `to:${a}`, `cc:${a}`]);
+  if (scope.jobName) {
+    // Only letters, digits, spaces and a few marks of the job's name go into the search.
+    const name = scope.jobName.replace(/[^\p{L}\p{N} .#&'-]/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (name.length >= 3) terms.push(`subject:"${name.replace(/'/g, ' ')}"`);
   }
-  // Only letters, digits, spaces and a few marks of the job's name go into the search.
-  const name = scope.jobName.replace(/[^\p{L}\p{N} .#&'-]/gu, ' ').replace(/\s+/g, ' ').trim();
-  return name.length >= 3 ? `subject:"${name.replace(/'/g, ' ')}"` : null;
+  return terms.length === 0 ? null : `{${terms.join(' ')}}`;
 }
 
 // Files that may open in the browser; anything else is a download.
@@ -210,8 +233,8 @@ export function safeHtml(html, max = 200000) {
 function belongs(scope, messages) {
   if (messages.length === 0) return false;
   if (scope.all) return true;
-  if (scope.addresses) return messages.some((m) => [m.from, m.to, m.cc].flatMap(addressesIn).some((a) => scope.addresses.includes(a)));
-  return messages.some((m) => lower(m.subject).includes(lower(scope.jobName)));
+  if (scope.addresses?.length && messages.some((m) => [m.from, m.to, m.cc].flatMap(addressesIn).some((a) => scope.addresses.includes(a)))) return true;
+  return Boolean(scope.jobName) && messages.some((m) => lower(m.subject).includes(lower(scope.jobName)));
 }
 
 /**

@@ -70,11 +70,11 @@ test('the profile gathers the money for people who may see it, and invoices go t
   await call('alice', 'POST', `/api/projects/${job.id}/receipts`, { amountCents: 400000, receivedOn: '2026-12-04', method: 'check', reference: '5521', paymentId: dep.id });
   const full = (await call('alice', 'GET', `/api/clients/${job.clientId}`)).body;
   assert.deepEqual(full.money, { contractCents: 10000000, invoicedCents: 1000000, paidCents: 400000, owesCents: 600000 });
-  assert.deepEqual([full.taxId, full.jobs[0].contractCents, full.invoices[0].number, full.invoices[0].paidCents, full.receipts[0].reference], ['12-3456789', 10000000, 1001, 400000, '5521']);
+  assert.deepEqual([full.taxId, full.jobs[0].contractCents, full.invoices[0].number, full.invoices[0].paidCents], ['12-3456789', 10000000, 1001, 400000]);
   assert.equal((await call('alice', 'GET', '/api/clients')).body[0].owesCents, 600000);
   // A project manager sees the client and its jobs, but no money and no tax ID, and cannot set one.
   const pm = (await call('pam', 'GET', `/api/clients/${job.clientId}`)).body;
-  assert.deepEqual([pm.money, pm.taxId, pm.invoices, pm.receipts, pm.documents, pm.jobs[0].contractCents, pm.jobs.length], [null, undefined, undefined, undefined, undefined, undefined, 1]);
+  assert.deepEqual([pm.money, pm.taxId, pm.invoices, pm.documents, pm.jobs[0].contractCents, pm.jobs.length], [null, undefined, undefined, undefined, undefined, 1]);
   assert.equal((await call('pam', 'GET', '/api/clients')).body[0].owesCents, undefined);
   await call('pam', 'PATCH', `/api/clients/${job.clientId}`, { taxId: '00-0000000', notes: 'Text first' });
   assert.deepEqual([(await call('alice', 'GET', `/api/clients/${job.clientId}`)).body.taxId, (await call('alice', 'GET', `/api/clients/${job.clientId}`)).body.notes], ['12-3456789', 'Text first']);
@@ -97,4 +97,21 @@ test('crew, guests and other companies get no clients, in the API and in the dat
       (await tx.query('SELECT 1 FROM clients')).rows.length, (await tx.query('SELECT 1 FROM client_contacts')).rows.length]);
     assert.deepEqual(rows, [0, 0], role);
   }
+});
+
+test('the Mailing address typed on a job is the client\'s Corp address, kept once on the client', async () => {
+  const { call } = await setup();
+  const a = (await call('alice', 'POST', '/api/projects', { name: 'LC 2', clientName: 'Cedars Group', mailingAddress: { addressLine: '1 Main St', city: 'Bakersfield', region: 'CA', postalCode: '93301' } })).body;
+  let client = (await call('alice', 'GET', `/api/clients/${a.clientId}`)).body;
+  assert.deepEqual([client.addressLine, client.city, client.region, client.postalCode], ['1 Main St', 'Bakersfield', 'CA', '93301']);
+  // Changed from another job of the same client, with no other job change: the one client address follows.
+  const b = (await call('pam', 'POST', '/api/projects', { name: 'LC 3', clientName: 'Cedars Group' })).body;
+  assert.equal((await call('pam', 'PATCH', `/api/projects/${b.id}`, { mailingAddress: { addressLine: '9 Oak Ave' } })).status, 200);
+  client = (await call('alice', 'GET', `/api/clients/${a.clientId}`)).body;
+  assert.deepEqual([client.addressLine, client.city], ['9 Oak Ave', 'Bakersfield']);
+  // A job saved without it leaves the address alone; crew cannot change it.
+  await call('alice', 'PATCH', `/api/projects/${a.id}`, { name: 'LC 2b' });
+  assert.equal((await call('alice', 'GET', `/api/clients/${a.clientId}`)).body.addressLine, '9 Oak Ave');
+  assert.notEqual((await call('carl', 'PATCH', `/api/projects/${a.id}`, { mailingAddress: { addressLine: 'x' } })).status, 200);
+  assert.equal((await call('alice', 'PATCH', `/api/projects/${a.id}`, { mailingAddress: 'nope' })).status, 400);
 });

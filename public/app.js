@@ -291,7 +291,8 @@ function header(pageName, me, back = null, tag = '', { titleMenu = null } = {}) 
         me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current?.companyId }, m.companyName)),
       ),
     // Inside a job the right side says where the job is at (its phase); elsewhere, whose company this is.
-    tag ? el('span', { class: 'head-tag' }, tag) : me && me.current && el('span', { class: many ? 'who phone-only' : 'who', title: me.current.companyName }, me.current.companyName),
+    // `tag` may be a ready-made element (a job's phase picker, phaseTag) or plain words.
+    tag instanceof Node ? tag : tag ? el('span', { class: 'head-tag' }, tag) : me && me.current && el('span', { class: many ? 'who phone-only' : 'who', title: me.current.companyName }, me.current.companyName),
     // Only the Tectura admin has this; the server checks again on every admin route.
     me?.admin && el('a', { class: 'icon-btn wide-only', href: '#/admin', 'aria-label': 'Tectura admin', title: 'Tectura admin' }, icon('shield')),
     // The installed desktop app has no browser reload button, and a mouse cannot
@@ -5452,6 +5453,34 @@ let jobLoaded = null;
  * (GET /api/projects?stage=), with their status. Picking one opens it on the tab already open here, so a Files
  * check across jobs stays on Files. Returns the side list and the function that opens the sheet.
  */
+// The job's phase in the page header, top right. People who may edit the job (projects.edit) tap it
+// to change the phase in place: a transparent select over the pill (.pick-over), which saves with
+// PATCH /api/projects/:id { phaseId } and redraws the job. Others see the phase as plain words.
+function phaseTag(job, labels, canEdit, reload) {
+  const current = labelById(labels, job.phaseId);
+  const options = ofKind(labels, 'phase');
+  if (!canEdit || options.length === 0) return current?.label ?? '';
+  const pick = el(
+    'select',
+    {
+      'aria-label': `Phase of ${job.name}`,
+      onchange: async () => {
+        try {
+          await api('PATCH', `/api/projects/${job.id}`, { phaseId: pick.value || null });
+          toast(`Phase: ${labelById(labels, pick.value)?.label ?? 'not set'}`);
+          reload();
+        } catch (err) {
+          pick.value = job.phaseId ?? '';
+          toast(err.message);
+        }
+      },
+    },
+    el('option', { value: '' }, 'No phase'),
+    byLabel(options).map((o) => el('option', { value: o.id, selected: o.id === job.phaseId }, o.label)),
+  );
+  return el('span', { class: 'head-tag phase-tag pick-over', title: `Phase: ${current?.label ?? 'not set'}` }, el('span', {}, current?.label ?? 'Set phase'), icon('chevDown'), pick);
+}
+
 function jobRail(job, statuses, tabKey) {
   const stage = job.stage === 'job' ? 'job' : job.stage === 'lost' ? 'lost' : 'bid';
   const loaded = api('GET', `/api/projects?stage=${stage}`).catch(() => []);
@@ -5606,7 +5635,7 @@ async function jobScreen(me, id, message, only = null) {
 
   const { rail, openList } = jobRail(job, statuses, tabKey);
   show(
-    header(job.name, me, job.stage === 'job' ? { href: '#/jobs', label: 'All jobs' } : { href: '#/bids', label: 'Bids' }, job.stage === 'job' ? labelById(statuses, job.phaseId)?.label ?? '' : job.stage === 'lost' ? 'Lost bid' : 'Bid', { titleMenu: openList }),
+    header(job.name, me, job.stage === 'job' ? { href: '#/jobs', label: 'All jobs' } : { href: '#/bids', label: 'Bids' }, job.stage === 'job' ? phaseTag(job, statuses, canEdit, reload) : job.stage === 'lost' ? 'Lost bid' : 'Bid', { titleMenu: openList }),
     nav(job.stage === 'job' ? 'jobs' : 'more'),
     rail,
     bidBanner(job, estimate?.estimate, canEdit, reload),

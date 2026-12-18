@@ -5478,7 +5478,7 @@ function phaseTag(job, labels, canEdit, reload) {
     el('option', { value: '' }, 'No phase'),
     byLabel(options).map((o) => el('option', { value: o.id, selected: o.id === job.phaseId }, o.label)),
   );
-  return el('span', { class: 'head-tag phase-tag pick-over', title: `Phase: ${current?.label ?? 'not set'}` }, el('span', {}, current?.label ?? 'Set phase'), icon('chevDown'), pick);
+  return el('span', { class: 'head-tag phase-tag pick-over', title: `Phase: ${current?.label ?? 'not set'}` }, el('span', {}, current?.label ?? 'Set phase'), pick);
 }
 
 function jobRail(job, statuses, tabKey) {

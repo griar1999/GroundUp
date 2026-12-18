@@ -1289,6 +1289,14 @@ input[type="search"] { border-color: transparent; border-radius: 14px; box-shado
 .db-tile b { margin-top: var(--sp-1); }
 .db-words { display: block; margin-top: var(--sp-1); font-size: 12.5px; color: var(--muted); }
 .head-tag { flex: 0 1 auto; min-width: 0; max-width: 45%; padding: var(--sp-1) var(--sp-2); border-radius: 999px; background: rgba(255, 255, 255, .16); color: #fff; font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The floating plus (Jobs: New job / Receipt; Bids: New bid). Lower right corner on every screen (owner, 2026-12-17,
+   for computer screens too). On a computer there is no bottom bar, so it sits 24px from the corner, and the page
+   gets room at its foot so the last row's icons can scroll clear of it. */
+@media (min-width: 900px) {
+  .icon-btn.fab { position: fixed; z-index: 15; right: 24px; bottom: 24px; width: 56px; height: 56px; box-shadow: 0 6px 16px rgba(249, 115, 22, .45); }
+  .icon-btn.fab svg { width: 26px; height: 26px; }
+  body .main:has(.fab), body:has(.menu) .main:has(.fab) { padding-bottom: 96px; }
+}
 @media (max-width: 899px) {
   .icon-btn.fab { position: fixed; z-index: 15; right: calc(16px + env(safe-area-inset-right)); bottom: calc(76px + env(safe-area-inset-bottom)); width: 56px; height: 56px; border-radius: 18px; box-shadow: 0 6px 16px rgba(249, 115, 22, .45); }
   .icon-btn.fab svg { width: 26px; height: 26px; }

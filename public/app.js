@@ -7796,6 +7796,13 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
   form.addEventListener('submit', async (e) => {
     if (e.submitter?.value !== 'save') return;
     e.preventDefault();
+    // The photo goes up with the receipt, which can take a while on a phone: the button says so and cannot be
+    // tapped twice (a second tap would add the cost twice).
+    const button = e.submitter;
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = 'Saving…';
+    problem.replaceChildren();
     try {
       const lines = read().filter((l) => l.description);
       if (lines.some((l) => l.unitCents == null)) throw new Error('Enter a price for every item.');
@@ -7821,7 +7828,11 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
       toast(said);
       await onSaved?.();
     } catch (err) {
+      button.disabled = false;
+      button.textContent = 'Save';
       problem.replaceChildren(notice(err.message, 'error'));
+      // The message is at the top of the sheet; bring it into view on a phone.
+      problem.scrollIntoView({ block: 'nearest' });
     }
   });
   sheet.addEventListener('close', () => { sheet.remove(); done(sheet.returnValue === 'saved'); });

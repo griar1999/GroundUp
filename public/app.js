@@ -11594,6 +11594,8 @@ async function reconcileScreen(me) {
             'a',
             { class: 'line', href: `#/reconcile/${s.id}` },
             el('span', { class: 'what' }, el('b', {}, s.accountName), el('span', {}, `${s.kind === 'card' ? 'Card' : 'Bank'} · ${s.lines} lines`)),
+            // The account's balance at the end of the statement (reconcile.js overview); each day's is on the statement.
+            s.balanceCents != null && el('span', { class: 'when amount' }, dollars(s.balanceCents), el('small', {}, s.lastDay ? `${day(s.lastDay)} balance` : 'Balance')),
             el('span', { class: s.closed ? 'chip ok' : s.open > 0 ? 'chip off' : 'chip' }, s.closed ? 'Closed' : s.open > 0 ? `${s.open} open` : 'Ready'),
           )], async () => {
             if (!confirm('Remove this statement?')) return;
@@ -11608,6 +11610,31 @@ async function reconcileScreen(me) {
         el('ul', { class: 'lines' }, data.outstanding.map((c) => el('li', { class: 'line' }, el('span', { class: 'what' }, el('b', {}, `#${c.checkNumber} · ${c.payee}`), el('span', {}, [day(c.checkDate), c.projectName].filter(Boolean).join(' · '))), el('span', { class: 'when amount' }, dollars(c.amountCents))))),
       ),
     ),
+  );
+}
+
+/**
+ * The account's balance at the end of each day of a statement (owner, 2026-12-18: "Show Daily Balance here, like
+ * tobi"), newest day first, with that day's change. Worked out from the statement itself: its opening balance plus
+ * each line in date order (a statement is only saved when opening plus its lines equals closing, so with only the
+ * closing balance the opening is closing less the lines). Nothing shows when the statement has neither balance.
+ * Amounts are cents, signed as on the statement.
+ */
+function dailyBalanceCard(s) {
+  const net = s.lines.reduce((total, l) => total + l.amountCents, 0);
+  const start = s.openingCents ?? (s.closingCents == null ? null : s.closingCents - net);
+  if (start == null || s.lines.length === 0) return null;
+  const byDay = new Map();
+  for (const l of s.lines) byDay.set(l.txnDate, (byDay.get(l.txnDate) ?? 0) + l.amountCents);
+  let running = start;
+  const days = [...byDay].sort(([x], [y]) => x.localeCompare(y)).map(([date, change]) => { running += change; return { date, change, balance: running }; }).reverse();
+  return el(
+    'section',
+    { class: 'card', 'aria-label': 'Daily balance' },
+    el('div', { class: 'row' }, el('h2', {}, 'Daily balance'), el('span', { class: 'spacer' }), el('span', { class: 'meta' }, `Opening ${dollars(start)}`)),
+    el('ul', { class: 'lines daily-bal' }, days.map((d) => el('li', { class: 'line' },
+      el('span', { class: 'what' }, el('b', {}, day(d.date)), el('span', {}, `${d.change >= 0 ? '+' : '−'}${dollars(Math.abs(d.change))} that day`)),
+      el('span', { class: 'when amount' }, dollars(d.balance))))),
   );
 }
 
@@ -11752,6 +11779,7 @@ async function statementScreen(me, id) {
       ),
       problem,
       el('datalist', { id: 'recon-categories' }, categories.map((c) => el('option', { value: c }))),
+      dailyBalanceCard(s),
       el('section', { class: 'card', 'aria-label': 'Lines' }, list.length === 0 ? el('span', { class: 'meta' }, 'None') : el('ul', { class: 'lines' }, list.map(lineCard))),
       el('span', { class: 'meta' }, [new Date(Number(s.month.slice(0, 4)), Number(s.month.slice(5)) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), s.openingCents !== null && `Opening ${dollars(s.openingCents)}`, s.closingCents !== null && `Closing ${dollars(s.closingCents)}`].filter(Boolean).join(' · ')),
     ),

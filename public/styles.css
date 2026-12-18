@@ -2738,3 +2738,4 @@ a.mr-chip { text-decoration: none; }
   .job-rail { display: flex; flex-direction: column; gap: var(--sp-2); position: fixed; z-index: 19; top: 0; bottom: 0; left: 200px; width: 240px; padding: 80px var(--sp-2) var(--sp-2); background: var(--surface); border-right: 1px solid var(--border); }
   .title-menu svg { display: none; }
 }
+.daily-bal { max-height: 360px; overflow-y: auto; }

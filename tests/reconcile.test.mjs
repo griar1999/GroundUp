@@ -81,6 +81,8 @@ test('upload, match, decide, close', async () => {
   let o = (await call('alice', 'GET', '/api/reconcile?month=2026-11')).body;
   assert.deepEqual(o.totals, { lines: 5, matched: 2, open: 3, notInBooks: 0, outstandingCount: 1, outstandingCents: 123000 });
   assert.deepEqual(o.outstanding.map((c) => c.checkNumber), ['2294']);
+  // Each statement row carries the account's balance at the end of the statement, and the day of its last line.
+  assert.deepEqual([o.statements[0].balanceCents, typeof o.statements[0].lastDay], [1000000 + rows.reduce((sum, r) => sum + r.amountCents, 0), 'string']);
   assert.equal((await call('alice', 'POST', `${at}/close`)).status, 409);
 
   // A person settles the rest. A payment that does not fit, or is used, is refused.

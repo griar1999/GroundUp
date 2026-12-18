@@ -4,9 +4,9 @@
 // totals, invoices, payments received and documents across those jobs), and
 // the link from a job to its client.
 // Serves /api/clients in src/app.js and the Clients screens in public/app.js;
-// linkJobClient is called by src/services/projects.js when a job is saved.
+// linkJobClient and saveJobClientAddress are called by src/services/projects.js when a job is saved.
 // Reads/writes: clients, client_contacts, projects.client_id, audit_log.
-// Reads: projects, project_money, project_payments, payment_receipts,
+// Reads: projects, project_money, project_payments, qb_invoices,
 // invoices, documents, estimates. A client can be archived (0038): hidden from
 // the list and the job form, history kept. Schema and access rules: db/migrations/0024_clients.sql.
 //
@@ -77,6 +77,7 @@ export async function getClient(tx, ctx, id) {
   const jobs = (await tx.query(
     `SELECT p.id, p.name, p.job_number AS "jobNumber", p.archived_at IS NOT NULL AS archived,
             (SELECT s.label FROM status_options s WHERE s.id = p.phase_id) AS phase,
+            (SELECT s.label FROM status_options s WHERE s.id = p.group_id) AS status,
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS steps,
             (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id AND t.is_done) AS "stepsDone"
        FROM projects p WHERE p.client_id = $1 ORDER BY p.created_at DESC`,
@@ -93,16 +94,24 @@ export async function getClient(tx, ctx, id) {
             COALESCE(sum(pp.paid_cents), 0)::float8 AS "paidCents",
             COALESCE(sum(pp.amount_cents - pp.paid_cents) FILTER (WHERE pp.billed_on IS NOT NULL), 0)::float8 AS "owesCents"
        FROM project_payments pp JOIN projects p ON p.id = pp.project_id WHERE p.client_id = $1`);
+  // Every invoice of the client's jobs: one payment line's invoice, or the whole-job invoice (no payment line, 0045).
+  // A whole-job invoice's figures follow src/services/invoices.js figures(): its amount is the contract amount (or the
+  // payment lines added up when there is none), and paid is what the job's lines record or what QuickBooks received,
+  // whichever is larger (never both added), capped at the amount. Cents throughout.
   const invoices = await one(
     `SELECT i.id, i.number, i.status, to_char(i.issued_on, 'YYYY-MM-DD') AS "issuedOn", i.project_id AS "projectId", p.name AS "jobName",
-            pp.title, pp.amount_cents::float8 AS "amountCents", pp.paid_cents::float8 AS "paidCents"
-       FROM invoices i JOIN project_payments pp ON pp.id = i.payment_id JOIN projects p ON p.id = i.project_id
+            COALESCE(pp.title, 'Whole job') AS title, x.amount AS "amountCents", LEAST(x.amount, x.paid) AS "paidCents"
+       FROM invoices i JOIN projects p ON p.id = i.project_id
+       LEFT JOIN project_payments pp ON pp.id = i.payment_id
+       CROSS JOIN LATERAL (
+         SELECT CASE WHEN i.payment_id IS NOT NULL THEN pp.amount_cents::float8
+                     ELSE COALESCE((SELECT m.contract_amount_cents FROM project_money m WHERE m.project_id = i.project_id),
+                                   (SELECT sum(l.amount_cents) FROM project_payments l WHERE l.project_id = i.project_id), 0)::float8 END AS amount,
+                CASE WHEN i.payment_id IS NOT NULL THEN pp.paid_cents::float8
+                     ELSE GREATEST((SELECT COALESCE(sum(l.paid_cents), 0) FROM project_payments l WHERE l.project_id = i.project_id),
+                                   (SELECT COALESCE(sum(q.total_cents - q.balance_cents), 0) FROM qb_invoices q WHERE q.project_id = i.project_id))::float8 END AS paid
+       ) x
       WHERE p.client_id = $1 ORDER BY i.number DESC`);
-  const receipts = await one(
-    `SELECT r.id, r.amount_cents::float8 AS "amountCents", to_char(r.received_on, 'YYYY-MM-DD') AS "receivedOn", r.method, r.reference,
-            r.project_id AS "projectId", p.name AS "jobName", pp.title
-       FROM payment_receipts r JOIN project_payments pp ON pp.id = r.payment_id JOIN projects p ON p.id = r.project_id
-      WHERE p.client_id = $1 ORDER BY r.received_on DESC, r.created_at DESC`);
   const documents = await one(
     `SELECT d.id, d.kind, d.title, d.status, d.amount_cents::float8 AS "amountCents", d.project_id AS "projectId", p.name AS "jobName",
             to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "sentOn", d.signed_at AS "signedAt", d.signed_name AS "signedName"
@@ -119,7 +128,6 @@ export async function getClient(tx, ctx, id) {
     jobs: jobs.map((j) => ({ ...j, contractCents: byJob.get(j.id) ?? null })),
     money: { contractCents: contracts.reduce((sum, c) => sum + c.cents, 0), ...sums },
     invoices,
-    receipts,
     documents,
     estimates,
   };
@@ -215,4 +223,29 @@ export async function linkJobClient(tx, ctx, projectId) {
       ?? (await tx.query('INSERT INTO clients (company_id, name, phone, email) VALUES ($1, $2, $3, $4) RETURNING id', [ctx.companyId, job.name, job.phone, job.email])).rows[0].id;
   }
   await tx.query('UPDATE projects SET client_id = $2 WHERE id = $1', [projectId, clientId]);
+}
+
+/**
+ * The client's Corp/Mailing address typed on the job form (owner, 2026-12-18: New Job's Client step asks for a
+ * Mailing Address, and it is the same address the client profile shows as Corp address). It is kept once, on the
+ * client, never on the job: saving it from any job changes it for the client and so for all its jobs.
+ * `input` is { addressLine, city, region, postalCode }; nothing happens when it is missing or the job has no client.
+ */
+export async function saveJobClientAddress(tx, ctx, projectId, input) {
+  if (input == null) return;
+  if (typeof input !== 'object') throw invalid('The mailing address must be text.');
+  const clean = {};
+  for (const key of ['addressLine', 'city', 'region', 'postalCode']) {
+    if (input[key] === undefined) continue;
+    const [column, max] = FIELDS[key];
+    clean[column] = text(input[key], max, 'The mailing address');
+  }
+  const keys = Object.keys(clean);
+  if (keys.length === 0) return;
+  const { rows } = await tx.query(
+    `UPDATE clients c SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} FROM projects p
+      WHERE p.id = $1 AND c.id = p.client_id AND (${keys.map((k, i) => `c.${k} IS DISTINCT FROM $${i + 2}`).join(' OR ')}) RETURNING c.name`,
+    [projectId, ...Object.values(clean)],
+  );
+  if (rows.length > 0) await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'client.updated', target: rows[0].name });
 }

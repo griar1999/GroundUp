@@ -3328,7 +3328,20 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
   clientPm.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePm(); });
   clientPm.addEventListener('blur', () => setTimeout(closePm, 200));
   // `fill` is true when a client was just chosen: its first contact (or none) replaces the PM boxes.
-  const loadContacts = (clientId, fill) => api('GET', `/api/clients/${clientId}`).then((c) => { contacts = c.contacts ?? []; if (fill) fillPm(contacts[0]); }, () => { contacts = []; });
+  // Mailing address: the client's Corp/Mailing address, kept on the client, not the job (owner, 2026-12-18). Choosing
+  // a client fills it from the profile; it is sent with the job only when typed here (`mailTyped`), so an edit saved
+  // before the profile arrives never blanks the address the client already has (src/services/clients.js
+  // saveJobClientAddress).
+  const mailBox = (name, attrs) => el('input', { name, autocomplete: 'off', ...attrs });
+  const mail = { addressLine: mailBox('mailAddress', { maxlength: 200 }), city: mailBox('mailCity', { maxlength: 80 }), region: mailBox('mailState', { maxlength: 40, autocapitalize: 'characters' }), postalCode: mailBox('mailZip', { maxlength: 20, inputmode: 'numeric' }) };
+  let mailTyped = false;
+  for (const box of Object.values(mail)) box.addEventListener('input', () => { mailTyped = true; });
+  const fillMail = (c) => { for (const [key, box] of Object.entries(mail)) box.value = c?.[key] ?? ''; mailTyped = false; };
+  const loadContacts = (clientId, fill) => api('GET', `/api/clients/${clientId}`).then((c) => {
+    contacts = c.contacts ?? [];
+    if (fill) fillPm(contacts[0]);
+    if (fill || !mailTyped) fillMail(c);
+  }, () => { contacts = []; });
   if (job.clientId) loadContacts(job.clientId, false);
   // Coordinator: someone who coordinates the job without working for the client (a franchise
   // head office's coordinator, say). They are records of their own (GET /api/coordinators) because
@@ -3365,6 +3378,9 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
   const groups = [
     { title: 'Client', fields: [
       el('div', { class: 'cp' }, el('label', {}, 'Client', clientName), matches),
+      el('label', {}, 'Mailing address', mail.addressLine),
+      el('label', {}, 'Mailing city', mail.city),
+      el('div', { class: 'grid-2' }, el('label', {}, 'Mailing state', mail.region), el('label', {}, 'Mailing ZIP', mail.postalCode)),
       el('div', { class: 'grid-2' }, el('label', {}, 'Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
       el('div', { class: 'cp' }, el('label', {}, 'PM', clientPm), pmMatches),
       el('div', { class: 'grid-2' }, el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
@@ -3391,6 +3407,8 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
     const data = Object.fromEntries(new FormData(form));
     // An empty date box or "none" choice means "not set", which the API takes as null.
     for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate', 'awardedOn']) data[key] = data[key] || null;
+    for (const key of ['mailAddress', 'mailCity', 'mailState', 'mailZip']) delete data[key];
+    if (mailTyped) data.mailingAddress = Object.fromEntries(Object.entries(mail).map(([key, box]) => [key, box.value]));
     submitting(form, () => onSave(data));
   };
   if (!steps) {
@@ -11694,7 +11712,7 @@ async function statementScreen(me, id) {
 // those cards simply do not appear for them.
 
 // selecting / picked: the list's multi-select (archive or restore several clients at once); cleared on leaving it.
-const clientsView = { query: '', invoices: 'open', archived: false, selecting: false, picked: new Set() };
+const clientsView = { query: '', archived: false, selecting: false, picked: new Set() };
 
 async function clientsScreen(me) {
   if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
@@ -12555,7 +12573,7 @@ function clientForm(me, client, onSave) {
     el('div', { class: 'grid-2' }, el('label', {}, 'Phone', input('phone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'E-Mail', input('email', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
     // Text alerts go to the mobile number (or the phone above) only when the client agreed to them.
     el('div', { class: 'grid-2' }, el('label', {}, 'Mobile', input('mobile', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'smsOk', checked: client.smsOk === true }), 'Text alerts')),
-    el('label', {}, 'Address', input('addressLine', { maxlength: 200 })),
+    el('label', {}, 'Corp address', input('addressLine', { maxlength: 200 })),
     el('label', {}, 'City', input('city', { maxlength: 80 })),
     el('div', { class: 'grid-2' }, el('label', {}, 'State', input('region', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('postalCode', { maxlength: 20, inputmode: 'numeric' }))),
     el('label', {}, 'Billing e-mail', input('billingEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' })),
@@ -12646,7 +12664,7 @@ async function clientScreen(me, id, isEditing) {
       client.mobile && detailLine('Mobile', [client.mobile, client.smsOk && el('small', { class: 'js-sub' }, 'Text alerts on')], iconButton('phone', `Call ${client.name} mobile`, { href: telHref(client.mobile) })),
       client.email && detailLine('E-mail', client.email, iconButton('mail', `E-mail ${client.name}`, { href: mailHref(client.email) })),
       client.billingEmail && detailLine('Billing', client.billingEmail, iconButton('mail', `E-mail ${client.name} billing`, { href: mailHref(client.billingEmail) })),
-      where && detailLine('Address', where,
+      where && detailLine('Corp address', where,
         iconButton('pin', 'Open the address in maps', { href: `https://maps.apple.com/?q=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener' })),
       client.paymentTerms && detailLine('Terms', client.paymentTerms),
       // Tax ID is on the client only for people allowed to see it (the server leaves it out otherwise).
@@ -12706,45 +12724,33 @@ async function clientScreen(me, id, isEditing) {
         el('li', {}, el(
           'a',
           { class: 'line', href: `#/jobs/${j.id}` },
-          el('div', { class: 'what' }, el('b', {}, j.name), el('span', {}, [j.jobNumber && `#${j.jobNumber}`, j.archived ? 'Archived' : j.phase, j.steps > 0 && `${j.stepsDone} of ${j.steps} steps`].filter(Boolean).join(' · '))),
+          // The job's status sits beside its name (owner, 2026-12-18), as on the Jobs list; phase and steps below.
+          el('div', { class: 'what' }, el('b', { class: 'inv-name' }, j.name, (j.archived || j.status) && el('span', { class: 'chip tint' }, j.archived ? 'Archived' : j.status)), el('span', {}, [j.jobNumber && `#${j.jobNumber}`, !j.archived && j.phase, j.steps > 0 && `${j.stepsDone} of ${j.steps} steps`].filter(Boolean).join(' · '))),
           j.contractCents != null && el('span', { class: 'when amount' }, dollars(j.contractCents)),
         )))),
   );
 
-  const invoiceList = () => {
-    const open = client.invoices.filter((i) => i.paidCents < i.amountCents);
-    const paid = client.invoices.filter((i) => i.paidCents >= i.amountCents);
-    const shown = clientsView.invoices === 'open' ? open : clientsView.invoices === 'paid' ? paid : client.invoices;
-    const pill = (which, words) => el('button', { type: 'button', class: 'filter', 'aria-pressed': String(clientsView.invoices === which), onclick: () => { clientsView.invoices = which; reload(); } }, words);
-    return el(
-      'section',
-      { class: 'card', 'aria-label': 'Invoices' },
-      el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Invoices'), hiddenChip())),
-      el('div', { class: 'filters', role: 'group', 'aria-label': 'Show invoices' }, pill('open', `Open ${open.length}`), pill('paid', `Paid ${paid.length}`), pill('all', 'All')),
-      shown.length > 0 &&
-        el('ul', { class: 'lines', 'aria-label': 'Invoices' }, shown.map((i) =>
-          el('li', {}, el(
-            'a',
-            { class: 'line', href: `#/jobs/${i.projectId}` },
-            el('div', { class: 'what' }, el('b', {}, `Invoice ${i.number} · ${i.jobName}`), el('span', {}, [i.title, i.status === 'sent' ? `Sent ${day(i.issuedOn)}` : 'Ready to send', i.paidCents > 0 && i.paidCents < i.amountCents && `${dollars(i.paidCents)} paid`].filter(Boolean).join(' · '))),
-            el('span', { class: 'when amount' }, dollars(i.amountCents), i.paidCents < i.amountCents && el('small', {}, `${dollars(i.amountCents - i.paidCents)} due`)),
-          )))),
-    );
-  };
-
-  const received = client.receipts?.length > 0 &&
-    el(
-      'section',
-      { class: 'card', 'aria-label': 'Payments received' },
-      el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Payments received'), hiddenChip())),
-      el('ul', { class: 'lines', 'aria-label': 'Payments received' }, client.receipts.map((r) =>
-        el('li', {}, el(
+  // The client's invoices, one row each: number, job, amount and whether it is paid (owner, 2026-12-18: "Show invoice #,
+  // amounts, and Paid or unpaid. Don't need to show individual lines"). Every invoice shows at once, newest number
+  // first, so nothing needs a filter tap. A row opens the invoice itself.
+  const invoiceList = () => el(
+    'section',
+    { class: 'card', 'aria-label': 'Invoices' },
+    el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Invoices'), hiddenChip())),
+    client.invoices.length === 0 && el('p', { class: 'meta' }, 'No invoices yet.'),
+    client.invoices.length > 0 &&
+      el('ul', { class: 'lines', 'aria-label': 'Invoices' }, client.invoices.map((i) => {
+        const paid = i.amountCents > 0 && i.paidCents >= i.amountCents;
+        return el('li', {}, el(
           'a',
-          { class: 'line', href: `#/jobs/${r.projectId}` },
-          el('div', { class: 'what' }, el('b', {}, `${day(r.receivedOn)} · ${[PAID_BY[r.method], r.reference].filter(Boolean).join(' ')}`), el('span', {}, `${r.jobName} · ${r.title}`)),
-          el('span', { class: 'when amount' }, dollars(r.amountCents)),
-        )))),
-    );
+          { class: 'line', href: `#/invoices/${i.id}` },
+          el('div', { class: 'what' },
+            el('b', { class: 'inv-name' }, `Invoice ${i.number}`, el('span', { class: paid ? 'chip ok' : 'chip warn' }, paid ? 'Paid' : 'Unpaid')),
+            el('span', {}, [i.jobName, i.status === 'sent' ? `Sent ${day(i.issuedOn)}` : 'Not sent yet', !paid && i.paidCents > 0 && `${dollars(i.paidCents)} paid`].filter(Boolean).join(' · '))),
+          el('span', { class: 'when amount' }, dollars(i.amountCents), !paid && i.paidCents > 0 && el('small', {}, `${dollars(i.amountCents - i.paidCents)} due`)),
+        ));
+      })),
+  );
 
   const DOC_STATE = { sent: 'Waiting for signature', void: 'Cancelled', expired: 'Expired' };
   // Estimates across the client's jobs (one per job). Money, so only sent to people who see money.
@@ -12798,7 +12804,7 @@ async function clientScreen(me, id, isEditing) {
   const { row: tabRow, panels } = tabbed(key, [
     ['profile', 'Profile', [details, contacts]],
     ['jobs', 'Jobs', [jobs, estimates]],
-    seesMoney && ['payments', 'Payments', [money, client.invoices && invoiceList(), received]],
+    seesMoney && ['payments', 'Payments', [money, client.invoices && invoiceList()]],
     seesMoney && ['sent', 'Sent', [sent]],
     ['files', 'Files', [clientFiles, jobFiles]],
     ['mail', 'E-mail', [mailCard(`/api/clients/${id}/mail`)]],

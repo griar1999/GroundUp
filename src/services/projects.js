@@ -18,7 +18,7 @@
 //     another time zone.
 
 import { HttpError, isUniqueViolation } from '../errors.js';
-import { linkJobClient } from './clients.js';
+import { linkJobClient, saveJobClientAddress } from './clients.js';
 import { linkJobCoordinator } from './coordinators.js';
 import { recordAudit } from './audit.js';
 
@@ -267,6 +267,7 @@ export async function createProject(tx, ctx, input) {
     if (!isBid) await starterSteps(tx, ctx.companyId, rows[0].id);
     // The client typed on the job becomes (or joins) a client record (0024).
     await linkJobClient(tx, ctx, rows[0].id);
+    await saveJobClientAddress(tx, ctx, rows[0].id, input.mailingAddress);
     if (input.coordinatorName !== undefined) await linkJobCoordinator(tx, ctx, rows[0].id, input.coordinatorName);
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'project.created', target: clean.name });
     return getProject(tx, rows[0].id);
@@ -348,7 +349,11 @@ export async function updateProject(tx, ctx, id, input) {
     if ((await tx.query('SELECT 1 FROM projects WHERE id = $1', [id])).rows.length === 0) throw new HttpError(404, 'project_not_found');
     await linkJobCoordinator(tx, ctx, id, input.coordinatorName);
   }
-  if (sets.length === 0) return getProject(tx, id);
+  // The Mailing address belongs to the job's client (clients.js saveJobClientAddress), so it may be the only change.
+  if (sets.length === 0) {
+    await saveJobClientAddress(tx, ctx, id, input.mailingAddress);
+    return getProject(tx, id);
+  }
   try {
     const { rows } = await tx.query(
       `UPDATE projects SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING name`,
@@ -356,6 +361,7 @@ export async function updateProject(tx, ctx, id, input) {
     );
     if (rows.length === 0) throw new HttpError(404, 'project_not_found');
     if ('client_name' in clean) await linkJobClient(tx, ctx, id);
+    await saveJobClientAddress(tx, ctx, id, input.mailingAddress);
     const action = archived === true ? 'project.archived' : archived === false ? 'project.restored' : 'project.updated';
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action, target: rows[0].name, detail: { fields: Object.keys(clean) } });
     return getProject(tx, id);

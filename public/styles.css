@@ -2739,3 +2739,8 @@ a.mr-chip { text-decoration: none; }
   .title-menu svg { display: none; }
 }
 .daily-bal { max-height: 360px; overflow-y: auto; }
+
+/* The job header's phase picker (phaseTag in app.js): the same pill, tappable, with a small chevron and a 44px touch area. */
+.header .phase-tag { display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 44px; padding: 0 var(--sp-2) 0 var(--sp-4); }
+.header .phase-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.header .phase-tag svg { flex: none; width: 14px; height: 14px; }

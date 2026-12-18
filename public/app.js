@@ -260,16 +260,19 @@ function brand() {
     otherwise, so screens must not ask for them. */
 const has = (key) => session?.current?.modules?.includes(key) === true;
 
-function header(pageName, me, back = null, tag = '') {
+function header(pageName, me, back = null, tag = '', { titleMenu = null } = {}) {
   const many = me && me.memberships.length > 1;
+  // With `titleMenu` (a job: its list of other jobs, jobRail) the arrow alone goes back and the page name opens the menu.
+  const title = titleMenu && el('h1', { class: 'page-name' }, el('button', { type: 'button', class: 'title-menu', 'aria-haspopup': 'dialog', title: 'Other jobs', onclick: titleMenu }, el('span', {}, pageName), icon('chevDown')));
   return el(
     'header',
     { class: 'header' },
     // Inside a job or a client the logo gives way to the way back, as in a phone app.
     // The arrow and the page name are one link back (owner, 2026-12-12), so the whole title is a big target.
     back
-      ? el('a', { class: 'head-back', href: back.href, 'aria-label': back.label, title: back.label }, el('span', { class: 'icon-btn', 'aria-hidden': 'true' }, icon('left')), pageName && el('h1', { class: 'page-name' }, pageName))
+      ? el('a', { class: 'head-back', href: back.href, 'aria-label': back.label, title: back.label }, el('span', { class: 'icon-btn', 'aria-hidden': 'true' }, icon('left')), !title && pageName && el('h1', { class: 'page-name' }, pageName))
       : brand(),
+    title,
     !back && pageName && el('h1', { class: 'page-name' }, pageName),
     el('span', { class: 'spacer' }),
     // Several companies: the switcher is always visible, no extra menu.
@@ -5441,6 +5444,51 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
 // complaint). Any other change, or another job, loads everything again.
 let jobLoaded = null;
 
+/**
+ * The other jobs, beside a job's page (owner, 2026-12-18: "Show other jobs on this screen as well, so it's easier to
+ * select and view other jobs, instead of going back"). On a wide screen (1100px and up, so a tablet held sideways too)
+ * a searchable list sits down the left, beside the menu; on a narrower screen the job's name in the header opens the
+ * same list in a sheet. It lists the jobs on the same list as this one (jobs, or bids), in the Jobs list's order
+ * (GET /api/projects?stage=), with their status. Picking one opens it on the tab already open here, so a Files
+ * check across jobs stays on Files. Returns the side list and the function that opens the sheet.
+ */
+function jobRail(job, statuses, tabKey) {
+  const stage = job.stage === 'job' ? 'job' : job.stage === 'lost' ? 'lost' : 'bid';
+  const loaded = api('GET', `/api/projects?stage=${stage}`).catch(() => []);
+  const list = (onPick) => {
+    const search = el('input', { type: 'search', class: 'jr-search', placeholder: stage === 'job' ? 'Search jobs' : 'Search bids', 'aria-label': stage === 'job' ? 'Search other jobs' : 'Search other bids', autocomplete: 'off' });
+    const ul = el('ul', { class: 'jr-list', 'aria-label': stage === 'job' ? 'Jobs' : 'Bids' });
+    let all = [];
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const shown = all.filter((j) => !q || `${j.name} ${j.jobNumber ?? ''} ${j.clientName ?? ''}`.toLowerCase().includes(q));
+      ul.replaceChildren(...shown.map((j) => el('li', {}, el('a', {
+        class: j.id === job.id ? 'jr-row cur' : 'jr-row',
+        href: `#/jobs/${j.id}`,
+        'aria-current': j.id === job.id ? 'page' : null,
+        onclick: () => { if (pageTab[tabKey]) pageTab[`job:${j.id}`] = pageTab[tabKey]; onPick?.(); },
+      }, el('b', {}, j.name), el('small', {}, [labelById(statuses, j.groupId)?.label, j.clientName].filter(Boolean).join(' · '))))));
+      if (shown.length === 0) ul.replaceChildren(el('li', { class: 'meta jr-none' }, 'No match.'));
+    };
+    search.addEventListener('input', draw);
+    loaded.then((rows) => {
+      all = rows;
+      draw();
+      // The open job is brought into view in a long list.
+      ul.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
+    });
+    return { search, ul };
+  };
+  const side = list();
+  const rail = el('aside', { class: 'job-rail', 'aria-label': stage === 'job' ? 'Other jobs' : 'Other bids' }, side.search, side.ul);
+  const openList = () => {
+    const sheet = el('dialog', { class: 'who-sheet jr-sheet', 'aria-label': stage === 'job' ? 'Other jobs' : 'Other bids' });
+    const inSheet = list(() => sheet.close());
+    openSheet(sheet, el('div', { class: 'jr-body' }, inSheet.search, inSheet.ul));
+  };
+  return { rail, openList };
+}
+
 async function jobScreen(me, id, message, only = null) {
   const canEdit = me.current.permissions.includes('projects.edit');
   const canSeeMoney = me.current.permissions.includes('financials.view');
@@ -5556,9 +5604,11 @@ async function jobScreen(me, id, message, only = null) {
   const { row: tabRow, panels } = tabbed(tabKey, jobTabs.filter(([k]) => k === 'job' || !hidden.has(k)));
   if (canEdit) tabRow.append(iconButton('filter', 'Choose tabs', { class: 'tab-pick', onclick: () => jobTabsSheet(job, jobTabs.filter(([k]) => k !== 'job'), reload) }));
 
+  const { rail, openList } = jobRail(job, statuses, tabKey);
   show(
-    header(job.name, me, job.stage === 'job' ? { href: '#/jobs', label: 'All jobs' } : { href: '#/bids', label: 'Bids' }, job.stage === 'job' ? labelById(statuses, job.phaseId)?.label ?? '' : job.stage === 'lost' ? 'Lost bid' : 'Bid'),
+    header(job.name, me, job.stage === 'job' ? { href: '#/jobs', label: 'All jobs' } : { href: '#/bids', label: 'Bids' }, job.stage === 'job' ? labelById(statuses, job.phaseId)?.label ?? '' : job.stage === 'lost' ? 'Lost bid' : 'Bid', { titleMenu: openList }),
     nav(job.stage === 'job' ? 'jobs' : 'more'),
+    rail,
     bidBanner(job, estimate?.estimate, canEdit, reload),
     tabRow,
     el('main', { class: 'main' }, message, job.archived && notice('This job is archived.'), panels),
@@ -8506,7 +8556,9 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     api('GET', '/api/dropbox/linked').then((linked) => {
       if (!linked.connected) return;
       dropboxLine.hidden = false;
-      dropboxLine.replaceChildren(
+      // replaceChildren writes a null as the word "null" (el() skips them, replaceChildren does not), so the refresh
+      // button is left out by filter when the job has no folder.
+      dropboxLine.replaceChildren(...[
         el('a', { class: 'row-link dbx-open', href: `#/jobs/${job.id}/dropbox` }, el('span', { class: 'mo-words' }, el('b', {}, 'Dropbox'), el('small', {}, job.dropboxFolder || 'Link a folder or add files from Dropbox'))),
         job.dropboxFolder && iconButton('refresh', 'Bring in new files from Dropbox', { onclick: async (e) => {
           const button = e.currentTarget;
@@ -8516,7 +8568,8 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
             toast(out.added ? `${out.added} ${out.added === 1 ? 'file' : 'files'} brought in from Dropbox` : 'Nothing new in Dropbox');
             if (out.added) await reload();
           } catch (err) { problem.replaceChildren(notice(err.message, 'error')); } finally { button.disabled = false; }
-        } }));
+        } }),
+      ].filter(Boolean));
     }, () => {});
   }
   // The plus sits beside the filter at the top (owner, 2026-12-12), so adding photos never means scrolling past the list.

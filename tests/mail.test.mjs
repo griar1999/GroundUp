@@ -81,11 +81,11 @@ test('conversations are listed from the person’s own Gmail and tied to jobs', 
   // The list asks for headers only.
   assert.ok(asked.filter((u) => u.includes('/threads/')).every((u) => u.includes('format=metadata')));
 
-  // A client searches its addresses; a job searches its name in the subject.
+  // A client searches its addresses; a job searches its client's people across the client's jobs, or its name in the subject.
   assert.equal((await call('alice', 'GET', `/api/clients/${job.clientId}/mail`)).body.connected, true);
   assert.match(q(), /from:owner@example\.com/);
   const onJob = (await call('alice', 'GET', `/api/projects/${job.id}/mail`)).body;
-  assert.equal(q(), 'subject:"UPS 6626"');
+  assert.equal(q(), '{from:owner@example.com to:owner@example.com cc:owner@example.com from:eddie@example.com to:eddie@example.com cc:eddie@example.com subject:"UPS 6626"}');
   assert.deepEqual(onJob.to, ['eddie@example.com']);
 });
 

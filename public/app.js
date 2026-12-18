@@ -3293,6 +3293,9 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
     clientName.setAttribute('aria-expanded', String(rows.length > 0));
   };
   clientName.addEventListener('focus', drawMatches);
+  // New Job opens on the Client step with the cursor already in this box, before the client list has loaded, so
+  // focus alone may never show the list: a click on the box shows it too.
+  clientName.addEventListener('click', () => { if (clientName.getAttribute('aria-expanded') !== 'true') drawMatches(); });
   clientName.addEventListener('input', drawMatches);
   clientName.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMatches(); });
   // Leaving the box closes the list, after a moment so a tap on a row still lands.
@@ -3357,18 +3360,20 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
   api('GET', '/api/coordinators').then((all) => { coordinators = all; if (document.activeElement === coordinator) drawPc(); }, () => {});
   const notes = el('textarea', { name: 'notes', rows: 3, maxlength: 4000 }, job.notes ?? '');
   // The fields, grouped as the New Job steps ask them. The edit screen shows every group at once, in this same order.
+  // Client comes first (owner, 2026-12-18): a job is usually set up for a known client. Inside the Client group the
+  // boxes say just Phone, E-Mail and PM (owner asked to drop the repeated word "Client").
   const groups = [
+    { title: 'Client', fields: [
+      el('div', { class: 'cp' }, el('label', {}, 'Client', clientName), matches),
+      el('div', { class: 'grid-2' }, el('label', {}, 'Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
+      el('div', { class: 'cp' }, el('label', {}, 'PM', clientPm), pmMatches),
+      el('div', { class: 'grid-2' }, el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
+      el('div', { class: 'cp' }, el('label', {}, 'Coordinator', coordinator), pcMatches),
+    ] },
     { title: 'Job', fields: [
       el('label', {}, 'Job name', input('name', { required: true, maxlength: 120 })),
       el('div', { class: 'grid-2' }, el('label', {}, 'Job number', input('jobNumber', { maxlength: 30 })), el('label', {}, 'Job type', pick('typeId', 'type', 'Not set'))),
       el('div', { class: 'grid-2' }, el('label', {}, 'Status', pick('groupId', 'group', 'No status')), el('label', {}, 'Phase', pick('phaseId', 'phase', 'No phase'))),
-    ] },
-    { title: 'Client', fields: [
-      el('div', { class: 'cp' }, el('label', {}, 'Client', clientName), matches),
-      el('div', { class: 'grid-2' }, el('label', {}, 'Client Phone', input('clientPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'Client E-Mail', input('clientEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
-      el('div', { class: 'cp' }, el('label', {}, 'Client PM', clientPm), pmMatches),
-      el('div', { class: 'grid-2' }, el('label', {}, 'PM Phone', input('clientPmPhone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'PM E-Mail', input('clientPmEmail', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
-      el('div', { class: 'cp' }, el('label', {}, 'Coordinator', coordinator), pcMatches),
     ] },
     { title: 'Site', fields: [
       el('label', {}, 'Job address', input('address', { maxlength: 200, autocomplete: 'street-address' })),
@@ -3404,12 +3409,14 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
   const back = el('button', { type: 'button', class: 'nj-back', 'aria-label': 'Back', onclick: () => goTo(at - 1) }, icon('chevLeft'), el('span', { class: 'nj-bword' }, 'Back'));
   const next = el('button', { type: 'button', class: 'primary nj-next', onclick: () => goTo(at + 1, true) }, 'Next');
   const create = el('button', { type: 'submit', class: 'primary nj-create' }, bid ? 'Create bid' : 'Create job');
-  const nameBox = panes[0].querySelector('input[name="name"]');
-  // `needName`: Next and Create ask for the job name before going on, as it would only fail at the end; the step
-  // buttons along the top go anywhere, so the steps can be looked through first.
+  const jobStep = groups.findIndex((g) => g.title === 'Job');
+  const nameBox = panes[jobStep].querySelector('input[name="name"]');
+  // `needName`: leaving the Job step by Next, and Create from any step, ask for the job name first, as it would only
+  // fail at the end; it sends you back to the Job step. Next from the Client step goes on without one, as the name
+  // is asked on the step after it. The step buttons along the top go anywhere, so the steps can be looked through first.
   const goTo = (i, needName = false) => {
-    const noName = needName && !nameBox.value.trim();
-    at = noName ? 0 : Math.max(0, Math.min(groups.length - 1, i));
+    const noName = needName && at >= jobStep && !nameBox.value.trim();
+    at = noName ? jobStep : Math.max(0, Math.min(groups.length - 1, i));
     panes.forEach((pane, n) => { pane.hidden = n !== at; });
     stepButtons.forEach((b, n) => {
       b.classList.toggle('done', n < at);
@@ -3427,7 +3434,7 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
   };
   const form = el(
     'form',
-    { class: 'form nj', novalidate: true, onsubmit: (e) => { if (!nameBox.value.trim()) { e.preventDefault(); goTo(0, true); return; } save(e); } },
+    { class: 'form nj', novalidate: true, onsubmit: (e) => { if (!nameBox.value.trim()) { e.preventDefault(); at = jobStep; goTo(jobStep, true); return; } save(e); } },
     el('nav', { class: 'nj-steps', 'aria-label': 'Steps' }, stepButtons),
     panes,
     el('div', { class: 'actions nj-actions' }, back, extra, el('span', { class: 'nj-gap' }), create, next),
@@ -3454,7 +3461,7 @@ async function newJobScreen(me, bid = false) {
     go(`#/jobs/${job.id}`);
   }, el('a', { class: 'button nj-cancel', href: back }, 'Cancel'), { steps: true, bid });
   show(header(bid ? 'New bid' : 'New job', me, { href: back, label: bid ? 'Bids' : 'Jobs' }), nav(bid ? 'more' : 'jobs'), el('main', { class: 'main nj-main' }, el('section', { class: 'card nj-card' }, form)));
-  form.querySelector('input[name="name"]').focus();
+  form.querySelector('fieldset:not([hidden]) input')?.focus();
 }
 
 /** Changing a job's details, on its own screen so the job page itself stays

@@ -9623,13 +9623,23 @@ function periodWords() {
 /** Loads the rows both screens work from. Money is null for people who may not see it. */
 async function reportData(me) {
   const seesMoney = me.current.permissions.includes('financials.view');
-  const [work, money, labels, jobCosts] = await Promise.all([
+  const [work, money, labels, jobCosts, moneyOut] = await Promise.all([
     api('GET', '/api/reports/work'),
     seesMoney ? api('GET', '/api/reports/money') : null,
     api('GET', '/api/settings/statuses'),
     // Each job's costs counted once (src/services/job-costs.js), for Profit by job; null if it cannot be read.
     seesMoney ? api('GET', '/api/reports/job-costs').catch(() => null) : null,
+    // Every dollar out counted once (ledger.moneyOut): the labor sheet, the AMEX ledger, checks, costs typed on jobs and
+    // QuickBooks bills, with a check that QuickBooks also holds kept only once. The Costs reports use these rows.
+    seesMoney ? api('GET', '/api/reports/money-out').catch(() => null) : null,
   ]);
+  // The Costs reports and Profit by month add these rows (owner, 2026-12-18: "Costs by job" counted a check twice when
+  // QuickBooks holds it under another number or amount, and left out the labor sheet and the AMEX ledger). The rows
+  // /api/reports/money sends are kept only if this reader cannot be read. paidBy names who paid, or the record it came from.
+  if (money && moneyOut) {
+    const PAYER = { labor: 'Labor sheet', card: 'AMEX card', check: 'Check', books: 'QuickBooks' };
+    money.costs = moneyOut.rows.map((r) => ({ projectId: r.projectId, title: r.title || r.category || 'Cost', amountCents: r.amountCents, date: r.date, paidBy: PAYER[r.source] ?? r.paidBy ?? '', category: r.category ?? '', source: r.source }));
+  }
   const jobs = new Map(work.jobs.map((j) => [j.id, j]));
   const isOver = (j) => j.archived || [j.groupId, j.phaseId].some((id) => { const l = labelById(labels, id); return l && (l.isClosed || OVER_LABEL.test(l.label.trim())); });
   // costById: job id -> its total cost in cents, as Money > Job costs and the job's Money tab count it.
@@ -9723,7 +9733,7 @@ function buildReports(data, view) {
     add('costs-paidby', 'Costs', 'Costs by who paid', cash(spent), lines(sumBy(costs, (r) => r.paidBy || 'Not said'), (k) => k), ['Paid by', 'Entries', 'Cost']);
     add('costs-category', 'Costs', 'Costs by category', cash(spent), lines(sumBy(costs, (r) => r.category || (r.source === 'cost' ? 'Job costs' : 'No category')), (k) => k), ['Category', 'Entries', 'Cost']);
     add('costs-payee', 'Costs', 'Costs by payee or item', cash(spent), lines(sumBy(costs, (r) => r.title), (k) => k), ['Payee or item', 'Entries', 'Cost']);
-    add('costs-source', 'Costs', 'Costs by where they were entered', cash(spent), lines(sumBy(costs, (r) => r.source), (k) => ({ cost: 'Typed on the job', check: 'Check register', books: 'QuickBooks' })[k]), ['Source', 'Entries', 'Cost']);
+    add('costs-source', 'Costs', 'Costs by where they were entered', cash(spent), lines(sumBy(costs, (r) => r.source), (k) => ({ cost: 'Typed on the job', check: 'Check register', books: 'QuickBooks', labor: 'Labor sheet', card: 'AMEX card' })[k] ?? 'Other'), ['Source', 'Entries', 'Cost']);
     add('costs-top', 'Costs', 'Largest costs', cash(spent), [...costs].sort((a, b) => b.amountCents - a.amountCents).slice(0, 50).map((r) => ({ label: r.title, sub: [r.projectId ? name(r.projectId) : 'No job', r.date && day(r.date), r.paidBy].filter(Boolean).join(' · '), amount: cash(r.amountCents), href: href(r.projectId) })), ['Cost', 'Job', 'Amount']);
     add('overhead', 'Costs', 'Overhead (costs with no job)', cash(overhead.reduce((s, r) => s + r.amountCents, 0)), overhead.map((r) => ({ label: r.title, sub: [r.category, r.date && day(r.date)].filter(Boolean).join(' · '), amount: cash(r.amountCents) })), ['Cost', 'Detail', 'Amount']);
 

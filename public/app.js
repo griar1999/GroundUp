@@ -3800,7 +3800,7 @@ function dateButton(date, time, label, onPick) {
 }
 
 /** The heading row of a job card: title, extras, then the add and edit icons. */
-function cardHead(title, key, canEdit, extras = [], addLabel = null) {
+function cardHead(title, key, canEdit, extras = [], addLabel = null, onAdd = null) {
   const toggle = (set) => () => {
     set.has(key) ? set.delete(key) : set.add(key);
     redraw();
@@ -3810,22 +3810,9 @@ function cardHead(title, key, canEdit, extras = [], addLabel = null) {
     'div',
     { class: 'head' },
     el('div', { class: 'row' }, el('h2', {}, title), extras),
-    canEdit && addLabel && iconButton('plus', addLabel, { 'aria-pressed': String(adding.has(key)), onclick: toggle(adding) }),
+    // With onAdd the + opens its own pop-up (popupForm); without, it shows the card's add form in place.
+    canEdit && addLabel && iconButton('plus', addLabel, onAdd ? { onclick: onAdd } : { 'aria-pressed': String(adding.has(key)), onclick: toggle(adding) }),
   ));
-}
-
-/**
- * The + in a card's or section's heading that opens its add form (owner, 2026-12-16: "add the + sign in the header
- * for Costs and Change Order, keep it like Docs with Signature"), in place of a typing row at the bottom. A second tap
- * closes the form. A folded section is opened first, so the form is in view.
- */
-function headAdd(key, label) {
-  return iconButton('plus', label, { class: 'head-add', 'aria-pressed': String(adding.has(key)), onclick: (e) => {
-    const head = e.currentTarget.closest('.fold-head');
-    if (head?.classList.contains('folded')) head.querySelector('.fold-arrow')?.click();
-    adding.has(key) ? adding.delete(key) : adding.add(key);
-    redraw();
-  } });
 }
 
 /**
@@ -3894,40 +3881,14 @@ function quickAdd({ label, placeholder, amount = false, onAdd }) {
   return el('div', { class: 'quick-add' }, name, money, iconButton('plus', placeholder, { onclick: add }));
 }
 
-/** An "add" form inside a card: its fields, then Save and Cancel. */
-function addForm(key, fields, onSave) {
-  const form = el(
-    'form',
-    {
-      class: 'form add',
-      onsubmit: (e) => {
-        e.preventDefault();
-        submitting(form, async () => {
-          await onSave(form);
-          // Saved: close the form. A failure above leaves it open with its message.
-          adding.delete(key);
-          await redraw();
-        });
-      },
-    },
-    fields,
-    el(
-      'div',
-      { class: 'actions' },
-      el('button', { type: 'submit', class: 'primary' }, 'Save'),
-      el('button', { type: 'button', onclick: () => { adding.delete(key); redraw(); } }, 'Cancel'),
-    ),
-  );
-  return form;
-}
-
 /**
- * An add form in a pop-up in the middle of the screen, with the cursor in its first box (owner, 2026-12-19: the Costs +
- * opened a form inside the card; a centered window keeps the place on the page and is ready to type in). Save runs
+ * An add form in a pop-up in the middle of the screen, with the cursor in its first box (owner, 2026-12-19: the Costs,
+ * Change orders and Docs with Signature +
+ * each opened a form inside the card; a centered window keeps the place on the page and is ready to type in). Save runs
  * onSave(form) and, once it succeeds, closes the pop-up and redraws the page; a failure stays on the pop-up with its
  * message. Cancel, Escape or a tap outside closes it without saving.
  */
-function popupForm(title, fields, onSave) {
+function popupForm(title, fields, onSave, { redrawAfter = true } = {}) {
   const sheet = el('dialog', { class: 'who-sheet add-sheet', 'aria-label': title });
   const form = el(
     'form',
@@ -3938,7 +3899,8 @@ function popupForm(title, fields, onSave) {
         submitting(form, async () => {
           await onSave(form);
           sheet.close();
-          await redraw();
+          // A save that went on to another page (a document to sign opens its own page) needs no redraw here.
+          if (redrawAfter) await redraw();
         });
       },
     },
@@ -3951,7 +3913,9 @@ function popupForm(title, fields, onSave) {
   sheet.addEventListener('close', () => sheet.remove());
   document.body.append(sheet);
   sheet.showModal();
-  form.querySelector('input:not([type=hidden]):not([type=checkbox])')?.focus();
+  // The first box that shows gets the cursor. It waits a turn so a caller can fill the form in first (a document written
+  // as a change order shows its Amount box), and skips boxes hidden until a choice is made.
+  setTimeout(() => [...form.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=file])')].find((i) => i.offsetParent !== null)?.focus(), 0);
   return sheet;
 }
 
@@ -4916,8 +4880,6 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
   const shares = payments.filter((p) => !p.isChangeOrder);
   const shareTotal = shares.reduce((sum, p) => sum + p.amountCents, 0);
   const changes = payments.filter((p) => p.isChangeOrder);
-  // The change-order add form opens from the + in the Change orders heading (headAdd).
-  const coKey = `co:${job.id}`;
   const changeTotal = changes.reduce((sum, p) => sum + p.amountCents, 0);
   const unsentChanges = changes.filter((p) => !p.documentId);
   // Money received, one row per payment (owner, 2026-12-11: "full payment gets recorded here"): the receipts of one
@@ -4965,23 +4927,27 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
     (paidGroups.length > 0 || openShares.length > 0) && el('ul', { class: 'lines', 'aria-label': 'Payments' }, paidGroups.map(paidRow), openShares.map(row))),
     (changes.length > 0 || canEdit) && el('div', { class: 'fold-sec' },
       foldable('Change orders', el('div', { class: 'pay-head' }, el('small', { class: 'jc-lab' }, 'Change orders'),
-        canEdit && contract !== null && headAdd(coKey, 'Add a change order'),
+        canEdit && contract !== null && iconButton('plus', 'Add a change order', { class: 'head-add', onclick: () => addChange() }),
         // One paper plane sends every change order not yet on a document to sign, in one pop-up (owner, 2026-12-12:
         // send them in bulk rather than one by one). It leaves once they are all on a document.
         canEdit && unsentChanges.length > 0 && iconButton('send', `Send ${unsentChanges.length} change order${unsentChanges.length === 1 ? '' : 's'} to sign`, { onclick: () => changeOrderSheet(job, documents, docTemplates, money, payments) }),
         // The count is left out on a phone (the rows are listed right under it) so the heading stays on one line.
         changes.length > 0 && el('span', { class: 'pay-sumup', 'aria-label': `${changes.length} change order${changes.length === 1 ? '' : 's'}, ${dollars(changeTotal)}` }, el('span', { class: 'sum-n' }, `${changes.length} · `), dollars(changeTotal)),
         )),
-      canEdit && contract !== null && adding.has(coKey) && addForm(coKey, [
-        el('label', {}, 'Change order', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Extra outlet in kitchen' })),
-        el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
-        // Receipt items not yet billed can make the change order instead, each item on its own line at cost plus the
-        // markup (moved here from an icon in the heading, owner 2026-12-16).
-        jobRx.lines.some((l) => !l.paymentId) && el('button', { type: 'button', class: 'link', onclick: () => { adding.delete(coKey); redraw(); itemsPicker(job, jobRx, reload); } }, `Or make it from receipt items (${jobRx.lines.filter((l) => !l.paymentId).length} not billed)`),
-      ], (form) => api('POST', `/api/projects/${job.id}/payments`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the change order'), changeOrder: true })),
       changes.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Change orders' }, changes.map(row))),
   );
   return [amountCard, linesCard].filter(Boolean);
+
+  // The + beside "Change orders" opens this pop-up (popupForm): a typed change order, or the way to make one from receipt items.
+  function addChange() {
+    popupForm('Add a change order', [
+      el('label', {}, 'Change order', el('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Extra outlet in kitchen' })),
+      el('label', {}, 'Amount ($)', el('input', { name: 'amount', required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00' })),
+      // Receipt items not yet billed can make the change order instead, each item on its own line at cost plus the
+      // markup (moved here from an icon in the heading, owner 2026-12-16).
+      jobRx.lines.some((l) => !l.paymentId) && el('button', { type: 'button', class: 'link', onclick: (e) => { e.currentTarget.closest('dialog').close(); itemsPicker(job, jobRx, reload); } }, `Or make it from receipt items (${jobRx.lines.filter((l) => !l.paymentId).length} not billed)`),
+    ], (form) => api('POST', `/api/projects/${job.id}/payments`, { title: form.title.value, amountCents: needDollars(form.amount.value, 'the change order'), changeOrder: true }));
+  }
 }
 
 /**
@@ -9150,17 +9116,18 @@ function documentsCard(job, documents, canEdit, templates, money, payments = [])
         redraw();
       }, 'face'),
     );
-  const doc = canEdit && adding.has(key) && documentFields(job, documents, templates, money, payments);
-  const form = doc && addForm(key, doc.fields, doc.save);
-  const card = el(
+  // The + opens the document form in a pop-up (popupForm); saving goes on to the new document's page.
+  const openDoc = () => {
+    const doc = documentFields(job, documents, templates, money, payments);
+    const sheet = popupForm('Send a document for signature', doc.fields, doc.save, { redrawAfter: false });
+    doc.prime(sheet.querySelector('form'));
+  };
+  return el(
     'section',
     { class: 'card', 'aria-label': 'Docs with Signature' },
-    cardHead('Docs with Signature', key, canEdit, [hiddenChip()], 'Send a document for signature'),
+    cardHead('Docs with Signature', key, canEdit, [hiddenChip()], 'Send a document for signature', openDoc),
     documents.length > 0 && el('ul', { class: 'lines', 'aria-label': 'Documents' }, documents.map(row)),
-    form,
   );
-  if (form) doc.prime(form);
-  return card;
 }
 
 /** The drawn signature, rebuilt from its pen strokes. */

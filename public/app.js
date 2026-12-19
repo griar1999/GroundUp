@@ -7756,6 +7756,23 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
       billed.textContent = dollars(read().reduce((n, l) => n + Math.round((l.qty || 0) * Math.round(((l.unitCents || 0) * (100 + m)) / 100)), 0));
     }
   };
+  // Removing an item takes it off the job's cost too (owner, 2026-12-19: items read off a receipt that were not for this
+  // job were removed, yet the cost was saved at the receipt's full total while the change order held only the kept items).
+  // The total drops by the item's amount and its share of the tax (tax shared by item amount, rounded to the cent),
+  // so the cost saved is what was kept, tax included. Amounts are cents.
+  const dropItem = (row) => {
+    const amountOf = (r) => Math.round((Number(r.querySelector('[name=qty]').value) || 0) * (parseDollars(r.querySelector('[name=price]').value) || 0));
+    const gone = amountOf(row);
+    if (gone <= 0) return;
+    const itemsBefore = [...rows.querySelectorAll('.rx-line')].reduce((n, r) => n + amountOf(r), 0);
+    const taxBox = tax.querySelector('input');
+    const totalBox = total.querySelector('input');
+    const taxBefore = parseDollars(taxBox.value) || 0;
+    const taxAfter = itemsBefore > 0 ? Math.round((taxBefore * (itemsBefore - gone)) / itemsBefore) : taxBefore;
+    const totalBefore = parseDollars(totalBox.value);
+    taxBox.value = dollarsIn(taxAfter);
+    if (totalBefore != null) totalBox.value = dollarsIn(Math.max(0, totalBefore - gone - (taxBefore - taxAfter)));
+  };
   const addRow = (l = { description: '', qty: 1, unitCents: 0 }) => {
     const row = el(
       'div',
@@ -7763,7 +7780,7 @@ function receiptSheet({ draft, photo = null, attachmentId = null, link, newCost,
       el('input', { name: 'description', 'aria-label': 'Item', placeholder: 'Item', maxlength: 200, autocomplete: 'off', value: l.description }),
       el('input', { name: 'qty', 'aria-label': 'Quantity', inputmode: 'decimal', autocomplete: 'off', value: String(l.qty) }),
       el('input', { name: 'price', 'aria-label': 'Price of one', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: dollarsIn(l.unitCents) }),
-      iconButton('x', 'Remove this item', { onclick: () => { row.remove(); check(); } }),
+      iconButton('x', 'Remove this item', { onclick: () => { dropItem(row); row.remove(); check(); } }),
     );
     rows.append(row);
   };

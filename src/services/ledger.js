@@ -204,7 +204,7 @@ export function countOnce({ labor, cards, checks, costs, books }) {
       // A company running cost (payroll tax, rent…) has no job on purpose (company-expense.js).
       flags: [!k.projectId && !isCompanyExpense(k.category) && 'nojob', !k.category && 'nocategory'],
     })),
-    ...costs.map((c) => row('cost', c, { title: c.title, who: c.paidBy || c.title, detail: c.paidBy ? `Paid by ${c.paidBy}` : 'Typed on the job', category: 'Job costs', inBooks: false, flags: [] })),
+    ...costs.map((c) => row('cost', c, { title: c.title, paidBy: c.paidBy ?? '', who: c.paidBy || c.title, detail: c.paidBy ? `Paid by ${c.paidBy}` : 'Typed on the job', category: 'Job costs', inBooks: false, flags: [] })),
     ...[...freeBooks].map((b) => row('books', b, { title: b.vendor || b.category, who: b.vendor || b.category, detail: 'QuickBooks only', inBooks: true, qb: b.id, flags: [!b.category && 'nocategory'] })),
   ];
   return { rows, books: hasBooks };

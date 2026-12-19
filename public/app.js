@@ -3921,6 +3921,40 @@ function addForm(key, fields, onSave) {
   return form;
 }
 
+/**
+ * An add form in a pop-up in the middle of the screen, with the cursor in its first box (owner, 2026-12-19: the Costs +
+ * opened a form inside the card; a centered window keeps the place on the page and is ready to type in). Save runs
+ * onSave(form) and, once it succeeds, closes the pop-up and redraws the page; a failure stays on the pop-up with its
+ * message. Cancel, Escape or a tap outside closes it without saving.
+ */
+function popupForm(title, fields, onSave) {
+  const sheet = el('dialog', { class: 'who-sheet add-sheet', 'aria-label': title });
+  const form = el(
+    'form',
+    {
+      class: 'form add',
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitting(form, async () => {
+          await onSave(form);
+          sheet.close();
+          await redraw();
+        });
+      },
+    },
+    el('b', {}, title),
+    fields,
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')),
+  );
+  sheet.append(form);
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+  form.querySelector('input:not([type=hidden]):not([type=checkbox])')?.focus();
+  return sheet;
+}
+
 /** Which part of a money line opens its boxes when clicked: its whole face (name, note and amount). */
 const LINE_HOLD = { words: '.face' };
 
@@ -5343,16 +5377,19 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
       ),
     );
   const count = costs.length + checks.length;
-  return el(
+  const card = el(
     'section',
     { class: 'card', 'aria-label': 'Costs' },
-    cardHead('Costs', key, canEdit, [hiddenChip(), canEdit && headAdd(key, 'Add a cost'), count > 0 && el('span', { class: 'amount total' }, dollars(total)), fromReceipt, receiptPicker]),
+    cardHead('Costs', key, canEdit, [hiddenChip(), canEdit && iconButton('plus', 'Add a cost', { class: 'head-add', onclick: openAdd }), count > 0 && el('span', { class: 'amount total' }, dollars(total)), fromReceipt, receiptPicker]),
     problem,
     count > 0 && el('ul', { class: 'lines', 'aria-label': 'Costs' }, costs.map(row), checks.map(checkRow)),
-    // The + in the heading opens the cost form (who paid, the day, whether it is a change order).
-    canEdit && adding.has(key) &&
-      addForm(
-        key,
+  );
+  return card;
+
+  // The + in the heading opens the cost form (who paid, the day, whether it is a change order) as a centered pop-up (popupForm).
+  function openAdd() {
+      popupForm(
+        'Add a cost',
         [
           el('label', {}, 'Cost', el('input', { name: 'description', required: true, maxlength: 200, autocomplete: 'off', placeholder: 'Electrical permit'})),
           el(
@@ -5436,8 +5473,8 @@ function costsCard(job, costs, canEdit, reload, files, checks, jobRx = { receipt
           }
           if (isChange) toast(`Added ${form.coName.value} to Payments`);
         },
-      ),
-  );
+      );
+  }
 }
 
 // The last full load of a job page. A change to the job's steps (the To Do tab) asks again only for the job and

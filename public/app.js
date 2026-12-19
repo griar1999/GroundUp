@@ -9623,14 +9623,18 @@ function periodWords() {
 /** Loads the rows both screens work from. Money is null for people who may not see it. */
 async function reportData(me) {
   const seesMoney = me.current.permissions.includes('financials.view');
-  const [work, money, labels] = await Promise.all([
+  const [work, money, labels, jobCosts] = await Promise.all([
     api('GET', '/api/reports/work'),
     seesMoney ? api('GET', '/api/reports/money') : null,
     api('GET', '/api/settings/statuses'),
+    // Each job's costs counted once (src/services/job-costs.js), for Profit by job; null if it cannot be read.
+    seesMoney ? api('GET', '/api/reports/job-costs').catch(() => null) : null,
   ]);
   const jobs = new Map(work.jobs.map((j) => [j.id, j]));
   const isOver = (j) => j.archived || [j.groupId, j.phaseId].some((id) => { const l = labelById(labels, id); return l && (l.isClosed || OVER_LABEL.test(l.label.trim())); });
-  return { work, money, labels, jobs, isOver };
+  // costById: job id -> its total cost in cents, as Money > Job costs and the job's Money tab count it.
+  const costById = jobCosts ? new Map(jobCosts.jobs.map((j) => [j.id, j.costs.total])) : null;
+  return { work, money, labels, jobs, isOver, costById };
 }
 
 /** Adds rows up by a key: Map of key -> { total, count, rows }, largest total first. */
@@ -9654,7 +9658,7 @@ function sumBy(rows, keyOf, amountOf = (r) => r.amountCents) {
  * ignore the period on purpose: they say where things stand today.
  */
 function buildReports(data, view) {
-  const { work, money, labels, jobs, isOver } = data;
+  const { work, money, labels, jobs, isOver, costById } = data;
   const [from, to] = periodRange(view.period);
   const inPeriod = (d) => (from === null ? true : Boolean(d) && d >= from && d <= to);
   const jobOk = (id) => { if (!view.status) return true; const j = jobs.get(id); return Boolean(j) && j.groupId === view.status; };
@@ -9695,9 +9699,12 @@ function buildReports(data, view) {
     const overhead = costs.filter((r) => !r.projectId);
     // Profit comes first on Reports (owner, 2026-12-18: "Add profit by job report"); the groups show in the order added.
     // Profit per job counts everything to date, whatever the period (a job's profit is not a monthly figure): the contract
-    // (which change-order lines already raise) less all its costs, as on the job's Money tab; the month view is cash in less cash out. (a job's profit is not a monthly figure); the month view is cash in less cash out.
+    // (which change-order lines already raise) less all its costs, as on the job's Money tab; the month view is cash in less cash out.
+    // Costs come from Money > Job costs, which counts each dollar once across the labor sheet, the AMEX ledger, checks and
+    // QuickBooks (owner, 2026-12-18: UPS 8157 showed $287,788 here against $187,500 on the job, because adding the cost
+    // rows below counts a check twice when QuickBooks holds it under another number or amount). The rows are the fallback. (a job's profit is not a monthly figure); the month view is cash in less cash out.
     const allCosts = sumBy(money.costs.filter((r) => r.projectId && jobOk(r.projectId)), (r) => r.projectId);
-    const jobProfit = money.contracts.filter((c) => jobOk(c.projectId) && jobs.has(c.projectId)).map((c) => ({ id: c.projectId, contract: c.contractCents, cost: allCosts.get(c.projectId)?.total ?? 0 })).sort((a, b) => (b.contract - b.cost) - (a.contract - a.cost));
+    const jobProfit = money.contracts.filter((c) => jobOk(c.projectId) && jobs.has(c.projectId)).map((c) => ({ id: c.projectId, contract: c.contractCents, cost: costById ? costById.get(c.projectId) ?? 0 : allCosts.get(c.projectId)?.total ?? 0 })).sort((a, b) => (b.contract - b.cost) - (a.contract - a.cost));
     add('profit-job', 'Profit', 'Profit by job', cash(jobProfit.reduce((s, j) => s + j.contract - j.cost, 0)), jobProfit.map((j) => ({ label: name(j.id), sub: `${j.contract ? `${Math.round(((j.contract - j.cost) / j.contract) * 100)}% margin · ` : ''}${cash(j.contract)} contract · ${cash(j.cost)} costs`, amount: cash(j.contract - j.cost), href: href(j.id), cells: [name(j.id), cash(j.contract), cash(j.cost), cash(j.contract - j.cost), j.contract ? `${Math.round(((j.contract - j.cost) / j.contract) * 100)}%` : ''] })), ['Job', 'Contract', 'Costs', 'Profit', 'Margin']);
     const months = [...new Set([...income, ...costs].map((r) => (r.date ?? '').slice(0, 7)))].sort().reverse();
     const inMonth = (rows, k) => rows.filter((r) => (r.date ?? '').slice(0, 7) === k).reduce((s, r) => s + r.amountCents, 0);

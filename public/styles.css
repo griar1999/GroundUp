@@ -2743,3 +2743,9 @@ a.mr-chip { text-decoration: none; }
 /* The job header's phase picker (phaseTag in app.js): the same pill, tappable, with a 44px touch area. */
 .header .phase-tag { display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--sp-4); }
 .header .phase-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* An add form in a centered pop-up (popupForm in app.js, the Costs +): no divider above the title, and the amount on
+   its own line with Paid by and Date beside each other, so the date shows in full on a phone. */
+.add-sheet .form.add { border-top: 0; padding-top: 0; }
+.add-sheet .grid-3 { grid-template-columns: 1fr 1fr; }
+.add-sheet .grid-3 > :first-child { grid-column: 1 / -1; }

@@ -9406,7 +9406,7 @@ async function invoiceScreen() {
     return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'This link was cancelled. Ask the company that sent it to send the invoice again.')));
   }
   document.title = `Invoice ${inv.number} · ${inv.companyName}`;
-  page(invoicePrintBar(), invoiceDoc(inv, inv.logoVersion > 0 ? `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}` : null));
+  page(invoicePrintBar(inv), invoiceDoc(inv, inv.logoVersion > 0 ? `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}` : null));
 }
 
 /**
@@ -9420,7 +9420,7 @@ async function ownInvoiceScreen(me, id) {
   pageTab[`job:${inv.projectId}`] = 'money';
   // The logo is read with the person's own access; anyone who cannot read it simply sees the page without it.
   const logo = inv.logoVersion > 0 ? `/api/company/logo?v=${inv.logoVersion}` : null;
-  show(header(`Invoice ${inv.number}`, me, back), nav('jobs'), el('main', { class: 'main narrow' }, invoicePrintBar(), invoiceDoc(inv, logo)));
+  show(header(`Invoice ${inv.number}`, me, back), nav('jobs'), el('main', { class: 'main narrow' }, invoicePrintBar(inv), invoiceDoc(inv, logo)));
   document.querySelector('.inv-logo')?.addEventListener('error', (e) => e.target.remove());
 }
 
@@ -9428,10 +9428,18 @@ async function ownInvoiceScreen(me, id) {
  * Print or save as PDF, above an invoice (owner, 2026-12-20: "Print or Download in PDF ... on 8.5x11"). The browser's
  * own print dialog does both, Save as PDF being one of its printers; the print styles (styles.css, "Invoice on paper")
  * lay the invoice on one US Letter page and leave out the app's header, this bar and the bottom menu.
+ * Browsers name the saved PDF after the page title, so while printing the title is "Invoice <number>" (owner,
+ * 2026-12-21), then put back.
  */
-function invoicePrintBar() {
+function invoicePrintBar(inv) {
+  const print = () => {
+    const before = document.title;
+    document.title = `Invoice ${inv.number}`;
+    window.addEventListener('afterprint', () => { document.title = before; }, { once: true });
+    window.print();
+  };
   return el('div', { class: 'row no-print inv-print' }, el('span', { class: 'spacer' }),
-    el('button', { type: 'button', class: 'button', onclick: () => window.print() }, icon('down'), ' Print / PDF'));
+    el('button', { type: 'button', class: 'button', onclick: print }, icon('down'), ' Print / PDF'));
 }
 
 /** An invoice laid out as a page (the client's link and the company's own view share it). */

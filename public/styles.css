@@ -2766,3 +2766,5 @@ a.mr-chip { text-decoration: none; }
   .inv-doc .inv-lines tr { display: table-row; padding: 0; border: 0; break-inside: avoid; }
   .inv-doc .inv-lines td { display: table-cell !important; padding: var(--sp-2); border-bottom: 1px solid var(--border); color: inherit; font-weight: inherit; }
 }
+/* Sort jobs by construction date (statusMenu): a full-width row under the statuses, a one-tap reset of the job order. */
+.status-menu .sm-sort { min-height: 44px; display: flex; align-items: center; justify-content: center; gap: var(--sp-1); width: 100%; }

@@ -2749,3 +2749,20 @@ a.mr-chip { text-decoration: none; }
 .add-sheet .form.add { border-top: 0; padding-top: 0; }
 .add-sheet .grid-3 { grid-template-columns: 1fr 1fr; }
 .add-sheet .grid-3 > :first-child { grid-column: 1 / -1; }
+
+/* Invoice on paper (invoicePrintBar): Print / PDF lays the invoice on one 8.5x11 US Letter page with half-inch
+   margins, the full-width layout even when printed from a phone, and nothing of the app around it. */
+.inv-print { margin-bottom: var(--sp-2); }
+.inv-print .button { min-height: 44px; display: inline-flex; align-items: center; gap: var(--sp-1); }
+@media print {
+  @page { size: letter; margin: 0.5in; }
+  body:has(.inv-doc) { background: #fff; }
+  body:has(.inv-doc) .header, body:has(.inv-doc) .bottom-nav, body:has(.inv-doc) nav, .inv-print { display: none !important; }
+  .main.narrow:has(.inv-doc) { max-width: none; margin: 0; padding: 0; }
+  .card.inv-doc { border: 0; box-shadow: none; border-radius: 0; break-inside: auto; }
+  .inv-doc, .inv-doc * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .inv-doc .inv-cols, .inv-doc .inv-foot { grid-template-columns: 1fr 1fr; }
+  .inv-doc .inv-lines thead { display: table-header-group; }
+  .inv-doc .inv-lines tr { display: table-row; padding: 0; border: 0; break-inside: avoid; }
+  .inv-doc .inv-lines td { display: table-cell !important; padding: var(--sp-2); border-bottom: 1px solid var(--border); color: inherit; font-weight: inherit; }
+}

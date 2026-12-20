@@ -2560,7 +2560,7 @@ function jobsTable(title, list, ctx) {
   const takeDrop = async (id, beforeId) => {
     const job = takes(id);
     if (!job) return false;
-    if (await ctx.setStatus(job, ctx.groupId) && beforeId) await ctx.move(id, beforeId, null, 'before');
+    if (await ctx.setStatus(job, ctx.groupId) && beforeId && ctx.move) await ctx.move(id, beforeId, null, 'before');
     return true;
   };
   // A status cell filled with the label's own colour; people who may change it get the picker over the cell.
@@ -2623,14 +2623,16 @@ function jobsTable(title, list, ctx) {
           e.preventDefault(); e.stopPropagation();
           const id = jobsView.dragging;
           if (!id) return;
-          if (!(await takeDrop(id, job.id))) ctx.move(id, job.id);
+          if (!(await takeDrop(id, job.id))) ctx.move?.(id, job.id);
         },
       },
+      // With no queue to move within (ctx.move null: the list is in date order) the handle only drags a job to another status.
       el('td', { class: 'grip' }, may.edit && el('button', {
-        type: 'button', class: 'jb-grip', draggable: 'true', 'aria-label': `Move ${job.name}. Drag, or press the up or down arrow key.`, title: 'Drag to move',
+        type: 'button', class: 'jb-grip', draggable: 'true', 'aria-label': ctx.move ? `Move ${job.name}. Drag, or press the up or down arrow key.` : `Drag ${job.name} to another status`, title: ctx.move ? 'Drag to move' : 'Drag to another status',
         ondragstart: (e) => { jobsView.dragging = job.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', job.name); },
         ondragend: () => { jobsView.dragging = null; },
         onkeydown: (e) => {
+          if (!ctx.move) return;
           const at = list.indexOf(job);
           if (e.key === 'ArrowUp' && at > 0) { e.preventDefault(); ctx.move(job.id, list[at - 1].id, job.id); }
           if (e.key === 'ArrowDown' && at < list.length - 1) { e.preventDefault(); ctx.move(list[at + 1].id, job.id, job.id); }
@@ -2949,6 +2951,11 @@ function jobGrid(job, money, may, redraw, estimate) {
   return box;
 }
 
+/** Jobs by construction date (startDate), latest first; undated jobs last, keeping their order (the sort is stable). */
+function byConstructionDate(jobs) {
+  return [...jobs].sort((a, b) => (b.startDate ?? '').localeCompare(a.startDate ?? ''));
+}
+
 async function jobsScreen(me, message) {
   const canEdit = me.current.permissions.includes('projects.edit');
   const may = { edit: canEdit, money: me.current.permissions.includes('financials.view') && has('payments'), moneyEdit: me.current.permissions.includes('financials.edit') };
@@ -2996,22 +3003,6 @@ async function jobsScreen(me, message) {
       return false;
     }
   };
-  /** Puts one job just before (or, with place 'after', just after) another in the queue and saves the whole board's order. `focus`: the job whose handle keeps the keyboard. */
-  const move = async (id, beforeId, focus, place) => {
-    const from = jobs.findIndex((j) => j.id === id);
-    if (from < 0 || id === beforeId) return;
-    // A card says exactly where it was dropped (`place`). A grid row dragged downwards lands just after the one it was dropped on; upwards, just before it.
-    const after = place ? place === 'after' : !focus && from < jobs.findIndex((j) => j.id === beforeId);
-    const [job] = jobs.splice(from, 1);
-    jobs.splice(jobs.findIndex((j) => j.id === beforeId) + (after ? 1 : 0), 0, job);
-    draw();
-    if (focus) board.querySelector(`[aria-label^="Move ${CSS.escape(jobs.find((j) => j.id === focus).name)}."]`)?.focus();
-    try {
-      await api('PUT', '/api/projects/order', { ids: jobs.map((j) => j.id) });
-    } catch (err) {
-      toast(err.message);
-    }
-  };
   // The statuses behind a filter icon in the search box (a row of chips slid sideways on a phone). The box's
   // placeholder says which one is showing and how many. Archived jobs are a separate list from the server, so
   // choosing it loads the screen again; a status only redraws.
@@ -3048,7 +3039,10 @@ async function jobsScreen(me, message) {
   // List, board and calendar all draw from the jobs chosen here.
   const draw = () => {
     const q = jobsView.query.trim().toLowerCase();
-    const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm, j.coordinatorName ?? ''].some((v) => (v ?? '').toLowerCase().includes(q)));
+    // Latest construction date first (owner, 2026-12-20), in every view; jobs with no date come last, in the saved
+    // queue order. The order is set by the date, so jobs are no longer dragged up and down within a status: a drag
+    // only moves a job to another status.
+    const found = byConstructionDate(jobs).filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm, j.coordinatorName ?? ''].some((v) => (v ?? '').toLowerCase().includes(q)));
     const loose = found.filter((j) => !inGroup(j));
     // "Mine": the active jobs this person is on the crew of, offered once they are on any.
     const anyMine = found.some((j) => j.mine);
@@ -3097,12 +3091,12 @@ async function jobsScreen(me, message) {
       return;
     }
     // Archived jobs have no queue, so their cards cannot be moved.
-    const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id), canEdit && !old ? move : null);
+    const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id), null);
     // On a computer the board is a grid, one status per panel; a phone keeps the cards.
     if (wide.matches) {
       // Each status section takes jobs dropped from another one (its status changes); `groupId` undefined: a list
       // that is not one status (search results, archived), which takes no drops.
-      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move, jobs, setStatus: canEdit && !old ? setStatus : null };
+      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move: null, jobs, setStatus: canEdit && !old ? setStatus : null };
       const panels = !q && !old && jobsView.filter === 'active'
         ? activeSections.map(([id, label]) => [label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j))), id]).filter(([, list]) => list.length > 0)
         : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', shown, undefined]];
@@ -4605,14 +4599,15 @@ function paymentsCard(job, money, payments, canEdit, reload, files, milestones, 
           ? `Billed ${day(p.billedOn)}`
           : invoices && p.invoiceStep ? `Invoice when ${p.invoiceStep}` : 'Not billed';
     const part = !p.receivedOn && !inBooks && p.paidCents + books > 0 ? ` · ${dollars(p.paidCents + books)} paid` : '';
-    // A sent invoice's link works until it is paid unless cancelled (src/services/invoices.js, "How long a link works"); only an
-    // ended link is worth a word here.
-    const linkWords = invoice?.status === 'sent' && !p.receivedOn && !inBooks && !invoice.linkLive ? ' · link cancelled' : '';
+    // A sent invoice's link works for 60 days from its last send, paid or not, unless cancelled (src/services/invoices.js,
+    // "How long a link works"); only an ended link (cancelled or past 60 days) is worth a word here.
+    const linkWords = invoice?.status === 'sent' && !p.receivedOn && !inBooks && !invoice.linkLive ? ' · link ended' : '';
     const state = `${invoice ? `Invoice ${invoice.number} · ` : ''}${stage}${linkWords}${part}`;
     // The paper plane sends the line's invoice to the client: one that is
     // waiting for approval, or a new one for a line with no step (a change
     // order). Sending one again is kept behind the pencil while its link still works; once the link has ended
-    // (cancelled) the plane shows by itself, as sending again is then the next step (owner, 2026-12-14).
+    // (cancelled or past 60 days) the plane shows by itself, as sending again is then the next step (owner, 2026-12-14).
+    // Sending again e-mails the same link and gives it 60 more days (owner, 2026-12-20).
     const canSend = canEdit && invoices && !p.receivedOn && !inBooks && p.amountCents > 0 && (invoice?.status !== 'sent' || !invoice.linkLive || isEditing);
     const sendInvoice = canSend &&
       iconButton('send', invoice?.status === 'sent' ? `Send invoice ${invoice.number} again` : `Send the invoice for ${p.title}`, {
@@ -9374,13 +9369,13 @@ async function invoiceScreen() {
   try {
     inv = await api('GET', `/api/public/invoice/${encodeURIComponent(token)}`);
   } catch (err) {
-    // A link works until the invoice is paid (then the server thanks the client, 410, naming the company); a
-    // cancelled or replaced link is simply not valid (owner, 2026-12-14).
-    if (err?.status === 410) return page(el('section', { class: 'card' }, el('h2', {}, 'Paid in full'), el('p', { class: 'meta' }, err.message)));
-    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'This link was cancelled, or a newer one was sent. Ask the company that sent it for a new link.')));
+    // A link works for 60 days from the last send, also once paid (the page then shows Paid in Full); past that the
+    // server answers 410 naming the company, and a cancelled link is simply not valid (owner, 2026-12-20).
+    if (err?.status === 410) return page(el('section', { class: 'card' }, el('h2', {}, 'This link has expired'), el('p', { class: 'meta' }, err.message)));
+    return page(el('section', { class: 'card' }, el('h2', {}, 'This link is not valid'), el('p', { class: 'meta' }, 'This link was cancelled. Ask the company that sent it to send the invoice again.')));
   }
   document.title = `Invoice ${inv.number} · ${inv.companyName}`;
-  page(invoiceDoc(inv, inv.logoVersion > 0 ? `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}` : null));
+  page(invoicePrintBar(), invoiceDoc(inv, inv.logoVersion > 0 ? `/api/public/invoice/${encodeURIComponent(token)}/logo?v=${inv.logoVersion}` : null));
 }
 
 /**
@@ -9394,8 +9389,18 @@ async function ownInvoiceScreen(me, id) {
   pageTab[`job:${inv.projectId}`] = 'money';
   // The logo is read with the person's own access; anyone who cannot read it simply sees the page without it.
   const logo = inv.logoVersion > 0 ? `/api/company/logo?v=${inv.logoVersion}` : null;
-  show(header(`Invoice ${inv.number}`, me, back), nav('jobs'), el('main', { class: 'main narrow' }, invoiceDoc(inv, logo)));
+  show(header(`Invoice ${inv.number}`, me, back), nav('jobs'), el('main', { class: 'main narrow' }, invoicePrintBar(), invoiceDoc(inv, logo)));
   document.querySelector('.inv-logo')?.addEventListener('error', (e) => e.target.remove());
+}
+
+/**
+ * Print or save as PDF, above an invoice (owner, 2026-12-20: "Print or Download in PDF ... on 8.5x11"). The browser's
+ * own print dialog does both, Save as PDF being one of its printers; the print styles (styles.css, "Invoice on paper")
+ * lay the invoice on one US Letter page and leave out the app's header, this bar and the bottom menu.
+ */
+function invoicePrintBar() {
+  return el('div', { class: 'row no-print inv-print' }, el('span', { class: 'spacer' }),
+    el('button', { type: 'button', class: 'button', onclick: () => window.print() }, icon('down'), ' Print / PDF'));
 }
 
 /** An invoice laid out as a page (the client's link and the company's own view share it). */

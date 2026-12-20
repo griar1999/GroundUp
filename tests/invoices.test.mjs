@@ -13,7 +13,7 @@ async function setup({ mode = 'auto' } = {}) {
   const db = await freshDb();
   const sent = [];
   const mailer = createMailer({ apiKey: 'k', fetchImpl: async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 200 }; } });
-  const { call, app } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam'), carl: person('carl') }, { mailer });
+  const { call, app } = testApp(db, { alice: person('alice'), bob: person('bob'), pam: person('pam'), carl: person('carl') }, { mailer, invoiceLinkKey: Buffer.alloc(32, 7).toString('base64') });
   await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
   await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
   for (const [who, role] of [['pam', 'pm'], ['carl', 'crew']]) {
@@ -100,11 +100,11 @@ test('after approval: the invoice waits, then a person who handles money sends i
   // A line with no step is invoiced by hand and takes the next number.
   const byHand = await call('alice', 'POST', `/api/payments/${lines[0].id}/invoice`);
   assert.equal(byHand.body.invoice.number, 1002);
-  // Sending again replaces the link: the old one stops, the new one works.
+  // Sending again keeps the link: the e-mailed one still works and is the one sent again (owner, 2026-12-20).
   const first = sent[1].text.match(/\/invoice#([\w-]+)/)[1];
   const again = await call('alice', 'POST', `/api/payments/${lines[0].id}/invoice`);
   assert.equal(again.body.invoice.number, 1002);
-  assert.equal((await app.request(`http://localhost/api/public/invoice/${first}`)).status, 404);
+  assert.equal(again.body.link.split('#')[1], first);
   assert.equal((await app.request(`http://localhost/api/public/invoice/${again.body.link.split('#')[1]}`)).status, 200);
   // The owner chooses the numbering, but never back onto a number already used.
   assert.equal((await call('alice', 'PUT', '/api/settings/invoicing', { mode: 'approval', reminderDays: 3, nextNumber: 1002 })).status, 400);
@@ -173,10 +173,10 @@ test('the whole job on one invoice: contract and change orders, paid to date, ba
   // Every line of the job is billed the day the full invoice goes out.
   assert.ok((await call('alice', 'GET', `/api/projects/${job.id}/payments`)).body.every((p) => p.billedOn));
 
-  // Sending again keeps the number and replaces the link; a job has one whole-job invoice.
+  // Sending again keeps the number and the link; a job has one whole-job invoice.
   const again = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
   assert.equal(again.invoice.number, out.invoice.number);
-  assert.equal((await app.request(`http://localhost/api/public/invoice/${out.link.split('#')[1]}`)).status, 404);
+  assert.equal(again.link, out.link);
   // Money received shows as paid; a line's own invoice still lists only that line.
   await call('alice', 'POST', `/api/projects/${job.id}/receipts`, { amountCents: 1000000, receivedOn: '2026-12-06', method: 'check', paymentId: lines[0].id });
   const now = await (await app.request(`http://localhost/api/public/invoice/${again.link.split('#')[1]}`)).json();
@@ -281,13 +281,18 @@ test('the due date: chosen when sending, from the client\'s terms by default, on
   assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body.invoice.dueOn, plus(15));
 });
 
-test('an invoice link works until it is paid and can be cancelled; sending again makes a new one', async () => {
+test('an invoice link keeps the same address, works 60 days from the last send, also once paid, and can be cancelled', async () => {
   const { db, call, app, job } = await setup({ mode: 'approval' });
   const page = (link) => app.request(`http://localhost/api/public/invoice/${link.split('#')[1]}`);
   const first = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
   assert.equal((await page(first.link)).status, 200);
   let mine = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.find((i) => i.id === first.invoice.id);
   assert.equal(mine.linkLive, true);
+  // Sent again: the very same link, still working (owner, 2026-12-20: "The invoice link should not change").
+  const resent = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
+  assert.equal(resent.invoice.id, first.invoice.id);
+  assert.equal(resent.link, first.link, 'the same link on every send');
+  assert.equal((await page(first.link)).status, 200);
   // Cancelled: the link stops at once; only money editors can cancel; a cancelled link cannot be cancelled again.
   assert.equal((await call('pam', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 403);
   assert.equal((await call('alice', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 200);
@@ -295,15 +300,25 @@ test('an invoice link works until it is paid and can be cancelled; sending again
   assert.equal((await call('alice', 'POST', `/api/invoices/${first.invoice.id}/cancel-link`)).status, 404);
   mine = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.find((i) => i.id === first.invoice.id);
   assert.equal(mine.linkLive, false);
-  // Sending again makes a new link; age alone never ends it.
+  // Sending again brings the same link back.
   const again = (await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).body;
-  await withSystem(db, (sys) => sys.query("UPDATE invoices SET sent_at = now() - interval '90 days' WHERE id = $1", [again.invoice.id]));
-  assert.equal((await page(again.link)).status, 200, 'still works 90 days on');
-  // Paid in full: the link stops, and the client is thanked.
+  assert.equal(again.link, first.link);
+  assert.equal((await page(again.link)).status, 200);
+  // Paid in full: the link still opens and shows the paid figures (the page stamps it Paid in Full).
   await withSystem(db, (sys) => sys.query('UPDATE project_payments SET paid_cents = amount_cents, received_on = CURRENT_DATE WHERE project_id = $1', [job.id]));
   const paid = await page(again.link);
-  assert.equal(paid.status, 410);
-  assert.match((await paid.json()).message, /paid in full/);
+  assert.equal(paid.status, 200);
+  const paidBody = await paid.json();
+  assert.ok(paidBody.totalCents > 0 && paidBody.paidCents >= paidBody.totalCents, 'paid in full shows as paid');
+  // 59 days on it still works; past 60 days from the last send it has expired, and a new send restarts the 60 days.
+  await withSystem(db, (sys) => sys.query("UPDATE invoices SET sent_at = now() - interval '59 days' WHERE id = $1", [again.invoice.id]));
+  assert.equal((await page(again.link)).status, 200, 'still works 59 days on');
+  await withSystem(db, (sys) => sys.query("UPDATE invoices SET sent_at = now() - interval '61 days' WHERE id = $1", [again.invoice.id]));
+  const old = await page(again.link);
+  assert.equal(old.status, 410);
+  assert.match((await old.json()).message, /expired/);
+  mine = (await call('alice', 'GET', `/api/projects/${job.id}/invoices`)).body.find((i) => i.id === first.invoice.id);
+  assert.equal(mine.linkLive, false, 'an expired link shows as ended');
   // The company's own view (View invoice): still opens once paid and after its link was cancelled; crew and other
   // companies cannot read it.
   const own = await call('alice', 'GET', `/api/invoices/${again.invoice.id}`);

@@ -100,7 +100,7 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true, plaid = null, resendWebhookSecret = '' }) {
+export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true, plaid = null, resendWebhookSecret = '', invoiceLinkKey = '' }) {
   // Text alerts (src/services/sms.js). text() never throws and never holds up what caused it for long:
   // the thing that happened is already saved when it is called.
   const text = (companyId, kind, about) => sms.notify({ db, texter }, companyId, kind, about);
@@ -252,7 +252,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.get('/api/public/rfi-ask/:token/submittals/:id/files/:rev', async (c) => pdfDownload(c, await submittals.subFile(db, c.req.param('token'), c.req.param('id'), revParam(c), files)));
 
   // The client's invoice page: the same kind of private link, read-only.
-  // Works until the invoice is paid (then 410 invoice_paid); a cancelled or replaced link is a plain 404.
+  // Works for 60 days from the last send, paid or not (then 410 invoice_link_expired); a cancelled link is a plain 404.
   app.get('/api/public/invoice/:token', async (c) => noStore(c, await invoices.publicView(db, c.req.param('token'))));
   // The logo of the company that sent the invoice. The secret link is the key, as for the invoice itself;
   // only a PNG or JPEG is ever stored (src/services/companies.js), and it is served as exactly that.
@@ -1737,6 +1737,9 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     withSys: (fn) => withSystem(db, fn),
     mailer,
     origin: originOf(c),
+    // The server-only key a client's invoice link is worked out from, so it stays the same on every send
+    // (src/services/invoices.js, "How long a link works").
+    linkKey: invoiceLinkKey,
     // Once an invoice has gone out the client also gets a text (src/services/sms.js).
     sent: async (ctx, invoice) => {
       const projectId = (await withSystem(db, (sys) => sys.query('SELECT project_id AS id FROM invoices WHERE id = $1 AND company_id = $2', [invoice.id, ctx.companyId]))).rows[0]?.id;

@@ -72,7 +72,7 @@ export default {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const textCodes = createTextCodes(env);
       const auth = createAuth({ db, workos, textCodes });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1', plaid: createPlaid(env), resendWebhookSecret: env.RESEND_WEBHOOK_SECRET ?? '' });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1', plaid: createPlaid(env), resendWebhookSecret: env.RESEND_WEBHOOK_SECRET ?? '', invoiceLinkKey: env.CONNECTIONS_KEY ?? '' });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());

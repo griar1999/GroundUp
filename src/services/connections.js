@@ -1,6 +1,6 @@
 // src/services/connections.js
 // Connections to outside services, kept together under Settings > Connections:
-// Dropbox, Box, Google Drive, Monday.com, Gmail, QuickBooks and Plaid. Serves
+// Dropbox, Box, Google Drive, Monday.com, Gmail, Google Calendar, QuickBooks and Plaid. Serves
 // /api/connections in src/app.js; shown by connectionsPanel and
 // connectionScreen in public/app.js.
 // Reads/writes: connections, connection_states, audit_log (0027).
@@ -8,8 +8,8 @@
 // Business and security rules:
 //   * Each company connects its own accounts; nothing is shared between
 //     companies. Company connections are for owner and office
-//     (settings.manage). Gmail is personal: each person who runs jobs
-//     (projects.edit) connects their own mailbox and sees only their own.
+//     (settings.manage). Gmail and Google Calendar are personal: each person who
+//     runs jobs (projects.edit) connects their own and sees only their own.
 //   * Connecting uses the service's own sign-in page (OAuth). Metivo never
 //     sees a password. What comes back (the tokens) is encrypted with a key
 //     held only by the server (AES-GCM, CONNECTIONS_KEY) before it is stored,
@@ -36,6 +36,10 @@ export const PROVIDERS = {
   gdrive: { label: 'Google Drive', group: 'Files', options: { checkSheet: ['sheet', 'Check register spreadsheet'], copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
   monday: { label: 'Monday.com', group: 'Jobs', options: {} },
   // The signature is the person's own: it is put at the foot of what they write in Metivo (src/services/mailbox.js signature).
+  // Google Calendar (src/services/gcal.js): personal like Gmail. Connected, it works both ways with nothing to choose:
+  // the person's dated job steps go to a "Tectura" calendar in their Google account, and their own Google events
+  // show on Jobs > Calendar.
+  gcal: { label: 'Google Calendar', group: 'Calendar', personal: true, options: {} },
   gmail: { label: 'Gmail', group: 'E-Mail', personal: true, options: { signature: ['rich', 'Signature'], sendForCompany: ['switch', 'Send Tectura’s e-mails from this mailbox'], showOnJobs: ['switch', 'Show e-mail on jobs'] } },
   quickbooks: { label: 'QuickBooks', group: 'Accounting and bank', options: { invoices: ['switch', 'Invoices'], payments: ['switch', 'Payments received'], costs: ['switch', 'Costs and checks'] } },
   plaid: { label: 'Plaid', group: 'Accounting and bank', options: { matchPayments: ['switch', 'Match deposits to invoices'] } },
@@ -339,6 +343,91 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       },
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
     },
+    // Google Calendar, with the same Google sign-in app as Drive and Gmail. Personal (see PROVIDERS). Two
+    // permissions only: calendar.app.created lets Tectura make its own "Tectura" calendar and write job steps there
+    // (it cannot change or delete the person's other calendars), and calendar.events.readonly lets it show the
+    // person's own events on Jobs > Calendar (read only). Used by src/services/gcal.js.
+    gcal: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && (() => {
+      const api = async (tokens, method, path, body) => {
+        const res = await fetchFn(`https://www.googleapis.com/calendar/v3${path}`, {
+          method,
+          headers: { authorization: `Bearer ${tokens.accessToken}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        // Google's own words are never passed on; the status says enough (404: the calendar was deleted in Google).
+        const json = res.status === 204 ? null : await res.json().catch(() => null);
+        return { status: res.status, ok: res.ok, json };
+      };
+      const failed = () => new HttpError(502, 'calendar_failed', 'Google Calendar did not answer. Try again in a minute.');
+      return {
+        authorize: (state, redirect) =>
+          `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/calendar.app.created https://www.googleapis.com/auth/calendar.events.readonly', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+        async exchange(code, redirect) {
+          const res = await fetchFn('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ code, grant_type: 'authorization_code', redirect_uri: redirect, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET }),
+          });
+          if (!res.ok) throw new HttpError(502, 'connection_failed', 'Google did not accept the sign-in. Try again.');
+          const tokens = await res.json();
+          if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Tectura to stay connected. Try again.');
+          // Both boxes are needed on Google's screen: one to write job steps, one to show the person's own events.
+          if (!String(tokens.scope ?? '').includes('calendar.app.created') || !String(tokens.scope ?? '').includes('calendar.events.readonly')) {
+            throw new HttpError(502, 'connection_failed', 'Google Calendar was not fully allowed on Google’s screen. Try again and tick both calendar boxes.');
+          }
+          const who = await fetchFn('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tokens.access_token}` } });
+          const account = who.ok ? await who.json() : {};
+          return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token }, accountLabel: account.email || 'Google account' };
+        },
+        // A fresh one-hour access token; the refresh token, and the Tectura calendar's id kept with it, stay.
+        async refresh(tokens) {
+          const res = await fetchFn('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET }),
+          });
+          if (!res.ok) throw new HttpError(502, 'connection_failed', 'Google Calendar needs to be connected again.');
+          return { ...tokens, accessToken: (await res.json()).access_token };
+        },
+        /** Makes the "Tectura" calendar in the person's Google account. @returns its id */
+        async makeCalendar(tokens) {
+          const out = await api(tokens, 'POST', '/calendars', { summary: 'Tectura', description: 'Job steps from Tectura. Changes made here are replaced by Tectura.', timeZone: 'America/Los_Angeles' });
+          if (!out.ok || !out.json?.id) throw failed();
+          return out.json.id;
+        },
+        /**
+         * Events of one calendar between two moments, every page, repeating events opened into single ones, as Google
+         * gives them. In Pacific time, so an event's dateTime starts with its Pacific day. @returns null when the
+         * calendar is gone (deleted in Google)
+         */
+        async listEvents(tokens, calendarId, timeMin, timeMax) {
+          const items = [];
+          let pageToken = '';
+          for (let page = 0; page < 20; page += 1) {
+            const q = new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', timeMin, timeMax, maxResults: '250', timeZone: 'America/Los_Angeles', ...(pageToken ? { pageToken } : {}) });
+            const out = await api(tokens, 'GET', `/calendars/${encodeURIComponent(calendarId)}/events?${q}`);
+            if (out.status === 404 || out.status === 410) return null;
+            if (!out.ok) throw failed();
+            items.push(...(out.json?.items ?? []));
+            pageToken = out.json?.nextPageToken ?? '';
+            if (!pageToken) break;
+          }
+          return items;
+        },
+        /** Writes one event under its own id: made when new, replaced when it is there already (also once deleted). */
+        async putEvent(tokens, calendarId, event) {
+          const at = `/calendars/${encodeURIComponent(calendarId)}/events`;
+          let out = await api(tokens, 'POST', at, event);
+          if (out.status === 409) out = await api(tokens, 'PUT', `${at}/${encodeURIComponent(event.id)}`, { ...event, status: 'confirmed' });
+          if (!out.ok) throw failed();
+        },
+        async deleteEvent(tokens, calendarId, eventId) {
+          const out = await api(tokens, 'DELETE', `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`);
+          if (!out.ok && out.status !== 404 && out.status !== 410) throw failed();
+        },
+        revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
+      };
+    })(),
     // Gmail, with the same Google sign-in app as Drive. Personal: each person connects their own
     // mailbox (see PROVIDERS). Three permissions: gmail.readonly to list and read conversations,
     // gmail.send to send, and gmail.modify to mark read, star, archive and move to Trash (it
@@ -802,13 +891,26 @@ export async function dropMemberMail(sys, { companyId, userId, actorUserId }, co
       WHERE c.id = old.id RETURNING old.token_cipher`,
     [companyId, userId],
   );
-  if (rows.length === 0) return null;
+  // Their Google Calendar connection goes too (src/services/gcal.js), revoked with the mailbox.
+  const cal = (await sys.query(
+    `UPDATE connections c SET token_cipher = NULL, account_label = NULL, connected_by = NULL, connected_at = NULL, updated_at = now()
+       FROM (SELECT id, token_cipher FROM connections WHERE company_id = $1 AND provider = 'gcal' AND user_id = $2 AND connected_at IS NOT NULL FOR UPDATE) old
+      WHERE c.id = old.id RETURNING old.token_cipher`,
+    [companyId, userId],
+  )).rows[0];
+  const revokeCal = async () => {
+    const app = cal && connectors.app('gcal');
+    if (app?.revoke) await app.revoke(await connectors.open(cal.token_cipher)).catch(() => {});
+  };
+  if (cal) await recordAudit(sys, { companyId, actorUserId, action: 'connection.disconnected', target: 'Google Calendar (member deactivated)' });
+  if (rows.length === 0) return cal ? revokeCal : null;
   await sys.query('DELETE FROM mail_threads WHERE company_id = $1 AND user_id = $2', [companyId, userId]);
   await sys.query('DELETE FROM mail_sync WHERE company_id = $1 AND user_id = $2', [companyId, userId]);
   await recordAudit(sys, { companyId, actorUserId, action: 'connection.disconnected', target: 'Gmail (member deactivated)' });
   return async () => {
     const app = connectors.app('gmail');
     if (app?.revoke) await app.revoke(await connectors.open(rows[0].token_cipher)).catch(() => {});
+    await revokeCal();
   };
 }
 

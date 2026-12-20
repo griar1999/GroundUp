@@ -52,6 +52,7 @@ import { createConnectors } from './services/connections.js';
 import { copyAll, pullAll as pullDropboxFolders } from './services/dropbox.js';
 import { importAll } from './services/sheets.js';
 import { runScheduleDrafts } from './services/schedulemail.js';
+import { syncConnected } from './services/gcal.js';
 import { createReader } from './services/receipts.js';
 import { createMailer } from './services/email.js';
 import { runReminders } from './services/invoices.js';
@@ -102,6 +103,8 @@ export default {
       // Check registers kept in Google Sheets are read in daily too.
       console.log(`Checks read from Google Sheets: ${await importAll({ db, connectors: createConnectors(env) })}`);
       console.log(`QuickBooks companies synced: ${await syncAll({ db, connectors: createConnectors(env) })}`);
+      // Google Calendar (src/services/gcal.js): everyone's dated steps written to their Tectura calendar. A count only.
+      console.log(`Google Calendars synced: ${await syncConnected({ db, connectors: createConnectors(env) }, null, env.APP_ORIGIN ?? '')}`);
       // The bank feed (src/services/plaid.js): new bank and card transactions into Reconcile, matched like statements.
       console.log(`Bank feed lines added: ${await syncBankFeeds({ db, plaid: createPlaid(env), connectors: createConnectors(env), withSystem })}`);
     } finally {

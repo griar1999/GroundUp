@@ -34,11 +34,11 @@ async function setup(env = { CONNECTIONS_KEY: KEY, DROPBOX_CLIENT_ID: 'id', DROP
 test('the list is cut to the role; choices are saved per company', async () => {
   const { call } = await setup();
   const all = (await call('alice', 'GET', '/api/connections')).body;
-  assert.deepEqual(all.map((c) => c.provider), ['dropbox', 'box', 'gdrive', 'monday', 'gmail', 'quickbooks', 'plaid']);
-  assert.deepEqual(all.map((c) => c.available), [true, false, false, false, false, false, false]);
+  assert.deepEqual(all.map((c) => c.provider), ['dropbox', 'box', 'gdrive', 'monday', 'gcal', 'gmail', 'quickbooks', 'plaid']);
+  assert.deepEqual(all.map((c) => c.available), [true, false, false, false, false, false, false, false]);
   assert.ok(all.every((c) => !c.connected));
-  // A project manager only has their own Gmail; crew have nothing.
-  assert.deepEqual((await call('pam', 'GET', '/api/connections')).body.map((c) => c.provider), ['gmail']);
+  // A project manager only has their own Google Calendar and Gmail; crew have nothing.
+  assert.deepEqual((await call('pam', 'GET', '/api/connections')).body.map((c) => c.provider), ['gcal', 'gmail']);
   assert.equal((await call('carl', 'GET', '/api/connections')).status, 403);
   assert.equal((await call('pam', 'PUT', '/api/connections/quickbooks', { invoices: true })).status, 403);
   assert.equal((await call('pam', 'POST', '/api/connections/dropbox/connect')).status, 403);
@@ -55,7 +55,7 @@ test('the list is cut to the role; choices are saved per company', async () => {
   // Gmail is each person's own.
   await call('pam', 'PUT', '/api/connections/gmail', { showOnJobs: true });
   assert.equal((await call('alice', 'GET', '/api/connections')).body.find((c) => c.provider === 'gmail').options.find((o) => o.key === 'showOnJobs').value, false);
-  assert.equal((await call('pam', 'GET', '/api/connections')).body[0].options.find((o) => o.key === 'showOnJobs').value, true);
+  assert.equal((await call('pam', 'GET', '/api/connections')).body.find((c) => c.provider === 'gmail').options.find((o) => o.key === 'showOnJobs').value, true);
   assert.equal((await call('alice', 'PUT', '/api/connections/nothing', {})).status, 404);
 });
 

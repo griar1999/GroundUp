@@ -597,6 +597,7 @@ button.as-row { width: 100%; border: 0; background: none; text-align: left; font
 .service-mark.box { background: #0f6fc6; }
 .service-mark.gdrive { background: #1e8e3e; }
 .service-mark.gmail { background: #d93025; }
+.service-mark.gcal { background: #1a73e8; }
 .service-mark.quickbooks { background: #2ca01c; }
 
 .chip.ok { color: #17592f; border-color: #bfe3cb; background: #e6f4ea; }
@@ -2768,3 +2769,6 @@ a.mr-chip { text-decoration: none; }
 }
 /* Sort jobs by construction date (statusMenu): a full-width row under the statuses, a one-tap reset of the job order. */
 .status-menu .sm-sort { min-height: 44px; display: flex; align-items: center; justify-content: center; gap: var(--sp-1); width: 100%; }
+/* Jobs > Calendar: the person's own Google events (src/services/gcal.js), read only, in Google blue with a dashed
+   edge so they are not taken for job steps. */
+.cl-step.cl-google { border-left: 4px dashed #1a73e8; background: #f1f6fe; flex-wrap: wrap; gap: 0 var(--sp-2); padding-block: var(--sp-2); }

@@ -915,8 +915,9 @@ function moreSections() {
     can('financials.view') && ['subs', 'Subcontractors', 'people'],
     // Settings is shown only to people who can use it (owner and office).
     can('settings.manage') && ['settings', 'Settings', 'gear'],
-    // Gmail is personal: a project manager has no Settings, so their own connection is listed here.
+    // Gmail and Google Calendar are personal: a project manager has no Settings, so their own connections are listed here.
     !can('settings.manage') && can('projects.edit') && ['settings/connections/gmail', 'Gmail', 'share'],
+    !can('settings.manage') && can('projects.edit') && ['settings/connections/gcal', 'Google Calendar', 'calendar'],
   ].filter(Boolean);
 }
 
@@ -3180,6 +3181,7 @@ async function jobsScreen(me, message) {
   const monday = (text) => { const [y, m, d] = text.split('-').map(Number); const t = new Date(y, m - 1, d); t.setDate(t.getDate() - ((t.getDay() + 6) % 7)); return iso(t); };
   const iso = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
   const plus = (text, n) => { const [y, m, d] = text.split('-').map(Number); return iso(new Date(y, m - 1, d + n)); };
+  const googleWeeks = {};
   const drawCalendar = async (shown) => {
     if (!jobsView.week) jobsView.week = monday(today());
     if (!schedule) {
@@ -3190,6 +3192,16 @@ async function jobsScreen(me, message) {
     const ids = new Set(shown.map((j) => j.id));
     const start = jobsView.week;
     const days = Array.from({ length: 7 }, (_, i) => plus(start, i));
+    // The person's own Google events for the week, when they connected Google Calendar (GET /api/calendar/google, which
+    // also brings their Tectura calendar in Google up to date). Kept per week while the screen is open; a failure
+    // simply shows the week without them.
+    if (!(start in googleWeeks)) {
+      googleWeeks[start] = null;
+      api('GET', `/api/calendar/google?from=${start}&to=${days[6]}`)
+        .then((out) => { googleWeeks[start] = out.events ?? []; if (jobsView.view === 'calendar' && jobsView.week === start) draw(); })
+        .catch(() => { googleWeeks[start] = []; });
+    }
+    const theirs = googleWeeks[start] ?? [];
     const steps = schedule.filter((t) => ids.has(t.projectId) && t.dueDate >= start && t.dueDate <= days[6]);
     const late = schedule.filter((t) => ids.has(t.projectId) && t.dueDate < today()).length;
     const pickWeek = el('input', { type: 'date', 'aria-label': 'Week', value: start, onchange: (e) => { if (e.target.value) { jobsView.week = monday(e.target.value); draw(); } } });
@@ -3241,7 +3253,10 @@ async function jobsScreen(me, message) {
         const name = new Date(y, m - 1, n).toLocaleDateString(undefined, { weekday: 'short' });
         return el('section', { class: `cl-day${d === today() ? ' today' : ''}${list.length ? '' : ' empty'}`, 'aria-label': `${name} ${day(d)}` },
           el('div', { class: 'cl-when' }, el('span', {}, name), el('b', {}, String(n))),
-          el('div', { class: 'cl-list' }, list.length ? list.map(step) : el('span', { class: 'meta' }, '—')));
+          el('div', { class: 'cl-list' },
+            list.length ? list.map(step) : !theirs.some((g) => g.date === d) && el('span', { class: 'meta' }, '—'),
+            // Google events: read only, marked so they are not taken for job steps.
+            theirs.filter((g) => g.date === d).map((g) => el('div', { class: 'cl-step cl-google' }, el('b', {}, g.title), el('span', { class: 'meta' }, g.allDay ? 'Google · all day' : `Google · ${clock(g.time)}`)))));
       })),
     );
   };
@@ -11295,6 +11310,8 @@ async function connectionScreen(me, provider) {
         { class: 'card', 'aria-label': c.label },
         el('div', { class: 'head' }, el('div', { class: 'row' }, serviceMark(c), el('h2', {}, c.label)), serviceState(c)),
         c.connected && el('span', { class: 'meta wrap' }, [c.accountLabel, `connected ${day(c.connectedOn)}`, c.connectedBy && `by ${c.connectedBy}`].filter(Boolean).join(' · ')),
+        // What Google Calendar does, both ways (src/services/gcal.js): nothing to choose, so it is said here.
+        provider === 'gcal' && el('p', { class: 'meta wrap' }, 'Your dated job steps go to a "Tectura" calendar in your Google account and update when a date changes here. Your own Google events show on Jobs > Calendar, for you only.'),
         problem,
         form,
       ),

@@ -33,6 +33,7 @@ import { HttpError } from './errors.js';
 import { effectivePermissions } from './permissions.js';
 import { getCompany, loadIdentity, signUpCompany, updateCompany, saveLogo, removeLogo, readLogo, MAX_LOGO_BYTES } from './services/companies.js';
 import * as members from './services/members.js';
+import * as gcal from './services/gcal.js';
 import * as settings from './services/settings.js';
 import * as projects from './services/projects.js';
 import * as money from './services/project-money.js';
@@ -546,7 +547,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     return c.json({ reset: true });
   });
 
-  // A member set to disabled also loses their Gmail connection to this company (connections.dropMemberMail), done as
+  // A member set to disabled also loses their Gmail and Google Calendar connections to this company (connections.dropMemberMail), done as
   // the system once the change is saved, never inside the company's transaction.
   app.patch('/api/members/:id', async (c) => {
     const ctx = await tenantContext(c);
@@ -649,6 +650,15 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.post('/api/projects/:id/reopen', tenant('projects.edit', (c, tx, ctx) => projects.reopenBid(tx, ctx, idParam(c, 'project_not_found'))));
 
   app.get('/api/schedule', tenant('projects.view', (c, tx) => projects.listSchedule(tx)));
+  // Google Calendar, both ways (src/services/gcal.js): the person's own Google events for the week on Jobs > Calendar,
+  // and, after the answer has gone back, their dated steps written to their Tectura calendar in Google.
+  app.get('/api/calendar/google', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const out = await gcal.googleEvents({ db, connectors }, ctx, c.req.query('from'), c.req.query('to'));
+    if (out.connected) await afterAnswer(c, gcal.syncSteps({ db, connectors }, ctx, originOf(c)).catch((err) => console.error(`Google Calendar sync failed: ${err?.code ?? err?.name ?? 'error'}`)));
+    return noStore(c, out);
+  });
 
   // The Dashboard and Reports screens add these rows up themselves. Money is a
   // separate call so people without financials.view never receive it.
@@ -810,6 +820,17 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   // doing it is often a project manager who may not see money, so the tick
   // is saved with their own access first, and the invoice is then raised by
   // the server for their company. A failure there never undoes the tick.
+  // Work that may finish after the answer has gone back (waitUntil on Workers); run at once where there is none (tests).
+  const afterAnswer = (c, work) => {
+    let later = null;
+    try { later = c.executionCtx; } catch { later = null; }
+    if (later?.waitUntil) later.waitUntil(work); else return work;
+    return null;
+  };
+  /** Syncs the company's connected Google Calendars after a step changed (src/services/gcal.js), once the answer has gone. */
+  const calendarsAfter = (c, companyId) => connectors.app('gcal')
+    ? afterAnswer(c, gcal.syncConnected({ db, connectors }, companyId, originOf(c)).catch(() => {}))
+    : null;
   app.patch('/api/tasks/:id', async (c) => {
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
@@ -834,12 +855,18 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
         console.error(`Invoice not raised: ${err?.name ?? 'error'}`);
       }
     }
+    // A step's day, time, name or done-ness shows in Google Calendar: everyone who connected theirs is brought up to date.
+    if (['dueDate', 'dueTime', 'title', 'isDone', 'dateKind'].some((key) => body[key] !== undefined)) await calendarsAfter(c, ctx.companyId);
     return c.json(task);
   });
 
-  app.delete('/api/tasks/:id', tenant('projects.edit', async (c, tx) => {
-    await projects.deleteTask(tx, idParam(c, 'task_not_found'));
-  }));
+  app.delete('/api/tasks/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('projects.edit')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    await withTenant(db, ctx, (tx) => projects.deleteTask(tx, idParam(c, 'task_not_found')));
+    await calendarsAfter(c, ctx.companyId);
+    return c.body(null, 204);
+  });
 
   // Who is on a job. Everyone who can see the job can see its crew; putting
   // people on or taking them off needs projects.edit.

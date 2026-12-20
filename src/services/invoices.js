@@ -44,8 +44,8 @@ const longDay = (ymd) => new Date(`${ymd}T00:00:00Z`).toLocaleDateString('en-US'
 
 const INVOICE_COLUMNS = `id, payment_id AS "paymentId", number, status, to_char(issued_on, 'YYYY-MM-DD') AS "issuedOn", sent_to AS "sentTo",
   to_char(due_on, 'YYYY-MM-DD') AS "dueOn",
-  -- Whether the client's link still works: until the invoice is paid, unless cancelled or replaced (see "How long a link works" below).
-  (token_hash IS NOT NULL) AS "linkLive"`;
+  -- Whether the client's link still works: for 60 days from the last send, paid or not, unless cancelled (see "How long a link works" below).
+  (token_hash IS NOT NULL AND sent_at > now() - interval '60 days') AS "linkLive"`;
 
 // --- Due date (0065; owner, 2026-12-13) --------------------------------------------
 // Chosen in the send panel each time an invoice goes out. The panel is prefilled from the client's payment terms.
@@ -286,7 +286,7 @@ export async function raiseForJob(sys, ctx, projectId) {
  *   the job's own recipients (see recipients above), so an invoice can never be sent to a typed-in stranger
  * @returns what the email and the screen need; `token` is the link's secret; `toList` is every address to e-mail
  */
-export async function send(sys, ctx, invoiceId, { emailing, chosen, dueOn }) {
+export async function send(sys, ctx, invoiceId, { emailing, chosen, dueOn, linkKey = '' }) {
   const found = (await sys.query(
     `SELECT i.id, i.number, i.status, i.payment_id AS "paymentId", i.project_id AS "projectId", COALESCE(p.title, 'Full invoice') AS title,
             pr.name AS "jobName", pr.client_name AS "clientName", -- The client's billing email when it has one (0024), else the job's contact.
@@ -301,7 +301,7 @@ export async function send(sys, ctx, invoiceId, { emailing, chosen, dueOn }) {
   )).rows[0];
   if (!found) throw new HttpError(404, 'invoice_not_found');
   const { totalCents, paidCents } = await figures(sys, ctx.companyId, found);
-  const token = randomToken();
+  const token = await linkToken(linkKey, invoiceId);
   const today = pacificToday();
   // The due date picked in the send panel: today or later, within a year. Sent without one (older screens), the
   // invoice keeps the date it had, or takes the client's terms.
@@ -353,10 +353,10 @@ export async function send(sys, ctx, invoiceId, { emailing, chosen, dueOn }) {
 }
 
 /** Sends one invoice and emails it. @returns {{ invoice, emailed: boolean, link: string }} */
-export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent }, ctx, invoiceId, chosen, dueOn) {
+export async function sendAndEmail({ withSys, mailer, origin, sent: afterSent, linkKey }, ctx, invoiceId, chosen, dueOn) {
   // Whether this company can e-mail at all: its own mailbox (src/services/companymail.js) or the fallback mailer.
   const emailing = mailer.ready ? await mailer.ready(ctx.companyId) : mailer.configured;
-  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing, chosen, dueOn }));
+  const sent = await withSys((sys) => send(sys, ctx, invoiceId, { emailing, chosen, dueOn, linkKey }));
   const link = `${origin}/invoice#${sent.token}`;
   // One e-mail per person, each with the same private link.
   let emailed = false;
@@ -415,11 +415,35 @@ export async function sendPaymentReceipt({ withSys, mailer, origin }, ctx, proje
 
 // --- The client's page (no login; the secret in the link is the only key) -----------
 
-// --- How long a link works (owner, 2026-12-14) --------------------------------------------------------------------
-// A client's invoice link works until the invoice is paid (owner's choice, 2026-12-14; it was 7, then 15 days).
-// Paid is decided on the figures, when publicView runs: what was received covers the invoice's total. Sending the
-// invoice again makes a new link and ends the old one, and a person who handles money can cancel a link at any time
-// (cancelLink), which ends it at once. A cancelled link has no token_hash, so it matches nothing.
+// --- How long a link works (owner, 2026-12-20) --------------------------------------------------------------------
+// A client's invoice link works for 60 days from the last time the invoice was sent, and keeps working once the
+// invoice is paid: the page then shows Paid in Full (owner, 2026-12-20; it was "until paid" from 2026-12-14).
+// The link never changes: sending the invoice again e-mails the same link and starts its 60 days afresh. A person
+// who handles money can still cancel it (cancelLink), which ends it at once; sending again after that brings the
+// same link back.
+// Why the same link: only the link's hash is stored (token_hash), so the secret cannot be read back. It is instead
+// worked out the same way each time from the invoice's id and a server-only key (HMAC-SHA256 with a key derived
+// from CONNECTIONS_KEY by HKDF, so it is never the key that seals connection tokens). Without that key (local
+// development) each send makes a random link, as before. Changing CONNECTIONS_KEY changes every link at its next send.
+const LINK_DAYS = 60;
+
+const linkKeys = new Map();
+/** @returns the link's secret for this invoice: the same for every send while the server key stays the same. */
+export async function linkToken(linkKey, invoiceId) {
+  if (!linkKey) return randomToken();
+  if (!linkKeys.has(linkKey)) {
+    linkKeys.set(linkKey, (async () => {
+      const raw = Uint8Array.from(atob(linkKey), (ch) => ch.charCodeAt(0));
+      const base = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey']);
+      return crypto.subtle.deriveKey(
+        { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('tectura invoice link v1') },
+        base, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign'],
+      );
+    })());
+  }
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', await linkKeys.get(linkKey), new TextEncoder().encode(`invoice:${invoiceId}`)));
+  return btoa(String.fromCharCode(...mac)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 
 /**
  * Ends an invoice's private link now; the invoice itself stays, and sending it again makes a new link. Invoices are
@@ -440,10 +464,11 @@ export async function publicView(db, token) {
   return db.transaction(async (sys) => {
     const row = await pageRow(sys, 'i.token_hash = $1 AND i.status = $2', [hash, 'sent']);
     if (!row) throw new HttpError(404, 'invoice_not_found');
+    // 60 days from the last send (see "How long a link works"); paid or not makes no difference.
+    const age = (await sys.query(`SELECT sent_at > now() - make_interval(days => $2) AS live FROM invoices WHERE token_hash = $1`, [hash, LINK_DAYS])).rows[0];
+    if (!age?.live) throw new HttpError(410, 'invoice_link_expired', `This link has expired. Ask ${row.companyName} to send the invoice again.`);
     const { companyId, projectId, paymentId, ...shown } = row;
     const sums = await figures(sys, companyId, { projectId, paymentId, jobName: row.jobName });
-    // Paid in full: the link has done its job and stops (owner, 2026-12-14). The client is thanked, not refused.
-    if (sums.totalCents > 0 && sums.paidCents >= sums.totalCents) throw new HttpError(410, 'invoice_paid', `This invoice has been paid in full. Thank you from ${row.companyName}.`);
     // Each opening of the page is counted (first, last, how many; email tracking, 0070): the company sees "Viewed".
     await sys.query('UPDATE invoices SET first_viewed_at = COALESCE(first_viewed_at, now()), last_viewed_at = now(), view_count = view_count + 1 WHERE token_hash = $1', [hash]);
     // amountCents is the invoice's total (kept under its old name for the line-invoice page and its tests).

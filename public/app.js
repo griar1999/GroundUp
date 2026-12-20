@@ -758,7 +758,7 @@ function dragByGrip(li, grip, onDrop) {
  * rows: { top, statuses, bottom }, each [key, words]; statuses add the plain name for their grip's label. A status
  * key is its id, and '' for No status (filter 'none').
  */
-function statusMenu(rows, value, onPick, onOrder) {
+function statusMenu(rows, value, onPick, onOrder, onSortByDate = null) {
   const button = el('button', { type: 'button', class: `icon-btn filter-pick${value !== 'active' ? ' on' : ''}`, 'aria-label': 'Status', 'aria-haspopup': 'dialog', title: 'Status' }, icon('filter'));
   button.addEventListener('click', () => {
     const choose = (key) => { sheet.close(); onPick(key); };
@@ -777,6 +777,7 @@ function statusMenu(rows, value, onPick, onOrder) {
         el('ul', { class: 'sec-order' }, fixed(rows.top)),
         statuses,
         el('ul', { class: 'sec-order' }, fixed(rows.bottom)),
+        onSortByDate && el('button', { type: 'button', class: 'sm-sort', onclick: () => { sheet.close(); onSortByDate(); } }, icon('calendar'), ' Sort jobs by construction date'),
         el('div', { class: 'row' },
           el('span', { class: 'meta' }, 'Drag to reorder'),
           el('button', { type: 'button', 'aria-label': 'Reset to board order', onclick: () => { saveSectionOrder([]); draw(); onOrder(); } }, 'Reset'),
@@ -2626,7 +2627,7 @@ function jobsTable(title, list, ctx) {
           if (!(await takeDrop(id, job.id))) ctx.move?.(id, job.id);
         },
       },
-      // With no queue to move within (ctx.move null: the list is in date order) the handle only drags a job to another status.
+      // Without ctx.move (archived jobs, or no right to edit) the handle only drags a job to another status.
       el('td', { class: 'grip' }, may.edit && el('button', {
         type: 'button', class: 'jb-grip', draggable: 'true', 'aria-label': ctx.move ? `Move ${job.name}. Drag, or press the up or down arrow key.` : `Drag ${job.name} to another status`, title: ctx.move ? 'Drag to move' : 'Drag to another status',
         ondragstart: (e) => { jobsView.dragging = job.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', job.name); },
@@ -2951,7 +2952,7 @@ function jobGrid(job, money, may, redraw, estimate) {
   return box;
 }
 
-/** Jobs by construction date (startDate), latest first; undated jobs last, keeping their order (the sort is stable). */
+/** Jobs by construction date (startDate), latest first; undated jobs last, keeping their order (the sort is stable). Used by Sort by construction date. */
 function byConstructionDate(jobs) {
   return [...jobs].sort((a, b) => (b.startDate ?? '').localeCompare(a.startDate ?? ''));
 }
@@ -3003,6 +3004,38 @@ async function jobsScreen(me, message) {
       return false;
     }
   };
+  /** Puts one job just before (or, with place 'after', just after) another in the queue and saves the whole board's order. `focus`: the job whose handle keeps the keyboard. */
+  const move = async (id, beforeId, focus, place) => {
+    const from = jobs.findIndex((j) => j.id === id);
+    if (from < 0 || id === beforeId) return;
+    // A card says exactly where it was dropped (`place`). A grid row dragged downwards lands just after the one it was dropped on; upwards, just before it.
+    const after = place ? place === 'after' : !focus && from < jobs.findIndex((j) => j.id === beforeId);
+    const [job] = jobs.splice(from, 1);
+    jobs.splice(jobs.findIndex((j) => j.id === beforeId) + (after ? 1 : 0), 0, job);
+    draw();
+    if (focus) board.querySelector(`[aria-label^="Move ${CSS.escape(jobs.find((j) => j.id === focus).name)}."]`)?.focus();
+    try {
+      await api('PUT', '/api/projects/order', { ids: jobs.map((j) => j.id) });
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  /**
+   * Sort by construction date (the Status menu; owner, 2026-12-21): puts the whole queue in construction-date order,
+   * latest first, undated last, and saves it. The list keeps the saved order, so drag and drop still moves a job
+   * anywhere afterwards; the date sort is a one-tap reset, not a rule.
+   */
+  const sortByDate = canEdit && !jobsView.archived ? async () => {
+    const sorted = byConstructionDate(jobs);
+    jobs.splice(0, jobs.length, ...sorted);
+    draw();
+    try {
+      await api('PUT', '/api/projects/order', { ids: jobs.map((j) => j.id) });
+      toast('Sorted by construction date');
+    } catch (err) {
+      toast(err.message);
+    }
+  } : null;
   // The statuses behind a filter icon in the search box (a row of chips slid sideways on a phone). The box's
   // placeholder says which one is showing and how many. Archived jobs are a separate list from the server, so
   // choosing it loads the screen again; a status only redraws.
@@ -3039,10 +3072,8 @@ async function jobsScreen(me, message) {
   // List, board and calendar all draw from the jobs chosen here.
   const draw = () => {
     const q = jobsView.query.trim().toLowerCase();
-    // Latest construction date first (owner, 2026-12-20), in every view; jobs with no date come last, in the saved
-    // queue order. The order is set by the date, so jobs are no longer dragged up and down within a status: a drag
-    // only moves a job to another status.
-    const found = byConstructionDate(jobs).filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm, j.coordinatorName ?? ''].some((v) => (v ?? '').toLowerCase().includes(q)));
+    // The saved queue order (drag and drop, or Sort by construction date in the Status menu).
+    const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm, j.coordinatorName ?? ''].some((v) => (v ?? '').toLowerCase().includes(q)));
     const loose = found.filter((j) => !inGroup(j));
     // "Mine": the active jobs this person is on the crew of, offered once they are on any.
     const anyMine = found.some((j) => j.mine);
@@ -3068,7 +3099,7 @@ async function jobsScreen(me, message) {
       top: [['active', words('active', 'Active')], ...(anyMine ? [['mine', words('mine', 'Mine')]] : [])],
       statuses: [...boardGroups.map((g) => [g.id, words(g.id, g.label), g.label]), ...(loose.length ? [['', words('none', 'No status'), 'No status']] : [])],
       bottom: [['attention', words('attention', 'Needs attention')], ['archived', old ? `Archived (${found.length})` : 'Archived']],
-    }, old ? 'archived' : jobsView.filter, pickFilter, draw);
+    }, old ? 'archived' : jobsView.filter, pickFilter, draw, sortByDate);
     pickIcon.classList.toggle('flagged', !old && count('attention') > 0);
     filterSlot.replaceChildren(pickIcon);
     search.placeholder = old ? `Search archived jobs · ${found.length}` : jobsView.filter === 'active' ? `Search jobs, clients, cities · ${count('active')}` : `Search ${current?.[1] ?? ''} · ${count(jobsView.filter)}`;
@@ -3091,12 +3122,12 @@ async function jobsScreen(me, message) {
       return;
     }
     // Archived jobs have no queue, so their cards cannot be moved.
-    const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id), null);
+    const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id), canEdit && !old ? move : null);
     // On a computer the board is a grid, one status per panel; a phone keeps the cards.
     if (wide.matches) {
       // Each status section takes jobs dropped from another one (its status changes); `groupId` undefined: a list
       // that is not one status (search results, archived), which takes no drops.
-      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move: null, jobs, setStatus: canEdit && !old ? setStatus : null };
+      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move: canEdit && !old ? move : null, jobs, setStatus: canEdit && !old ? setStatus : null };
       const panels = !q && !old && jobsView.filter === 'active'
         ? activeSections.map(([id, label]) => [label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j))), id]).filter(([, list]) => list.length > 0)
         : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', shown, undefined]];

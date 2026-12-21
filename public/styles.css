@@ -2182,6 +2182,7 @@ a.jk-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; 
 .jk-checks { background: #f2b530; }
 .jk-bills { background: #f47722; }
 .jk-typed { background: #8a6bbf; }
+.jk-subs { background: #1f9e9a; }
 .jk-note { margin: var(--sp-1) var(--sp-1) var(--sp-3); }
 /* Signing page (signScreen / docSheet): the document as a letter-size page on a desktop, a full-width
    reflowing page on a phone or tablet. 816 x 1056 px is 8.5 x 11 in at 96 px per inch. */
@@ -2802,3 +2803,18 @@ a.mr-chip { text-decoration: none; }
 .cc-answer .row { display: flex; gap: var(--sp-2); align-items: baseline; flex-wrap: wrap; }
 .cc-answer p { margin: 0; }
 .cc-words { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Payments to subs (subPayScreen / subcontractsCard in public/app.js): the subcontract's figures in a wrapping grid
+   (three across, two on narrow phones) and the register checks offered on the payment form. */
+.sp-name { font-weight: 700; color: inherit; }
+.sp-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); margin: var(--sp-2) 0; }
+.sp-fig { display: grid; gap: 2px; }
+.sp-fig small { font-size: 13px; color: var(--muted); }
+.sp-fig b { font-size: 16px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sp-fig.good b { color: #12805c; }
+.sp-fig.warn b { color: var(--action-ink); }
+.sp-checks { display: grid; gap: var(--sp-1); }
+.sp-checks .chip { min-height: 44px; cursor: pointer; }
+@media (max-width: 420px) { .sp-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.sp-list .bud-row, .sp-head .bud-row { justify-content: flex-start; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.sp-list .what { display: grid; gap: var(--sp-1); }

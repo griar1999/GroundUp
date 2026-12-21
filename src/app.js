@@ -51,6 +51,7 @@ import { companyMailer } from './services/companymail.js';
 import * as emailtrack from './services/emailtrack.js';
 import * as sms from './services/sms.js';
 import * as crewcheck from './services/crewcheck.js';
+import * as subpay from './services/subpay.js';
 import * as companyInvites from './services/company-invites.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
@@ -1573,6 +1574,15 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   });
   app.put('/api/files/:id/sheets/:page', tenant('projects.edit', async (c, tx, ctx) => planSheets.saveSheet(tx, ctx, idParam(c, 'file_not_found'), Number(c.req.param('page')), await jsonBody(c))));
 
+  // What subs are owed and paid (src/services/subpay.js): subcontracts added without a bid, and payments to subs.
+  app.get('/api/projects/:id/subcontracts', tenant('financials.view', (c, tx) => subpay.jobSubcontracts(tx, idParam(c, 'project_not_found'))));
+  app.post('/api/projects/:id/subcontracts', tenant('financials.edit', async (c, tx, ctx) => subpay.addSubcontract(tx, ctx, idParam(c, 'project_not_found'), await jsonBody(c))));
+  app.get('/api/subcontracts/:id', tenant('financials.view', (c, tx) => subpay.getSubcontract(tx, c.req.param('id'))));
+  app.patch('/api/subcontracts/:id', tenant('financials.edit', async (c, tx, ctx) => subpay.updateSubcontract(tx, ctx, c.req.param('id'), await jsonBody(c))));
+  app.delete('/api/subcontracts/:id', tenant('financials.edit', (c, tx, ctx) => subpay.deleteSubcontract(tx, ctx, c.req.param('id'))));
+  app.post('/api/subcontracts/:id/payments', tenant('financials.edit', async (c, tx, ctx) => subpay.addPayment(tx, ctx, c.req.param('id'), await jsonBody(c))));
+  app.delete('/api/subcontract-payments/:id', tenant('financials.edit', (c, tx, ctx) => subpay.deletePayment(tx, ctx, c.req.param('id'))));
+  app.get('/api/subs/:id/payments', tenant('financials.view', (c, tx) => subpay.subSubcontracts(tx, c.req.param('id'))));
   app.get('/api/subcontracts/:id/wording', tenant('financials.view', (c, tx) => bids.subcontractWording(tx, idParam(c, 'subcontract_not_found'))));
   app.get('/api/subcontracts/:id/changes', tenant('financials.view', (c, tx) => bids.listChanges(tx, idParam(c, 'subcontract_not_found'))));
   app.post('/api/subcontracts/:id/changes', tenant('financials.edit', async (c, tx, ctx) => bids.addChange(tx, ctx, idParam(c, 'subcontract_not_found'), await jsonBody(c))));

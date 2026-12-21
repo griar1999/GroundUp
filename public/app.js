@@ -1252,6 +1252,7 @@ async function route() {
     if (section === 'security') return await securityScreen(me);
     if (section === 'team' && id) return await memberScreen(me, id, message);
     if (section === 'team') return await teamScreen(me, message);
+    if (section === 'subs' && id) return await subScreen(me, id);
     if (section === 'subs') return await subsScreen(me);
     if (section === 'bids' && id === 'new') return await newJobScreen(me, true);
     if (section === 'bids') return await bidsScreen(me);
@@ -1289,6 +1290,7 @@ async function route() {
     if (section === 'jobs' && id && action === 'co' && sub) return await changeOrderScreen(me, id, sub);
     if (section === 'jobs' && id && action === 'bids' && sub) return await bidPackageScreen(me, id, sub);
     if (section === 'jobs' && id && action === 'subcontract' && sub) return await subcontractScreen(me, id, sub);
+    if (section === 'jobs' && id && action === 'subs' && sub) return await subPayScreen(me, id, sub);
     if (section === 'jobs' && id) return await jobScreen(me, id, message);
     return await jobsScreen(me, message);
   } catch (err) {
@@ -5661,6 +5663,7 @@ async function jobScreen(me, id, message, only = null) {
       ...(money ? paymentsCard(job, money, payments, canEditMoney, reload, files, milestones, receipts, invoices, books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, { documents: documents ?? [], spentCents, docTemplates: templates.filter((t) => t.kind === 'document') }) : []),
       documents && documentsCard(job, documents, canEditMoney, templates.filter((t) => t.kind === 'document'), money, payments ?? []),
       money && costsCard(job, costs, canEditMoney, reload, files, checks ?? [], jobRx),
+      money && subcontractsCard(job, canEditMoney),
       estimate?.estimate?.approvedOn && budgetCard(job, canEditMoney),
       // Paid in Tectura: every one of the job's own payment lines received.
       ...(books ? quickbooksCards(books, (payments ?? []).length > 0 && (payments ?? []).every((p) => p.receivedOn || p.paidCents >= p.amountCents)) : []),
@@ -6354,7 +6357,8 @@ async function subsScreen(me) {
       el('div', { class: 'bud-row' }, el('b', {}, s.name), subChip(s)),
       el('span', { class: 'fl-meta' }, s.trades.map((t) => el('span', { class: 'chip sheet' }, t))),
       el('span', { class: 'fl-meta' }, subHistory(s)));
-    return el('li', {}, mayEdit ? el('button', { type: 'button', class: 'line as-row', onclick: () => subSheet(s, trades, again) }, words) : el('div', { class: 'line' }, words));
+    // A row opens the sub's page (details and Payments); editing is the pencil there.
+    return el('li', {}, el('a', { class: 'line as-row', href: `#/subs/${s.id}` }, words));
   };
   const draw = () => {
     const q = subsView.q.trim().toLowerCase();
@@ -6675,6 +6679,175 @@ async function subcontractScreen(me, jobId, id) {
       el('h2', {}, w.title), el('pre', { class: 'prop-text sc-text' }, w.body),
       el('div', { class: 'sc-sign' }, el('div', {}, el('span', {}, 'Contractor'), el('i', {})), el('div', {}, el('span', {}, 'Subcontractor'), el('i', {}))))),
   );
+}
+
+// --- Payments to subs (owner, 2026-12-21) -------------------------------------------------------------------------
+// What each sub is owed and has been paid (src/services/subpay.js). A job's Money tab lists its subcontracts
+// (GET /api/projects/:id/subcontracts) with an Add (POST, no bid needed); a row opens the subcontract's page
+// (#/jobs/<job>/subs/<id>: GET/PATCH/DELETE /api/subcontracts/:id) with Record payment (POST .../payments), change
+// orders and the payments list. A sub's own page (#/subs/<id>) shows every job's subcontract with paid and left
+// (GET /api/subs/:id/payments). Money rights only; amounts are typed in dollars and sent in cents.
+
+const PAY_METHODS = [['check', 'Check'], ['ach', 'ACH'], ['card', 'Card'], ['cash', 'Cash'], ['other', 'Other']];
+const subMoneyLine = (c) => [`Total ${dollars(c.totalCents)}`, `Paid ${dollars(c.paidCents)}`, c.heldCents > 0 && `Held ${dollars(c.heldCents)}`, `Left ${dollars(c.leftCents)}`].filter(Boolean).join(' · ');
+/** First-row chip: paid in full, signed, or sent to sign. */
+const subStateChip = (c) => (c.totalCents > 0 && c.leftCents <= 0 ? el('span', { class: 'chip ok' }, 'Paid in full')
+  : c.documentStatus === 'signed' ? el('span', { class: 'chip ok' }, 'Signed') : c.documentStatus === 'sent' ? el('span', { class: 'chip rule' }, 'Sent to sign') : null);
+
+/** Job Money tab card: the job's subcontracts with paid and left; a row opens its page. Loads itself. */
+function subcontractsCard(job, mayEdit) {
+  const ul = el('ul', { class: 'lines sp-list', 'aria-label': 'Subcontracts' });
+  const add = () => addSubcontractForm(job);
+  const card = el('section', { class: 'card', 'aria-label': 'Subcontracts', 'aria-busy': 'true' },
+    el('h2', {}, 'Subcontracts'), ul,
+    mayEdit && el('div', { class: 'quick-add' }, el('button', { type: 'button', class: 'qa-words', onclick: add }, 'Add a subcontract'), iconButton('plus', 'Add a subcontract', { onclick: add })));
+  api('GET', `/api/projects/${job.id}/subcontracts`).then((list) => {
+    ul.replaceChildren(...(list.length ? list.map((c) => el('li', {}, el('a', { class: 'line as-row', href: `#/jobs/${job.id}/subs/${c.id}`, 'aria-label': `${c.subName}, ${c.trade}: ${subMoneyLine(c)}` },
+      el('div', { class: 'what' },
+        el('div', { class: 'bud-row' }, el('b', {}, c.subName), el('span', { class: 'chip' }, c.trade), subStateChip(c)),
+        el('span', { class: 'fl-meta' }, subMoneyLine(c)))))) : [el('li', { class: 'meta' }, 'No subcontracts yet. Awarded bids show here, or add one.')]));
+    card.removeAttribute('aria-busy');
+  }, () => card.remove());
+  return card;
+}
+
+/** Adds a subcontract without a bid: the sub, trade, amount, retainage and scope. */
+async function addSubcontractForm(job) {
+  const subs = await api('GET', '/api/subs');
+  if (!subs.length) { toast('Add the subcontractor first, under More > Subcontractors.'); return go('#/subs'); }
+  const pick = el('select', { name: 'subId', required: true, 'aria-label': 'Subcontractor' }, el('option', { value: '' }, 'Choose…'), subs.map((s) => el('option', { value: s.id }, s.name)));
+  const trade = el('input', { name: 'trade', required: true, maxlength: 80, autocomplete: 'off', placeholder: 'Electrical' });
+  // The sub's first trade fills the box until someone types in it.
+  pick.addEventListener('change', () => { const s = subs.find((x) => x.id === pick.value); if (s?.trades[0] && !trade.dataset.typed) trade.value = s.trades[0]; });
+  trade.addEventListener('input', () => { trade.dataset.typed = '1'; });
+  popupForm('Add a subcontract', [
+    el('label', {}, 'Subcontractor', pick),
+    el('label', {}, 'Trade', trade),
+    el('div', { class: 'est-grid2' },
+      el('label', {}, 'Amount', el('input', { name: 'amount', inputmode: 'decimal', required: true, autocomplete: 'off', placeholder: '25000' })),
+      el('label', {}, 'Retainage %', el('input', { name: 'retainage', inputmode: 'decimal', autocomplete: 'off', placeholder: '0' }))),
+    el('label', {}, 'Scope (one item per line)', el('textarea', { name: 'scope', rows: 3, maxlength: 4000 })),
+  ], async (f) => {
+    const made = await api('POST', `/api/projects/${job.id}/subcontracts`, { subId: f.subId.value, trade: f.trade.value, amountCents: needDollars(f.amount.value, 'the amount'), retainagePct: f.retainage.value.trim() ? Number(f.retainage.value) : 0, scope: f.scope.value });
+    toast('Subcontract added');
+    go(`#/jobs/${job.id}/subs/${made.id}`);
+  }, { redrawAfter: false });
+}
+
+/** Records a payment to the sub (or pays out held retainage), optionally filled in from a register check. */
+function subPaymentForm(c) {
+  const pct = c.retainagePct;
+  const amount = el('input', { name: 'amount', inputmode: 'decimal', required: true, autocomplete: 'off' });
+  const held = el('input', { name: 'held', inputmode: 'decimal', autocomplete: 'off' });
+  const date = el('input', { name: 'paidOn', type: 'date', required: true, value: today() });
+  const ref = el('input', { name: 'reference', maxlength: 40, autocomplete: 'off' });
+  const method = el('select', { name: 'method' }, PAY_METHODS.map(([v, w]) => el('option', { value: v }, w)));
+  const release = el('input', { type: 'checkbox', name: 'release' });
+  // Retainage is held back on what the sub billed: paid = billed - held, so held = paid x pct / (100 - pct).
+  const fillHeld = () => {
+    if (!pct || release.checked || held.dataset.typed) return;
+    const cents = parseDollars(amount.value);
+    held.value = Number.isFinite(cents) && cents > 0 ? (Math.round((cents * pct) / (100 - pct)) / 100).toFixed(2) : '';
+  };
+  amount.addEventListener('input', fillHeld);
+  held.addEventListener('input', () => { held.dataset.typed = '1'; });
+  const heldBox = el('label', { hidden: !pct }, `Retainage held back (${pct}%)`, held);
+  release.addEventListener('change', () => { heldBox.hidden = release.checked || !pct; if (release.checked && !amount.value) amount.value = (c.heldCents / 100).toFixed(2); });
+  const fromCheck = c.checks.length > 0 && el('div', { class: 'sp-checks' }, el('small', { class: 'jc-lab' }, 'From the check register'),
+    el('div', { class: 'chips' }, c.checks.slice(0, 6).map((k) => el('button', { type: 'button', class: 'chip sheet', onclick: () => {
+      amount.value = (k.amountCents / 100).toFixed(2); date.value = k.date; ref.value = k.checkNumber; method.value = 'check'; fillHeld();
+    } }, `${k.checkNumber ? `#${k.checkNumber} ` : ''}${k.payee} ${dollars(k.amountCents)}`))));
+  popupForm(`Pay ${c.subName}`, [
+    el('div', { class: 'est-grid2' }, el('label', {}, 'Amount paid', amount), el('label', {}, 'Date', date)),
+    heldBox,
+    el('div', { class: 'est-grid2' }, el('label', {}, 'Method', method), el('label', {}, 'Check or confirmation #', ref)),
+    c.heldCents > 0 && el('label', { class: 'check' }, release, el('span', {}, `Paying out held retainage (${dollars(c.heldCents)} held)`)),
+    fromCheck,
+    el('label', {}, 'Note', el('input', { name: 'note', maxlength: 300, autocomplete: 'off' })),
+  ], async (f) => {
+    await api('POST', `/api/subcontracts/${c.id}/payments`, {
+      paidOn: f.paidOn.value, amountCents: needDollars(f.amount.value, 'the amount paid'), release: f.release?.checked === true,
+      retainageCents: f.release?.checked || !pct ? 0 : parseDollars(f.held.value) ?? 0, method: f.method.value, reference: f.reference.value, note: f.note.value,
+    });
+    toast('Payment recorded');
+  });
+}
+
+/** Changes the retainage, and on a subcontract added without a bid that is not signed, its trade, amount and scope. */
+function subTermsForm(c) {
+  const terms = !c.packageId && c.documentStatus !== 'signed';
+  popupForm(`${c.subName} · ${c.trade}`, [
+    terms && el('label', {}, 'Trade', el('input', { name: 'trade', required: true, maxlength: 80, value: c.trade, autocomplete: 'off' })),
+    el('div', { class: 'est-grid2' },
+      terms && el('label', {}, 'Amount', el('input', { name: 'amount', inputmode: 'decimal', required: true, value: (c.amountCents / 100).toFixed(2), autocomplete: 'off' })),
+      el('label', {}, 'Retainage %', el('input', { name: 'retainage', inputmode: 'decimal', value: String(c.retainagePct), autocomplete: 'off' }))),
+    terms && el('label', {}, 'Scope (one item per line)', el('textarea', { name: 'scope', rows: 3, maxlength: 4000 }, c.scope)),
+    !terms && el('p', { class: 'meta' }, c.packageId ? 'The amount comes from the awarded bid; changes go in as change orders.' : 'Signed: changes go in as change orders.'),
+  ], async (f) => {
+    const body = { retainagePct: f.retainage.value.trim() ? Number(f.retainage.value) : 0 };
+    if (terms) Object.assign(body, { trade: f.trade.value, amountCents: needDollars(f.amount.value, 'the amount'), scope: f.scope.value });
+    await api('PATCH', `/api/subcontracts/${c.id}`, body);
+    toast('Saved');
+  });
+}
+
+/** A subcontract's page: what it is worth, paid, held and left; Record payment; change orders and payments. */
+async function subPayScreen(me, jobId, id) {
+  if (!me.current.permissions.includes('financials.view')) return go(`#/jobs/${jobId}`);
+  const mayEdit = me.current.permissions.includes('financials.edit');
+  const c = await api('GET', `/api/subcontracts/${id}`);
+  const fig = (label, cents, cls = '') => el('div', { class: `sp-fig ${cls}`.trim() }, el('small', {}, label), el('b', {}, dollars(cents)));
+  const removable = mayEdit && !c.packageId && c.documentStatus !== 'signed' && c.paidCents === 0;
+  const head = el('section', { class: 'card sp-head', 'aria-label': `${c.subName} subcontract` },
+    el('div', { class: 'bud-row' }, el('a', { class: 'sp-name', href: `#/subs/${c.subId}` }, c.subName), el('span', { class: 'chip' }, c.trade), subStateChip(c)),
+    el('span', { class: 'meta' }, [c.jobName, c.retainagePct ? `${c.retainagePct}% retainage` : 'No retainage', !c.packageId && 'Added without a bid'].filter(Boolean).join(' · ')),
+    el('div', { class: 'sp-figs' },
+      fig('Subcontract', c.amountCents), fig('Change orders', c.changeCents), fig('Total', c.totalCents),
+      fig('Paid', c.paidCents, 'good'), fig('Retainage held', c.heldCents), fig('Left to pay', c.leftCents, c.leftCents > 0 ? 'warn' : '')),
+    mayEdit && el('div', { class: 'row' },
+      el('button', { type: 'button', class: 'primary', onclick: () => subPaymentForm(c) }, 'Record payment'),
+      el('span', { class: 'spacer' }),
+      iconButton('plus', 'Add a change order', { onclick: () => subChangeSheet(c, () => subPayScreen(me, jobId, id)) }),
+      iconButton('pencil', 'Edit terms and retainage', { onclick: () => subTermsForm(c) }),
+      iconButton('file', 'Subcontract PDF', { href: `#/jobs/${jobId}/subcontract/${c.id}` }),
+      removable && iconButton('trash', 'Remove this subcontract', { onclick: async () => {
+        if (!confirm(`Remove the ${c.trade} subcontract with ${c.subName}?`)) return;
+        try { await api('DELETE', `/api/subcontracts/${c.id}`); toast('Removed'); go(`#/jobs/${jobId}`); } catch (err) { toast(err.message); }
+      } })),
+    c.scope && el('p', { class: 'cc-words meta' }, c.scope));
+  const payments = el('section', { class: 'card', 'aria-label': 'Payments' }, el('h2', {}, 'Payments'),
+    c.payments.length === 0 ? el('p', { class: 'meta' }, 'No payments yet.') : el('ul', { class: 'lines sp-list' }, c.payments.map((p) => el('li', { class: 'line' },
+      el('div', { class: 'what' },
+        el('div', { class: 'bud-row' }, el('b', {}, dollars(p.amountCents)), p.release && el('span', { class: 'chip ok' }, 'Retainage paid out')),
+        el('span', { class: 'fl-meta' }, [day(p.paidOn), PAY_METHODS.find(([v]) => v === p.method)?.[1], p.reference && `#${p.reference}`, p.retainageCents > 0 && `held ${dollars(p.retainageCents)}`, p.note].filter(Boolean).join(' · '))),
+      mayEdit && iconButton('trash', `Remove the ${dollars(p.amountCents)} payment of ${day(p.paidOn)}`, { onclick: async () => {
+        if (!confirm(`Remove the ${dollars(p.amountCents)} payment of ${day(p.paidOn)}?`)) return;
+        try { await api('DELETE', `/api/subcontract-payments/${p.id}`); toast('Removed'); await subPayScreen(me, jobId, id); } catch (err) { toast(err.message); }
+      } })))));
+  const changes = c.changes.length > 0 && el('section', { class: 'card', 'aria-label': 'Change orders' }, el('h2', {}, 'Change orders'),
+    el('ul', { class: 'lines' }, c.changes.map((x) => el('li', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, x.title), x.changeDate && el('span', { class: 'fl-meta' }, day(x.changeDate))), el('span', { class: 'amount' }, dollars(x.amountCents))))));
+  show(header(c.subName, me, { href: `#/jobs/${jobId}`, label: c.jobName }), nav('jobs'), el('main', { class: 'main' }, head, payments, changes));
+}
+
+/** A sub's page: their details (edited in the sub sheet) and Payments: every job's subcontract with paid and left. */
+async function subScreen(me, id) {
+  if (!me.current.permissions.includes('financials.view')) return go('#/jobs');
+  const mayEdit = me.current.permissions.includes('financials.edit');
+  const [list, contracts] = await Promise.all([api('GET', '/api/subs'), api('GET', `/api/subs/${id}/payments`)]);
+  const s = list.find((x) => x.id === id);
+  if (!s) return go('#/subs');
+  const trades = [...new Set(list.flatMap((x) => x.trades))].sort();
+  const sum = (k) => contracts.reduce((t, c) => t + c[k], 0);
+  const info = el('section', { class: 'card', 'aria-label': s.name },
+    el('div', { class: 'bud-row' }, el('b', {}, s.name), subChip(s), el('span', { class: 'spacer' }), mayEdit && iconButton('pencil', `Edit ${s.name}`, { onclick: () => subSheet(s, trades, () => subScreen(me, id)) })),
+    s.trades.length > 0 && el('span', { class: 'fl-meta' }, s.trades.map((t) => el('span', { class: 'chip' }, t))),
+    el('span', { class: 'meta' }, [s.contactName, s.phone, s.email].filter(Boolean).join(' · ') || 'No contact yet'),
+    el('span', { class: 'meta' }, [s.license && `License ${s.license}`, s.coiExpires && `Insurance to ${day(s.coiExpires)}`, subHistory(s)].filter(Boolean).join(' · ')));
+  const pays = el('section', { class: 'card', 'aria-label': 'Payments' }, el('h2', {}, 'Payments'),
+    contracts.length > 0 && el('p', { class: 'meta' }, `Total ${dollars(sum('totalCents'))} · Paid ${dollars(sum('paidCents'))}${sum('heldCents') > 0 ? ` · Held ${dollars(sum('heldCents'))}` : ''} · Left ${dollars(sum('leftCents'))}`),
+    contracts.length === 0 ? el('p', { class: 'meta' }, 'No subcontracts yet.') : el('ul', { class: 'lines sp-list' }, contracts.map((c) => el('li', {}, el('a', { class: 'line as-row', href: `#/jobs/${c.projectId}/subs/${c.id}` },
+      el('div', { class: 'what' }, el('div', { class: 'bud-row' }, el('b', {}, c.jobName), el('span', { class: 'chip' }, c.trade), subStateChip(c)), el('span', { class: 'fl-meta' }, subMoneyLine(c))))))));
+  show(header(s.name, me, { href: '#/subs', label: 'Subcontractors' }), nav('more'), el('main', { class: 'main' }, info, pays));
 }
 
 /** The sub's bid page (/bid#secret, no login): the scope and drawings, a price per item or excluded, then send. */
@@ -7351,7 +7524,7 @@ const OUT_SPLITS = [['category', 'Category'], ['job', 'Job'], ['person', 'Person
 const OUT_OPEN = ['nojob', 'nocategory', 'duplicate'];
 const OUT_FLAGS = { nojob: 'No job', nocategory: 'No category', noreceipt: 'No receipt', duplicate: 'Possible duplicate' };
 // Where a payment came from, in the words of the "same as" line under a possible duplicate.
-const OUT_SOURCES = { labor: 'Labor Ledger', card: 'AMEX', check: 'Check', cost: 'Typed on job', books: 'QuickBooks' };
+const OUT_SOURCES = { labor: 'Labor Ledger', card: 'AMEX', check: 'Check', cost: 'Typed on job', sub: 'Sub payment', books: 'QuickBooks' };
 
 // --- Opening a payment's own record (owner, 2026-12-13) ---------------------------------------------------------
 // From Money out and Job costs, a payment opens where it lives: a register check in Checks (found by its number), a
@@ -7368,6 +7541,8 @@ function qbUrl(qb) {
 /** Link attributes for a payment row, or null when it has no page. */
 function paymentHref(r) {
   if (r.source === 'check') return { href: '#/checks', onclick: () => Object.assign(checksView, { query: r.checkNumber || r.who || '', job: '', status: '', editing: null, adding: false }) };
+  // A payment to a sub opens its subcontract's page (src/services/subpay.js).
+  if (r.source === 'sub' && r.projectId && r.subcontractId) return { href: `#/jobs/${r.projectId}/subs/${r.subcontractId}` };
   const url = qbUrl(r.qb);
   return url ? { href: url, target: '_blank', rel: 'noopener' } : null;
 }
@@ -7559,7 +7734,7 @@ async function moneyOutScreen(me, split, key) {
 // Amounts are cents; the screen shows whole dollars.
 const costView = { show: 'open', sort: 'cost', query: '' };
 // The money-out sources, in the order of the bar, with the colour class of each.
-const COST_PARTS = [['labor', 'Labor'], ['amex', 'AMEX'], ['checks', 'Checks'], ['bills', 'Bills & other'], ['typed', 'Typed on job']];
+const COST_PARTS = [['labor', 'Labor'], ['amex', 'AMEX'], ['checks', 'Checks'], ['subs', 'Sub payments'], ['bills', 'Bills & other'], ['typed', 'Typed on job']];
 const COST_SORTS = [['cost', 'Biggest cost'], ['profit', 'Lowest profit'], ['owed', 'Most owed'], ['name', 'Name']];
 
 async function jobCostsScreen(me, which, by = null, name = null) {
@@ -7682,7 +7857,7 @@ async function jobCostsScreen(me, which, by = null, name = null) {
     for (const [k] of COST_PARTS) s.costs[k] += j.costs[k];
     s.costs.total += j.costs.total;
     return s;
-  }, { billed: 0, collected: 0, owed: 0, profit: 0, costs: { labor: 0, amex: 0, checks: 0, bills: 0, typed: 0, total: 0 } });
+  }, { billed: 0, collected: 0, owed: 0, profit: 0, costs: { labor: 0, amex: 0, checks: 0, subs: 0, bills: 0, typed: 0, total: 0 } });
   const card = (j) => el('a', { class: 'card jk-card', href: `#/job-costs/${j.id}`, 'data-name': j.name.toLowerCase(), 'aria-label': `${j.name}: cost ${whole(j.costs.total)}, profit ${whole(j.profitCents)}` },
     el('div', { class: 'jk-top' }, el('span', { class: 'jk-who' }, el('b', { class: 'jk-name' }, j.name), jobTags(j.id)), status(j)),
     bar(j.costs, Math.max(j.billedCents, j.costs.total)),
@@ -9718,7 +9893,7 @@ async function reportData(me) {
   // QuickBooks holds it under another number or amount, and left out the labor sheet and the AMEX ledger). The rows
   // /api/reports/money sends are kept only if this reader cannot be read. paidBy names who paid, or the record it came from.
   if (money && moneyOut) {
-    const PAYER = { labor: 'Labor sheet', card: 'AMEX card', check: 'Check', books: 'QuickBooks' };
+    const PAYER = { labor: 'Labor sheet', card: 'AMEX card', check: 'Check', sub: 'Sub payment', books: 'QuickBooks' };
     money.costs = moneyOut.rows.map((r) => ({ projectId: r.projectId, title: r.title || r.category || 'Cost', amountCents: r.amountCents, date: r.date, paidBy: PAYER[r.source] ?? r.paidBy ?? '', category: r.category ?? '', source: r.source }));
   }
   const jobs = new Map(work.jobs.map((j) => [j.id, j]));
@@ -9814,7 +9989,7 @@ function buildReports(data, view) {
     add('costs-paidby', 'Costs', 'Costs by who paid', cash(spent), lines(sumBy(costs, (r) => r.paidBy || 'Not said'), (k) => k), ['Paid by', 'Entries', 'Cost']);
     add('costs-category', 'Costs', 'Costs by category', cash(spent), lines(sumBy(costs, (r) => r.category || (r.source === 'cost' ? 'Job costs' : 'No category')), (k) => k), ['Category', 'Entries', 'Cost']);
     add('costs-payee', 'Costs', 'Costs by payee or item', cash(spent), lines(sumBy(costs, (r) => r.title), (k) => k), ['Payee or item', 'Entries', 'Cost']);
-    add('costs-source', 'Costs', 'Costs by where they were entered', cash(spent), lines(sumBy(costs, (r) => r.source), (k) => ({ cost: 'Typed on the job', check: 'Check register', books: 'QuickBooks', labor: 'Labor sheet', card: 'AMEX card' })[k] ?? 'Other'), ['Source', 'Entries', 'Cost']);
+    add('costs-source', 'Costs', 'Costs by where they were entered', cash(spent), lines(sumBy(costs, (r) => r.source), (k) => ({ cost: 'Typed on the job', check: 'Check register', sub: 'Sub payments', books: 'QuickBooks', labor: 'Labor sheet', card: 'AMEX card' })[k] ?? 'Other'), ['Source', 'Entries', 'Cost']);
     add('costs-top', 'Costs', 'Largest costs', cash(spent), [...costs].sort((a, b) => b.amountCents - a.amountCents).slice(0, 50).map((r) => ({ label: r.title, sub: [r.projectId ? name(r.projectId) : 'No job', r.date && day(r.date), r.paidBy].filter(Boolean).join(' · '), amount: cash(r.amountCents), href: href(r.projectId) })), ['Cost', 'Job', 'Amount']);
     add('overhead', 'Costs', 'Overhead (costs with no job)', cash(overhead.reduce((s, r) => s + r.amountCents, 0)), overhead.map((r) => ({ label: r.title, sub: [r.category, r.date && day(r.date)].filter(Boolean).join(' · '), amount: cash(r.amountCents) })), ['Cost', 'Detail', 'Amount']);
 

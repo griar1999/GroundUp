@@ -8,7 +8,8 @@
 //   - reports.moneyData  money in: payment lines, receipts, QuickBooks invoices
 //   - ledger.moneyOut    money out, each dollar counted once across the labor
 //                        ledger, the AMEX ledger (the Google sheet's copy), the
-//                        check register, costs typed on jobs and QuickBooks
+//                        check register, costs typed on jobs, payments to subs
+//                        (src/services/subpay.js) and QuickBooks
 //
 // Money in, per job: when QuickBooks holds invoices for the job, those are
 // what was billed (paid part + open balance) and collected (paid part).
@@ -23,9 +24,9 @@ import { workData, moneyData } from './reports.js';
 import { moneyOut } from './ledger.js';
 
 // Money-out sources (ledger.countOnce) as the report names its columns.
-export const COST_KINDS = { labor: 'labor', card: 'amex', check: 'checks', books: 'bills', cost: 'typed' };
+export const COST_KINDS = { labor: 'labor', card: 'amex', check: 'checks', books: 'bills', cost: 'typed', sub: 'subs' };
 
-const blankCosts = () => ({ labor: 0, amex: 0, checks: 0, bills: 0, typed: 0, total: 0 });
+const blankCosts = () => ({ labor: 0, amex: 0, checks: 0, bills: 0, typed: 0, subs: 0, total: 0 });
 const add = (costs, r) => { const k = COST_KINDS[r.source] ?? 'bills'; costs[k] += r.amountCents; costs.total += r.amountCents; };
 const sum = (list) => list.reduce((t, r) => t + r.amountCents, 0);
 

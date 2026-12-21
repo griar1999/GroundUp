@@ -122,7 +122,7 @@ export async function runCrewChecks({ db, texter, now = new Date() }) {
         });
         if (!claimed) continue;
         const where = claimed.jobs.length ? ` ${claimed.jobs.length === 1 ? 'Job' : 'Jobs'}: ${claimed.jobs.map((j) => j.name).join(', ')}.` : '';
-        const body = `${company.name}: ${routine.question}${where}${claimed.first && texter.optOutLine ? ' Reply STOP to opt out.' : ''}`.slice(0, 600);
+        const body = `${company.name}: ${routine.question}${where}${claimed.first && texter.optOutLine ? ' Reply STOP to opt out, HELP for help. Msg & data rates may apply.' : ''}`.slice(0, 600);
         const result = await texter.send(to, body);
         await withSystem(db, async (sys) => {
           await sys.query('UPDATE sms_log SET status = $2, error_code = $3 WHERE id = $1', [claimed.id, result.ok ? 'sent' : 'failed', result.ok ? '' : result.code]);

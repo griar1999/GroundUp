@@ -47,7 +47,7 @@ test('an invitation is texted to its mobile with the link, and the number become
   const { inviteTexts, call, carl } = await setup();
   assert.equal(inviteTexts.length, 2);
   assert.equal(inviteTexts[1].to, '+15035550100');
-  assert.match(inviteTexts[1].body, /invited you to join Alpha Builders on Tectura\. Sign up with carl@example\.com here: http\S+\/invite\?token=[0-9a-f]{64} \(works for 7 days\) Reply STOP to opt out\.$/);
+  assert.match(inviteTexts[1].body, /invited you to join Alpha Builders on Tectura\. Sign up with carl@example\.com here: http\S+\/invite\?token=[0-9a-f]{64} \(works for 7 days\) Reply STOP to opt out, HELP for help\. Msg & data rates may apply\.$/);
   // Accepting copied the number to the Team profile; texting alerts stay off until turned on.
   assert.deepEqual([carl.mobile, carl.smsOk], ['+15035550100', false]);
   // Required for the company's own people, checked, optional for an outside collaborator.
@@ -79,7 +79,7 @@ test('crew are texted when put on a job, once, and only if they take texts', asy
   assert.equal((await call('alice', 'PATCH', `/api/members/${carl.id}`, { smsOk: true })).status, 200);
   assert.deepEqual((await call('alice', 'GET', '/api/members')).body.filter((m) => m.id === carl.id).map((m) => [m.mobile, m.smsOk]), [['(661) 555-0142', true]]);
   await call('alice', 'PUT', `/api/projects/${job.id}/crew/${carl.userId}`);
-  assert.deepEqual(texts, [{ to: '+16615550142', from: '+15550001111', body: "Alpha Builders: You're on UPS 6626, 912 E 12th St, Los Angeles. Reply STOP to opt out." }]);
+  assert.deepEqual(texts, [{ to: '+16615550142', from: '+15550001111', body: "Alpha Builders: You're on UPS 6626, 912 E 12th St, Los Angeles. Reply STOP to opt out, HELP for help. Msg & data rates may apply." }]);
   // Taken off and put on again: not texted a second time.
   await call('alice', 'DELETE', `/api/projects/${job.id}/crew/${carl.userId}`);
   await call('alice', 'PUT', `/api/projects/${job.id}/crew/${carl.userId}`);
@@ -104,7 +104,7 @@ test('clients are told of the schedule, deliveries, invoices and payments; switc
   assert.equal(texts.length, 0);
   await call('alice', 'PATCH', `/api/clients/${clientId}`, { mobile: '213-555-0100', smsOk: true });
   await call('alice', 'PATCH', `/api/projects/${job.id}`, { startDate: '2027-01-15' });
-  assert.equal(texts[0].body, 'Alpha Builders: The schedule for UPS 6626 is set. Construction starts Jan 15. Reply STOP to opt out.');
+  assert.equal(texts[0].body, 'Alpha Builders: The schedule for UPS 6626 is set. Construction starts Jan 15. Reply STOP to opt out, HELP for help. Msg & data rates may apply.');
   assert.equal(texts[0].to, '+12135550100');
   // Saving the same date again says nothing; another field says nothing.
   await call('alice', 'PATCH', `/api/projects/${job.id}`, { startDate: '2027-01-15' });

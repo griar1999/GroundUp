@@ -6707,9 +6707,14 @@ function subcontractsCard(job, mayEdit) {
     cardHead('Subcontracts', `${job.id}:subs`, mayEdit, [hiddenChip(), mayEdit && iconButton('plus', 'Add a subcontract', { class: 'head-add', onclick: () => addSubcontractForm(job) }), total]),
     ul);
   api('GET', `/api/projects/${job.id}/subcontracts`).then((list) => {
-    ul.replaceChildren(...list.map((c) => el('li', {}, el('a', { class: 'line', href: `#/jobs/${job.id}/subs/${c.id}`, 'aria-label': `${c.subName}, ${c.trade}: ${subMoneyLine(c)}` },
+    ul.replaceChildren(...list.flatMap((c) => [el('li', {}, el('a', { class: 'line', href: `#/jobs/${job.id}/subs/${c.id}`, 'aria-label': `${c.subName}, ${c.trade}: ${subMoneyLine(c)}` },
       el('div', { class: 'what' }, el('b', {}, `${c.subName} · ${c.trade}`), el('span', {}, [`Paid ${dollars(c.paidCents)}`, c.heldCents > 0 && `held ${dollars(c.heldCents)}`, c.leftCents <= 0 && c.totalCents > 0 ? 'paid in full' : `left ${dollars(c.leftCents)}`, c.documentStatus === 'signed' && 'signed'].filter(Boolean).join(' · '))),
-      el('span', { class: 'when' }, dollars(c.totalCents))))));
+      el('span', { class: 'when' }, dollars(c.totalCents)))),
+      // One line per payment under its subcontract, like the Costs card's lines.
+      ...(c.payments || []).map((p) => el('li', {}, el('a', { class: 'line', href: `#/jobs/${job.id}/subs/${c.id}`, 'aria-label': `${c.subName} payment ${dollars(p.amountCents)} on ${day(p.paidOn)}` },
+        el('div', { class: 'what' }, el('b', {}, p.release ? `${c.subName} · retainage paid out` : `${c.subName} payment`),
+          el('span', {}, [day(p.paidOn), PAY_METHODS.find(([v]) => v === p.method)?.[1], p.reference && `#${p.reference}`, p.retainageCents > 0 && `held ${dollars(p.retainageCents)}`].filter(Boolean).join(' · '))),
+        el('span', { class: 'when' }, dollars(p.amountCents)))))]));
     ul.hidden = list.length === 0;
     total.textContent = dollars(list.reduce((t, c) => t + c.totalCents, 0));
     total.hidden = list.length === 0;

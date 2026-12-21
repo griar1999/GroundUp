@@ -49,7 +49,16 @@ async function need(tx, id) {
 
 /** The job's subcontracts, biggest first, with what is paid and left. */
 export async function jobSubcontracts(tx, projectId) {
-  return (await tx.query(`${SUMMARY} WHERE c.project_id = $1 ORDER BY c.amount_cents DESC, c.created_at`, [projectId])).rows.map(shape);
+  const list = (await tx.query(`${SUMMARY} WHERE c.project_id = $1 ORDER BY c.amount_cents DESC, c.created_at`, [projectId])).rows.map(shape);
+  // Each payment comes along so the job's Subcontracts card can show one line per payment, like the Costs card.
+  const pays = (await tx.query(
+    `SELECT y.id, y.subcontract_id AS "subcontractId", to_char(y.paid_on, 'YYYY-MM-DD') AS "paidOn", y.amount_cents::float8 AS "amountCents",
+            y.retainage_cents::float8 AS "retainageCents", y.release, y.method, y.reference
+       FROM subcontract_payments y JOIN subcontracts c ON c.id = y.subcontract_id
+      WHERE c.project_id = $1 ORDER BY y.paid_on DESC, y.created_at DESC`,
+    [projectId],
+  )).rows;
+  return list.map((c) => ({ ...c, payments: pays.filter((y) => y.subcontractId === c.id) }));
 }
 
 /** A sub's subcontracts on every job, newest first: the sub's Payments tab. */

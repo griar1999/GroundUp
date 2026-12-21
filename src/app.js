@@ -627,7 +627,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     const to = sms.e164(inv.mobile);
     if (to && to.startsWith('+1') && texter.configured) {
       const who = String(inviter).replace(/\s+/g, ' ').trim().slice(0, 60) || String(ctx.companyName).slice(0, 60);
-      const body = `${who} invited you to join ${String(ctx.companyName).slice(0, 60)} on Tectura. Sign up with ${inv.email} here: ${link} (works for ${members.INVITATION_DAYS} days)${texter.optOutLine ? ' Reply STOP to opt out.' : ''}`;
+      const body = `${who} invited you to join ${String(ctx.companyName).slice(0, 60)} on Tectura. Sign up with ${inv.email} here: ${link} (works for ${members.INVITATION_DAYS} days)${texter.optOutLine ? ' Reply STOP to opt out, HELP for help. Msg & data rates may apply.' : ''}`;
       const sent = await texter.send(to, body);
       texted = sent.ok;
       // The number and the link are never logged: only that the text failed and the service's code.

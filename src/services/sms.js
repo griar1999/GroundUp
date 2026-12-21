@@ -170,7 +170,7 @@ export async function notify({ db, texter }, companyId, kind, { projectId, userI
       });
       if (!claimed) continue;
       // The company's name leads, so the receiver knows who is texting; the first text says how to stop them.
-      const body = `${job.company}: ${alert.text(words)}${claimed.first && texter.optOutLine ? ' Reply STOP to opt out.' : ''}`.slice(0, 600);
+      const body = `${job.company}: ${alert.text(words)}${claimed.first && texter.optOutLine ? ' Reply STOP to opt out, HELP for help. Msg & data rates may apply.' : ''}`.slice(0, 600);
       const result = await texter.send(to, body);
       await withSystem(db, async (sys) => {
         await sys.query('UPDATE sms_log SET status = $2, error_code = $3 WHERE id = $1', [claimed.id, result.ok ? 'sent' : 'failed', result.ok ? '' : result.code]);

@@ -14,3 +14,12 @@ a { color: #c2410c; }
 a.go { display: inline-block; min-height: 40px; line-height: 40px; padding: 0 18px; border-radius: 10px; background: #c2410c; color: #fff; text-decoration: none; font-weight: 600; }
 footer { max-width: 720px; margin: 0 auto; padding: 16px 20px 40px; color: #566379; font-size: 14px; border-top: 1px solid #dde3ec; }
 header a { display: inline-flex; align-items: center; gap: 10px; color: #fff; text-decoration: none; font-weight: 700; font-size: 18px; }
+/* The SMS consent form on /sms-opt-in: a printable sheet with lines to fill in by hand. */
+.sheet { background: #fff; border: 1px solid #dde3ec; border-radius: 12px; padding: 24px; margin: 16px 0; }
+.sheet h3 { text-align: center; font-size: 17px; margin: 0 0 16px; }
+.sheet .fill { display: block; border-bottom: 1px solid #0b1b36; height: 32px; margin: 4px 0 16px; }
+.sheet .row2 { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; }
+.sheet .box { display: inline-block; width: 16px; height: 16px; border: 1.5px solid #0b1b36; border-radius: 3px; vertical-align: -3px; margin-right: 8px; }
+.sheet .office { font-size: 14px; color: #566379; margin-top: 16px; }
+.shot { display: block; max-width: 100%; height: auto; border: 1px solid #dde3ec; border-radius: 12px; }
+@media print { header, footer, .no-print { display: none; } body { background: #fff; } .sheet { border: 0; padding: 0; } }

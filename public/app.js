@@ -6711,10 +6711,11 @@ function subcontractsCard(job, mayEdit) {
       el('div', { class: 'what' }, el('b', {}, `${c.subName} · ${c.trade}`), el('span', {}, [`Paid ${dollars(c.paidCents)}`, c.heldCents > 0 && `held ${dollars(c.heldCents)}`, c.leftCents <= 0 && c.totalCents > 0 ? 'paid in full' : `left ${dollars(c.leftCents)}`, c.documentStatus === 'signed' && 'signed'].filter(Boolean).join(' · '))),
       el('span', { class: 'when' }, dollars(c.totalCents)))),
       // One line per payment under its subcontract, like the Costs card's lines.
-      ...(c.payments || []).map((p) => el('li', {}, el('a', { class: 'line', href: `#/jobs/${job.id}/subs/${c.id}`, 'aria-label': `${c.subName} payment ${dollars(p.amountCents)} on ${day(p.paidOn)}` },
-        el('div', { class: 'what' }, el('b', {}, p.release ? `${c.subName} · retainage paid out` : `${c.subName} payment`),
+      // Indented and lighter, with "Paid" on the amount, so a payment never reads as a second subcontract.
+      ...(c.payments || []).map((p) => el('li', { class: 'sp-pay' }, el('a', { class: 'line', href: `#/jobs/${job.id}/subs/${c.id}`, 'aria-label': `${c.subName} payment ${dollars(p.amountCents)} on ${day(p.paidOn)}` },
+        el('div', { class: 'what' }, el('b', {}, p.release ? 'Retainage paid out' : 'Payment'),
           el('span', {}, [day(p.paidOn), PAY_METHODS.find(([v]) => v === p.method)?.[1], p.reference && `#${p.reference}`, p.retainageCents > 0 && `held ${dollars(p.retainageCents)}`].filter(Boolean).join(' · '))),
-        el('span', { class: 'when' }, dollars(p.amountCents)))))]));
+        el('span', { class: 'when paid' }, `Paid ${dollars(p.amountCents)}`))))]));
     ul.hidden = list.length === 0;
     total.textContent = dollars(list.reduce((t, c) => t + c.totalCents, 0));
     total.hidden = list.length === 0;

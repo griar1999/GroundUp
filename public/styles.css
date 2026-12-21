@@ -2813,6 +2813,10 @@ a.mr-chip { text-decoration: none; }
 .sp-fig b { font-size: 16px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .sp-fig.good b { color: #12805c; }
 .sp-fig.warn b { color: var(--action-ink); }
+/* Sub payment lines on the job's Subcontracts card: indented under their subcontract, lighter, green "Paid" amount. */
+.sp-pay .line { padding-left: var(--sp-3); }
+.sp-pay .what b { font-size: 14px; font-weight: 500; }
+.sp-pay .when.paid { color: #12805c; }
 .sp-checks { display: grid; gap: var(--sp-1); }
 .sp-checks .chip { min-height: 44px; cursor: pointer; }
 @media (max-width: 420px) { .sp-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -2772,3 +2772,33 @@ a.mr-chip { text-decoration: none; }
 /* Jobs > Calendar: the person's own Google events (src/services/gcal.js), read only, in Google blue with a dashed
    edge so they are not taken for job steps. */
 .cl-step.cl-google { border-left: 4px dashed #1a73e8; background: #f1f6fe; flex-wrap: wrap; gap: 0 var(--sp-2); padding-block: var(--sp-2); }
+
+/* Morning crew check (Settings > Morning crew check; crewCheckCard in public/app.js). The routine card follows the
+   approved ProBlu-style layout: name and switch on the first row, day circles with the time, then the question, who
+   gets it and the next run, each on its own line. Buttons stay at least 44px for thumbs. */
+.cc-wrap { display: grid; gap: var(--sp-3); }
+.cc-head { display: flex; align-items: center; gap: var(--sp-2); }
+.cc-head > div { flex: 1; display: grid; gap: 2px; }
+.cc-head h2 { margin: 0; }
+.cc-state { font-weight: 700; color: var(--muted); }
+.cc-state.on { color: #17592f; }
+.cc-when { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-3) 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); margin-top: var(--sp-2); }
+.cc-days { display: grid; grid-template-columns: repeat(7, minmax(0, 44px)); gap: 4px; flex: 1 1 280px; }
+.cc-day { width: 100%; aspect-ratio: 1; height: auto; min-height: 0; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: var(--surface, #fff); color: var(--muted); font-weight: 700; cursor: pointer; }
+.cc-day.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cc-time { min-height: 44px; font-size: 18px; font-weight: 700; border: 1px solid var(--border); border-radius: 8px; padding: 0 var(--sp-2); background: var(--surface, #fff); }
+.cc-line { display: grid; gap: var(--sp-2); padding: var(--sp-3) 0 0; }
+.cc-lab { font-size: 14px; color: var(--muted); }
+.cc-question { width: 100%; min-height: 64px; font: inherit; padding: var(--sp-2); border: 1px solid var(--border); border-radius: 8px; resize: vertical; box-sizing: border-box; }
+.cc-people { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.cc-person { min-height: 44px; padding: 0 var(--sp-3); border-radius: 999px; border: 1px solid var(--border); background: var(--surface, #fff); font: inherit; cursor: pointer; }
+.cc-person.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cc-person small { opacity: 0.8; margin-left: 4px; }
+.cc-next { grid-template-columns: 1fr auto; align-items: center; }
+.cc-day:focus-visible, .cc-person:focus-visible, .cc-time:focus-visible, .cc-question:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.cc-answers { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.cc-answer { padding: var(--sp-2) 0; border-top: 1px solid var(--border); display: grid; gap: 4px; }
+.cc-answer:first-child { border-top: 0; }
+.cc-answer .row { display: flex; gap: var(--sp-2); align-items: baseline; flex-wrap: wrap; }
+.cc-answer p { margin: 0; }
+.cc-words { white-space: pre-wrap; overflow-wrap: anywhere; }

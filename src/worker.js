@@ -60,10 +60,14 @@ import { runBidReminders } from './services/bids.js';
 import { bidInviteEmail } from './services/email.js';
 import { companyMailer } from './services/companymail.js';
 import { createTexter, runDailyTexts } from './services/sms.js';
+import { runCrewChecks } from './services/crewcheck.js';
 import { syncAll } from './services/quickbooks.js';
 import { createPlaid, syncAll as syncBankFeeds } from './services/plaid.js';
 import { withSystem } from './db/tenant.js';
 import { r2Storage } from './services/storage.js';
+
+// Must match the second cron in wrangler.jsonc.
+const CREW_CHECK_CRON = '*/15 * * * *';
 
 export default {
   async fetch(request, env, ctx) {
@@ -73,7 +77,7 @@ export default {
       const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const textCodes = createTextCodes(env);
       const auth = createAuth({ db, workos, textCodes });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1', plaid: createPlaid(env), resendWebhookSecret: env.RESEND_WEBHOOK_SECRET ?? '', invoiceLinkKey: env.CONNECTIONS_KEY ?? '' });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1', plaid: createPlaid(env), resendWebhookSecret: env.RESEND_WEBHOOK_SECRET ?? '', invoiceLinkKey: env.CONNECTIONS_KEY ?? '', twilioAuthToken: env.TWILIO_AUTH_TOKEN ?? '' });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());
@@ -83,6 +87,17 @@ export default {
   async scheduled(event, env, ctx) {
     if (!env.DATABASE_URL) return;
     const db = poolDb(new Pool({ connectionString: env.DATABASE_URL }));
+    // The 15-minute cron (wrangler.jsonc) only sends the morning crew check (src/services/crewcheck.js) when a
+    // company's chosen time comes round; everything below runs once a day on the other cron. A count only.
+    if (event.cron === CREW_CHECK_CRON) {
+      try {
+        const sent = await runCrewChecks({ db, texter: createTexter(env) });
+        if (sent) console.log(`Crew checks sent: ${sent}`);
+      } finally {
+        ctx.waitUntil(db.end());
+      }
+      return;
+    }
     try {
       // From each company's own mailbox when it has chosen one, else by the fallback mailer.
       const reminded = await runReminders({ db, mailer: companyMailer({ db, connectors: createConnectors(env), mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) }) });

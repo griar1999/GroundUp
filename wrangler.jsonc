@@ -14,7 +14,9 @@
     "run_worker_first": ["/api/*", "/auth/*"]
   },
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "groundup-files" }],
-  "triggers": { "crons": ["0 16 * * *"] },
+  // The daily jobs at 16:00 UTC (8 or 9 AM Pacific), and every 15 minutes for the morning crew check, whose time each
+  // company picks (src/services/crewcheck.js; src/worker.js tells the two apart by event.cron).
+  "triggers": { "crons": ["0 16 * * *", "*/15 * * * *"] },
   // Smart Placement (owner, 2026-12-16: "why is the app slow"): each request makes 10-20 trips to the database in
   // Oregon one after another; Cloudflare runs the Worker near it instead of near the phone. Static files still come
   // from the nearest location (assets are served before the Worker runs).

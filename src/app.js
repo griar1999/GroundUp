@@ -50,6 +50,7 @@ import * as mailbox from './services/mailbox.js';
 import { companyMailer } from './services/companymail.js';
 import * as emailtrack from './services/emailtrack.js';
 import * as sms from './services/sms.js';
+import * as crewcheck from './services/crewcheck.js';
 import * as companyInvites from './services/company-invites.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
@@ -101,7 +102,7 @@ async function jsonBody(c) {
 }
 
 // files: where file contents are kept (src/services/storage.js); memory unless given.
-export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true, plaid = null, resendWebhookSecret = '', invoiceLinkKey = '' }) {
+export function createApp({ db, resolveSession, auth, textCodes = null, mailer: fallbackMailer = createMailer(), files = memoryStorage(), connectors = connections.createConnectors(), texter = sms.createTexter(), reader = receipts.createReader(), openSignup = true, plaid = null, resendWebhookSecret = '', invoiceLinkKey = '', twilioAuthToken = '' }) {
   // Text alerts (src/services/sms.js). text() never throws and never holds up what caused it for long:
   // the thing that happened is already saved when it is called.
   const text = (companyId, kind, about) => sms.notify({ db, texter }, companyId, kind, about);
@@ -280,6 +281,19 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     try { event = JSON.parse(body); } catch { throw new HttpError(400, 'invalid_event'); }
     await emailtrack.resendEvent(db, event);
     return c.json({ ok: true });
+  });
+
+  // Texts that come back to Tectura's Twilio number (its Messaging webhook points here): a foreman's answer to the
+  // morning crew check (src/services/crewcheck.js). Server to server, so outside the signed-in part; only a request
+  // signed with TWILIO_AUTH_TOKEN (a Worker secret) is read. Answers with TwiML: a short thank-you, or nothing.
+  app.post('/api/public/sms-in', async (c) => {
+    const text = await c.req.text();
+    if (text.length > 20_000) throw new HttpError(413, 'too_large');
+    const params = new URLSearchParams(text);
+    if (!(await crewcheck.genuineTwilio(twilioAuthToken, c.req.url, params, c.req.header('x-twilio-signature') ?? ''))) throw new HttpError(401, 'not_signed');
+    const reply = await crewcheck.receiveReply({ db, from: params.get('From'), body: params.get('Body') });
+    const xml = reply ? `<Response><Message>${reply.replace(/[<>&]/g, '')}</Message></Response>` : '<Response/>';
+    return new Response(`<?xml version="1.0" encoding="UTF-8"?>${xml}`, { headers: { 'content-type': 'text/xml', 'cache-control': 'no-store' } });
   });
 
   app.use('/api/*', async (c, next) => {
@@ -529,6 +543,10 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.get('/api/settings/texts', tenant('settings.manage', (c, tx) => sms.getAlerts(tx, texter)));
   app.put('/api/settings/texts', tenant('settings.manage', async (c, tx) => sms.saveAlerts(tx, await jsonBody(c), texter)));
   app.get('/api/projects/:id/texts', tenant('projects.edit', (c, tx) => sms.jobTexts(tx, idParam(c, 'project_not_found'))));
+  // The morning crew check (src/services/crewcheck.js): the routine under Settings, and the answers on each job.
+  app.get('/api/crew-check', tenant('settings.manage', (c, tx) => crewcheck.getCheck(tx, texter)));
+  app.put('/api/crew-check', tenant('settings.manage', async (c, tx) => crewcheck.saveCheck(tx, await jsonBody(c), texter)));
+  app.get('/api/projects/:id/crew-answers', tenant('projects.edit', (c, tx) => crewcheck.jobAnswers(tx, idParam(c, 'project_not_found'))));
 
   // An owner clears a member's sign-in phone (owner, 2026-12-11, as Tobi's owner reset): for someone locked out
   // because their number changed. Crew then come in on their password and confirm a phone again; owners and

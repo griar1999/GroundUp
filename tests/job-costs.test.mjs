@@ -36,14 +36,14 @@ test('each job: billed and collected from one place, costs by source, profit and
   const b = r.jobs.find((j) => j.id === 'b');
   assert.deepEqual(r.jobs.map((j) => j.id), ['a', 'b'], 'a job with no money is left out');
   assert.deepEqual([a.billedFrom, a.billedCents, a.collectedCents, a.owedCents, a.contractCents], ['books', 850000, 600000, 250000, 1000000]);
-  assert.deepEqual(a.costs, { labor: 200000, amex: 150000, checks: 50000, bills: 300000, typed: 0, total: 700000 });
+  assert.deepEqual(a.costs, { labor: 200000, amex: 150000, checks: 50000, bills: 300000, typed: 0, subs: 0, total: 700000 });
   assert.equal(a.profitCents, 150000);
   assert.ok(Math.abs(a.margin - 150000 / 850000) < 1e-9);
   assert.deepEqual(a.categories[0], { name: 'Subcontractors', cents: 300000 });
   assert.deepEqual(a.categories.find((c) => c.name === 'Materials'), { name: 'Materials', cents: 200000 });
   // Job b has no QuickBooks invoices: billed lines only, and what was received; paid ahead is not owed.
   assert.deepEqual([b.billedFrom, b.billedCents, b.collectedCents, b.owedCents, b.profitCents], ['tectura', 300000, 350000, 0, -100000]);
-  assert.deepEqual(r.overhead.costs, { labor: 0, amex: 11988, checks: 90000, bills: 0, typed: 0, total: 101988 });
+  assert.deepEqual(r.overhead.costs, { labor: 0, amex: 11988, checks: 90000, bills: 0, typed: 0, subs: 0, total: 101988 });
   assert.deepEqual(r.totals.costs.total, 1100000);
   assert.equal(r.totals.billedCents, 1150000);
   assert.equal(r.amexThrough, '2026-09-27');

@@ -3,8 +3,9 @@
 // GET /api/reports/money-out in src/app.js for the "Money out" screen
 // (moneyOutScreen in public/app.js).
 // Read-only. Reads: labor_lines and card_charges (the spreadsheet's ledger
-// tabs, 0042), checks (the register), project_costs (typed on a job) and
-// qb_costs (the QuickBooks copy).
+// tabs, 0042), checks (the register), project_costs (typed on a job),
+// subcontract_payments (payments to subs, 0074; see countOnce) and qb_costs
+// (the QuickBooks copy).
 //
 // Business rules (decided by the owner, 2026-12-06):
 //   * The spreadsheet is the truth. Where the spreadsheet and QuickBooks hold
@@ -88,7 +89,7 @@ export function merchantOf(description) {
  * @param data {{ labor, cards, checks, costs, books }} rows as moneyOut reads them
  * @returns {{ rows: object[], books: boolean }} books = whether QuickBooks holds anything to compare with
  */
-export function countOnce({ labor, cards, checks, costs, books }) {
+export function countOnce({ labor, cards, checks, costs, books, subs = [] }) {
   const hasBooks = books.length > 0;
   const freeBooks = new Set(books);
   const take = (test) => { for (const b of freeBooks) if (test(b)) { freeBooks.delete(b); return b; } return null; };
@@ -161,6 +162,25 @@ export function countOnce({ labor, cards, checks, costs, books }) {
   for (const k of freeChecks) if (!k.inBooks) { const bill = payBill(k, k.payee); if (bill) { k.inBooks = true; k.qb = bill; } }
   for (const b of [...freeBooks]) if ((b.kind === 'check' || b.kind === 'cash') && paysLabor(b.category, b.date, b.vendor)) freeBooks.delete(b);
 
+  // Payments to subs (src/services/subpay.js, owner 2026-12-21). The same money is often also a check in the register
+  // or a line in QuickBooks, so a sub payment is counted only when neither already counts it:
+  //   * a register check still counted on the same job, same amount, within 5 days (and the same check number when
+  //     both have one) is that payment: the check stays, the sub payment is not counted again;
+  //   * otherwise a QuickBooks check or cash line (same job, amount, 5 days) or bill (as for register checks) marks it
+  //     as in the books, and the QuickBooks line is not counted on its own.
+  const checkFor = new Set([...freeChecks]);
+  const freeSubs = [];
+  for (const sp of subs) {
+    const ref = String(sp.reference ?? '').trim();
+    const k = sp.projectId ? [...checkFor].find((x) => x.projectId === sp.projectId && x.amountCents === sp.amountCents && x.date && sp.date && daysApart(x.date, sp.date) <= 5
+      && (!ref || !x.checkNumber || String(x.checkNumber).trim() === ref)) : null;
+    if (k) { checkFor.delete(k); continue; }
+    const m = sp.projectId ? take((b) => (b.kind === 'check' || b.kind === 'cash') && b.projectId === sp.projectId && b.amountCents === sp.amountCents && b.date && daysApart(b.date, sp.date) <= 5) : null;
+    sp.qb = m?.id ?? payBill(sp, sp.subName);
+    sp.inBooks = Boolean(sp.qb);
+    freeSubs.push(sp);
+  }
+
   // Card charges against QuickBooks card lines: same amount within 5 days, the same job first.
   for (const c of cards) {
     const near = (b) => b.kind === 'card' && b.amountCents === c.amountCents && b.date && daysApart(b.date, c.date) <= 5;
@@ -204,6 +224,7 @@ export function countOnce({ labor, cards, checks, costs, books }) {
       // A company running cost (payroll tax, rent…) has no job on purpose (company-expense.js).
       flags: [!k.projectId && !isCompanyExpense(k.category) && 'nojob', !k.category && 'nocategory'],
     })),
+    ...freeSubs.map((sp) => row('sub', sp, { title: sp.subName, who: sp.subName, subcontractId: sp.subcontractId, detail: [sp.release ? 'Retainage paid to sub' : 'Sub payment', sp.reference && `${sp.method === 'check' ? 'Check ' : ''}${sp.reference}`].filter(Boolean).join(' · '), category: 'Subcontractors', inBooks: sp.inBooks, qb: sp.qb, flags: [] })),
     ...costs.map((c) => row('cost', c, { title: c.title, paidBy: c.paidBy ?? '', who: c.paidBy || c.title, detail: c.paidBy ? `Paid by ${c.paidBy}` : 'Typed on the job', category: 'Job costs', inBooks: false, flags: [] })),
     ...[...freeBooks].map((b) => row('books', b, { title: b.vendor || b.category, who: b.vendor || b.category, detail: 'QuickBooks only', inBooks: true, qb: b.id, flags: [!b.category && 'nocategory'] })),
   ];
@@ -268,7 +289,7 @@ export function markDuplicates(rows, reviewed = new Set()) {
 // --- Pairs cleared as "not a duplicate" ---------------------------------------------------------------------------
 
 const money = (cents) => `$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const SOURCE_WORDS = { labor: 'Labor Ledger', card: 'AMEX', check: 'Check', cost: 'Typed on job', books: 'QuickBooks' };
+const SOURCE_WORDS = { labor: 'Labor Ledger', card: 'AMEX', check: 'Check', cost: 'Typed on job', sub: 'Sub payment', books: 'QuickBooks' };
 const describe = (r) => `${SOURCE_WORDS[r.source] ?? r.source} ${r.date} ${r.title ?? ''} ${money(r.amountCents)}`.replace(/\s+/g, ' ').trim();
 
 /** Every cleared pair, newest first, with who cleared it. */
@@ -311,7 +332,7 @@ export async function removeReview(tx, ctx, id) {
 /** Every payment the caller may see, counted once, with possible duplicates flagged. Voided checks count nowhere. */
 export async function moneyOut(tx) {
   const rows = async (sql) => (await tx.query(sql)).rows;
-  const [labor, cards, checks, costs, books] = await Promise.all([
+  const [labor, cards, checks, costs, books, subs] = await Promise.all([
     rows(`SELECT l.id, ${DAY('l.work_date')} AS date, ${DAY('l.pay_date')} AS "payDate", l.person, l.rate_cents::float8 AS "rateCents", l.days::float8 AS days,
                  l.paid_cents::float8 AS "amountCents", l.project_id AS "projectId", l.category, l.location
             FROM labor_lines l ORDER BY l.work_date, l.created_at`),
@@ -324,8 +345,10 @@ export async function moneyOut(tx) {
             FROM project_costs c ORDER BY c.cost_date`),
     rows(`SELECT b.qb_id AS id, ${DAY('b.txn_date')} AS date, b.kind, b.vendor, b.category, b.amount_cents::float8 AS "amountCents", b.project_id AS "projectId"
             FROM qb_costs b ORDER BY b.txn_date, b.qb_id`),
+    rows(`SELECT y.id, ${DAY('y.paid_on')} AS date, y.amount_cents::float8 AS "amountCents", y.reference, y.method, y.release, c.project_id AS "projectId", c.id AS "subcontractId", s.name AS "subName"
+            FROM subcontract_payments y JOIN subcontracts c ON c.id = y.subcontract_id JOIN subs s ON s.id = c.sub_id ORDER BY y.paid_on, y.created_at`),
   ]);
-  const result = countOnce({ labor, cards, checks, costs, books });
+  const result = countOnce({ labor, cards, checks, costs, books, subs });
   const reviewed = new Set((await tx.query('SELECT pair_key FROM money_reviews')).rows.map((x) => x.pair_key));
   markDuplicates(result.rows, reviewed);
   return result;

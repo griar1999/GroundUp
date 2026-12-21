@@ -417,9 +417,10 @@ export async function award(tx, ctx, packageId, input) {
 async function needSubcontract(tx, id) {
   const c = (await tx.query(
     `SELECT c.id, c.project_id AS "projectId", c.item_keys AS "itemKeys", c.amount_cents::float8 AS "amountCents", c.document_id AS "documentId",
-            s.name AS "subName", s.contact_name AS "contactName", s.email, b.trade, b.scope, b.schedule_weeks AS "scheduleWeeks", p.name AS "jobName",
+            s.name AS "subName", s.contact_name AS "contactName", s.email, COALESCE(NULLIF(c.trade, ''), b.trade, 'Subcontract') AS trade,
+            COALESCE(b.scope, '[]'::jsonb) AS scope, c.scope_text AS "scopeText", c.package_id AS "packageId", b.schedule_weeks AS "scheduleWeeks", p.name AS "jobName",
             i.exclusions
-       FROM subcontracts c JOIN subs s ON s.id = c.sub_id JOIN bid_packages b ON b.id = c.package_id JOIN projects p ON p.id = c.project_id
+       FROM subcontracts c JOIN subs s ON s.id = c.sub_id LEFT JOIN bid_packages b ON b.id = c.package_id JOIN projects p ON p.id = c.project_id
        LEFT JOIN bid_invites i ON i.package_id = c.package_id AND i.sub_id = c.sub_id
       WHERE c.id = $1`,
     [id],
@@ -437,7 +438,11 @@ export async function subcontractWording(tx, id) {
   const company = (await tx.query('SELECT name FROM companies WHERE id = (SELECT company_id FROM subcontracts WHERE id = $1)', [id])).rows[0];
   const bid = (await tx.query('SELECT prices FROM bid_invites WHERE package_id = (SELECT package_id FROM subcontracts WHERE id = $1) AND sub_id = (SELECT sub_id FROM subcontracts WHERE id = $1)', [id])).rows[0];
   const money = (cents) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const items = c.scope.filter((s) => c.itemKeys.includes(s.key)).map((s) => `- ${s.name}: ${money(bid?.prices?.[s.key] ?? 0)}`);
+  // An awarded subcontract lists the scope items it won with their bid prices; one added without a bid
+  // (src/services/subpay.js) lists the scope as typed, one line per item.
+  const items = c.packageId
+    ? c.scope.filter((s) => c.itemKeys.includes(s.key)).map((s) => `- ${s.name}: ${money(bid?.prices?.[s.key] ?? 0)}`)
+    : String(c.scopeText ?? '').split(/\n+/).map((line) => line.trim()).filter(Boolean).map((line) => `- ${line.replace(/^[-*]\s*/, '')}`);
   const body = [
     `Subcontract between ${company.name} (contractor) and ${c.subName} (subcontractor) for ${c.trade} work on ${c.jobName}.`,
     '', 'SCOPE OF WORK', ...items,

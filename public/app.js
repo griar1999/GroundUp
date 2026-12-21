@@ -5646,6 +5646,7 @@ async function jobScreen(me, id, message, only = null) {
         openTab: async (key) => { pageTab[tabKey] = key; await jobScreen(me, id); window.scrollTo(0, 0); },
       }),
       crewCard(job, crew, canEdit, reload),
+      canEdit && crewAnswersCard(job.id),
       canEdit && textsSentCard(job.id),
     ]],
     ['schedule', 'To Do', [schedule(job, canEdit, reloadSteps, files, crew)]],
@@ -11061,6 +11062,8 @@ async function settingsScreen(me, message, jumpTo) {
   const areas = [
     ['company', 'Company', 'Name, logo, address, modules and text alerts.', cardsOf.company],
     ['jobs', 'Job steps', 'Statuses, phases, types and the steps every new job starts with.', cardsOf.jobs],
+    // Built only when opened: the card loads its own data.
+    me.current.permissions.includes('settings.manage') && ['crew-check', 'Morning crew check', 'A text to each foreman on the days you pick, asking who is on site, and their answers.', area === 'crew-check' ? [crewCheckCard()] : []],
     ['money', 'Money', [invoicing && 'Invoicing', milestones && 'milestone payments', has('checks') && 'the check register'].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase()).concat('.') || 'Money settings.', cardsOf.money.filter(Boolean)],
     me.current.permissions.includes('financials.view') && ['price-book', 'Price book', 'Unit costs, assemblies and markup rules for estimates.', null, '#/settings/price-book'],
     ['file-labels', 'File labels', 'The labels on job files: names, colours and who sees them.', null, '#/settings/file-labels'],
@@ -13072,6 +13075,102 @@ function textsSentCard(projectId) {
   api('GET', `/api/projects/${projectId}/texts`).then((texts) => {
     if (texts.length === 0) return;
     card.append(...texts.map((t) => el('div', { class: 'js-row' }, el('span', { class: 'js-words' }, t.label, el('small', {}, [day(t.on), t.to, t.status === 'sent' ? 'sent' : t.status === 'failed' ? 'not delivered' : 'sending'].filter(Boolean).join(' · '))))));
+    card.hidden = false;
+  }, () => {});
+  return card;
+}
+
+// --- Morning crew check ------------------------------------------------------
+// Settings > Morning crew check (src/services/crewcheck.js, owner 2026-12-21 after ProBlu): on the chosen days and
+// time each chosen foreman is texted "Which crew members are on site today?". Every part of the routine saves as it
+// changes (PUT /api/crew-check); the answers texted back over the last week sit under it. A job shows its own
+// answers in crewAnswersCard (/api/projects/:id/crew-answers). Times are Pacific, like the schedule.
+
+const WEEK = [[1, 'M', 'Monday'], [2, 'T', 'Tuesday'], [3, 'W', 'Wednesday'], [4, 'T', 'Thursday'], [5, 'F', 'Friday'], [6, 'S', 'Saturday'], [7, 'S', 'Sunday']];
+
+/** "Tomorrow, 7:00 AM" / "Today, 7:00 AM" / "Monday, 7:00 AM" for the next run. */
+function crewRunLabel(next) {
+  if (!next) return 'Not scheduled';
+  const [y, m, d] = today().split('-').map(Number);
+  const t = new Date(y, m - 1, d + 1);
+  const tomorrow = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  const [ny, nm, nd] = next.day.split('-').map(Number);
+  const name = next.day === today() ? 'Today' : next.day === tomorrow ? 'Tomorrow' : new Date(ny, nm - 1, nd).toLocaleDateString(undefined, { weekday: 'long' });
+  return `${name}, ${clock(next.time)}`;
+}
+
+/** "Today 6:52 AM" / "Mar 19 6:52 AM": when an answer came in. */
+const answerWhen = (a) => `${a.day === today() ? 'Today' : day(a.day)} ${clock(a.at)}`;
+
+/** One answer: who, when, their words, who they named and the jobs (links). */
+function crewAnswer(a, showJobs = true) {
+  return el('li', { class: 'cc-answer' },
+    el('div', { class: 'row' }, el('b', {}, a.name), el('span', { class: 'meta' }, answerWhen(a))),
+    el('p', { class: 'cc-words' }, a.body),
+    a.onSite.length > 0 && el('p', { class: 'meta' }, `On site: ${a.onSite.join(', ')}`),
+    showJobs && a.jobs.length > 0 && el('p', { class: 'meta' }, a.jobs.map((j, i) => [i > 0 && ', ', el('a', { href: `#/jobs/${j.id}` }, j.name)])),
+  );
+}
+
+/** Settings card: the routine and the last week's answers. Loads itself. */
+function crewCheckCard() {
+  const wrap = el('div', { class: 'cc-wrap', 'aria-busy': 'true' });
+  const save = async (part) => {
+    try {
+      render(await api('PUT', '/api/crew-check', part));
+      toast('Saved');
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  const render = (got) => {
+    const r = got.routine;
+    const time = el('input', { type: 'time', class: 'cc-time', value: r.time, 'aria-label': 'Time (Pacific)', onchange: () => time.value && save({ time: time.value }) });
+    const question = el('textarea', { class: 'cc-question', rows: 2, maxlength: 300, 'aria-label': 'Question the text asks', onchange: () => question.value.trim() && save({ question: question.value }) });
+    question.value = r.question;
+    const routine = el('section', { class: 'card cc-card', 'aria-label': 'Morning crew check' },
+      el('div', { class: 'cc-head' },
+        el('div', {}, el('h2', {}, 'Morning crew check'), el('span', { class: 'meta' }, 'Routine')),
+        el('span', { class: r.on ? 'cc-state on' : 'cc-state' }, r.on ? 'On' : 'Off'),
+        switchButton('Morning crew check', r.on, () => save({ on: !r.on }))),
+      !got.available && notice('Texting is not connected yet. Checks start going out once Tectura has its texting number.'),
+      got.available && !got.replies && notice('Answers come back only with a Twilio number.'),
+      el('div', { class: 'cc-when' },
+        el('div', { class: 'cc-days', role: 'group', 'aria-label': 'Days' }, WEEK.map(([n, letter, name]) => {
+          const on = r.days.includes(n);
+          return el('button', { type: 'button', class: on ? 'cc-day on' : 'cc-day', 'aria-pressed': String(on), 'aria-label': name, title: name,
+            onclick: () => save({ days: on ? r.days.filter((d) => d !== n) : [...r.days, n] }) }, letter);
+        })),
+        time),
+      el('label', { class: 'cc-line' }, el('span', { class: 'cc-lab' }, 'Asks'), question),
+      el('div', { class: 'cc-line' }, el('span', { class: 'cc-lab' }, 'Sends to'),
+        got.people.length === 0 ? el('span', { class: 'meta' }, 'Nobody on the team yet.') : el('div', { class: 'cc-people', role: 'group', 'aria-label': 'Who gets the check' }, got.people.map((p) => {
+          const on = r.to.includes(p.userId);
+          // Someone without a mobile number or with texts switched off is listed, but gets nothing until Team has both.
+          const why = !p.hasMobile ? 'no mobile' : !p.smsOk ? 'texts off' : '';
+          return el('button', { type: 'button', class: on ? 'cc-person on' : 'cc-person', 'aria-pressed': String(on),
+            onclick: () => save({ to: on ? r.to.filter((id) => id !== p.userId) : [...r.to, p.userId] }) }, p.name, why && el('small', {}, `· ${why}`));
+        }))),
+      el('div', { class: 'cc-line cc-next' }, el('span', { class: 'cc-lab' }, 'Next run'), el('b', {}, r.on ? crewRunLabel(got.nextRun) : 'Off')),
+    );
+    const answers = el('section', { class: 'card', 'aria-label': 'Answers' },
+      el('h2', {}, 'Answers'),
+      got.answers.length === 0
+        ? el('p', { class: 'meta' }, 'No answers yet. What foremen text back shows here, with the crew members they name.')
+        : el('ul', { class: 'cc-answers' }, got.answers.map((a) => crewAnswer(a))));
+    wrap.replaceChildren(routine, answers);
+    wrap.removeAttribute('aria-busy');
+  };
+  api('GET', '/api/crew-check').then(render, (err) => wrap.replaceChildren(notice(err.message, 'error')));
+  return wrap;
+}
+
+/** Job tab card: the crew check answers that name this job, newest first. Stays hidden until there is one. */
+function crewAnswersCard(projectId) {
+  const card = el('section', { class: 'card job-sum', 'aria-label': 'Crew on site', hidden: true }, el('small', { class: 'jc-lab' }, 'Crew on site'));
+  api('GET', `/api/projects/${projectId}/crew-answers`).then((answers) => {
+    if (answers.length === 0) return;
+    card.append(el('ul', { class: 'cc-answers' }, answers.map((a) => crewAnswer(a, false))));
     card.hidden = false;
   }, () => {});
   return card;

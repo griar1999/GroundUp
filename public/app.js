@@ -6694,18 +6694,25 @@ const subMoneyLine = (c) => [`Total ${dollars(c.totalCents)}`, `Paid ${dollars(c
 const subStateChip = (c) => (c.totalCents > 0 && c.leftCents <= 0 ? el('span', { class: 'chip ok' }, 'Paid in full')
   : c.documentStatus === 'signed' ? el('span', { class: 'chip ok' }, 'Signed') : c.documentStatus === 'sent' ? el('span', { class: 'chip rule' }, 'Sent to sign') : null);
 
-/** Job Money tab card: the job's subcontracts with paid and left; a row opens its page. Loads itself. */
+/**
+ * Job Money tab card: the job's subcontracts, built like its neighbours Change orders, Docs with signature and Costs
+ * (owner, 2026-12-21: "same as other cards"): a folding heading with the lock (hidden from crew), the + that opens the
+ * add pop-up, and the total of the subcontracts; each line is the sub and trade, what is paid and left, and its total,
+ * and opens the subcontract's page. Loads itself.
+ */
 function subcontractsCard(job, mayEdit) {
-  const ul = el('ul', { class: 'lines sp-list', 'aria-label': 'Subcontracts' });
-  const add = () => addSubcontractForm(job);
+  const ul = el('ul', { class: 'lines', 'aria-label': 'Subcontracts' });
+  const total = el('span', { class: 'amount total', hidden: true });
   const card = el('section', { class: 'card', 'aria-label': 'Subcontracts', 'aria-busy': 'true' },
-    el('h2', {}, 'Subcontracts'), ul,
-    mayEdit && el('div', { class: 'quick-add' }, el('button', { type: 'button', class: 'qa-words', onclick: add }, 'Add a subcontract'), iconButton('plus', 'Add a subcontract', { onclick: add })));
+    cardHead('Subcontracts', `${job.id}:subs`, mayEdit, [hiddenChip(), mayEdit && iconButton('plus', 'Add a subcontract', { class: 'head-add', onclick: () => addSubcontractForm(job) }), total]),
+    ul);
   api('GET', `/api/projects/${job.id}/subcontracts`).then((list) => {
-    ul.replaceChildren(...(list.length ? list.map((c) => el('li', {}, el('a', { class: 'line as-row', href: `#/jobs/${job.id}/subs/${c.id}`, 'aria-label': `${c.subName}, ${c.trade}: ${subMoneyLine(c)}` },
-      el('div', { class: 'what' },
-        el('div', { class: 'bud-row' }, el('b', {}, c.subName), el('span', { class: 'chip' }, c.trade), subStateChip(c)),
-        el('span', { class: 'fl-meta' }, subMoneyLine(c)))))) : [el('li', { class: 'meta' }, 'No subcontracts yet. Awarded bids show here, or add one.')]));
+    ul.replaceChildren(...list.map((c) => el('li', {}, el('a', { class: 'line', href: `#/jobs/${job.id}/subs/${c.id}`, 'aria-label': `${c.subName}, ${c.trade}: ${subMoneyLine(c)}` },
+      el('div', { class: 'what' }, el('b', {}, `${c.subName} · ${c.trade}`), el('span', {}, [`Paid ${dollars(c.paidCents)}`, c.heldCents > 0 && `held ${dollars(c.heldCents)}`, c.leftCents <= 0 && c.totalCents > 0 ? 'paid in full' : `left ${dollars(c.leftCents)}`, c.documentStatus === 'signed' && 'signed'].filter(Boolean).join(' · '))),
+      el('span', { class: 'when' }, dollars(c.totalCents))))));
+    ul.hidden = list.length === 0;
+    total.textContent = dollars(list.reduce((t, c) => t + c.totalCents, 0));
+    total.hidden = list.length === 0;
     card.removeAttribute('aria-busy');
   }, () => card.remove());
   return card;

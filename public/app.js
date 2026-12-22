@@ -575,7 +575,7 @@ function inviteLink(link, email, emailed, texted) {
     { class: 'form' },
     // The link is shown once: only a scrambled copy is stored, so it cannot be
     // shown again later.
-    notice(`${texted ? `Sent by text. The e-mail could not be sent; you can also send this link to ${email}.` : `The e-mail could not be sent. Send this link to ${email}.`} It works once, only for that address, for 7 days, and will not be shown again. To have Tectura e-mail invitations, turn on “Send Tectura’s e-mails from this mailbox” in Settings → Gmail.`),
+    notice(`${texted ? `Sent by text. The e-mail could not be sent; you can also send this link to ${email}.` : `The e-mail could not be sent. Send this link to ${email}.`} It works once, only for that address, for 7 days, and will not be shown again. If “Send Tectura’s e-mails from this mailbox” is already on in Settings → Gmail, that mailbox needs connecting again: Disconnect, then connect it.`),
     input,
     el(
       'div',
@@ -11831,6 +11831,9 @@ async function connectionScreen(me, provider) {
   if (!c) return show(header('Connections', me, back), nav('settings'), el('main', { class: 'main' }, provider === 'failed' && notice('That sign-in could not be completed. Try again.', 'error'), connectionsPanel(linked)));
   if (provider === 'plaid') return plaidScreen(me, c, back);
   const problem = el('div', {});
+  // The company's automatic e-mails (invitations, sign-in codes) could not go from this mailbox: Google no longer
+  // accepts its sign-in, so it has to be connected again (src/services/companymail.js notes the failure).
+  if (c.sendFailedAt && c.connected) problem.append(notice('Tectura could not send e-mail from this mailbox: Google no longer accepts its sign-in. Tap Disconnect, then Connect Gmail again. Invitations and sign-in codes will be e-mailed again after that.', 'error'));
   // Formatted options (the signature) are written in a rich text box, kept here by key.
   const rich = {};
   const read = () => Object.fromEntries(c.options.map((o) => [o.key, o.kind === 'switch' ? form.elements[o.key].checked : o.kind === 'rich' ? (rich[o.key].text() ? rich[o.key].html() : '') : form.elements[o.key].value]));

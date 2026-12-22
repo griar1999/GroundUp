@@ -460,7 +460,13 @@ export function createConnectors(env = {}, fetchFn = fetch) {
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken, client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET }),
         });
-        if (!res.ok) throw new HttpError(502, 'connection_failed', 'Gmail needs to be connected again.');
+        if (!res.ok) {
+          // Google's error code (invalid_grant: the sign-in was revoked or expired; unauthorized_client: the app's keys
+          // changed) says what to fix. It names no person or message, so it may be logged; Google's description is not kept.
+          const err = new HttpError(502, 'connection_failed', 'Gmail needs to be connected again.');
+          err.reason = `refresh:${String((await res.json().catch(() => ({}))).error ?? res.status).replace(/[^a-z0-9_]/gi, '').slice(0, 40)}`;
+          throw err;
+        }
         return { accessToken: (await res.json()).access_token, refreshToken: tokens.refreshToken };
       },
       /**
@@ -778,6 +784,8 @@ export async function listConnections(tx, ctx, connectors) {
         accountLabel: row?.accountLabel ?? null,
         connectedOn: row?.connectedOn ?? null,
         connectedBy: row?.connectedBy ?? null,
+        // When the company's automatic e-mails last failed from this mailbox (companymail.js), for a "connect again" note.
+        sendFailedAt: row?.settings?.sendFailedAt ?? null,
         // A project manager is not offered the company-wide sending switch.
         options: Object.entries(p.options).filter(([key]) => key !== 'sendForCompany' || ctx.permissions.includes('settings.manage')).map(([key, [kind, label]]) => ({ key, kind, label, value: row?.settings?.[key] ?? (kind === 'switch' ? false : '') })),
       };
@@ -819,7 +827,9 @@ export async function saveSettings(tx, ctx, provider, input) {
   // Update first, insert when there is no row yet; row-level security scopes both to this company (and person).
   // The categories QuickBooks' sync keeps on the connection (src/services/quickbooks.js) are not a screen choice, so
   // saving the choices keeps them.
-  const updated = await tx.query("UPDATE connections SET settings = $1::jsonb || jsonb_strip_nulls(jsonb_build_object('categories', settings->'categories')), updated_at = now() WHERE provider = $2 AND user_id IS NOT DISTINCT FROM $3 RETURNING id", [JSON.stringify(settings), provider, person]);
+  // sendFailedAt (src/services/companymail.js) is not a screen choice either: it stays until a send works or Gmail is
+  // connected again, so saving does not hide a mailbox that still cannot send.
+  const updated = await tx.query("UPDATE connections SET settings = $1::jsonb || jsonb_strip_nulls(jsonb_build_object('categories', settings->'categories', 'sendFailedAt', settings->'sendFailedAt')), updated_at = now() WHERE provider = $2 AND user_id IS NOT DISTINCT FROM $3 RETURNING id", [JSON.stringify(settings), provider, person]);
   if (updated.rows.length === 0) await tx.query('INSERT INTO connections (company_id, provider, user_id, settings) VALUES ($1, $2, $3, $4::jsonb)', [ctx.companyId, provider, person, JSON.stringify(settings)]);
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'connection.settings', target: p.label });
 }
@@ -873,7 +883,7 @@ export async function finishConnect(withSys, userId, { state, code, ...query }, 
   const label = String(accountLabel).slice(0, 200);
   await withSys(async (sys) => {
   const updated = await sys.query(
-    'UPDATE connections SET token_cipher = $1, account_label = $2, connected_by = $3, connected_at = now(), updated_at = now() WHERE company_id = $4 AND provider = $5 AND user_id IS NOT DISTINCT FROM $6 RETURNING id',
+    "UPDATE connections SET token_cipher = $1, account_label = $2, connected_by = $3, connected_at = now(), updated_at = now(), settings = settings - 'sendFailedAt' WHERE company_id = $4 AND provider = $5 AND user_id IS NOT DISTINCT FROM $6 RETURNING id",
     [cipher, label, userId, found.company_id, found.provider, person],
   );
   if (updated.rows.length === 0) {

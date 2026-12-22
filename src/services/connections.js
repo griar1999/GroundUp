@@ -343,10 +343,11 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       },
       revoke: (tokens) => fetchFn(`https://oauth2.googleapis.com/revoke?${new URLSearchParams({ token: tokens.refreshToken })}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
     },
-    // Google Calendar, with the same Google sign-in app as Drive and Gmail. Personal (see PROVIDERS). Two
-    // permissions only: calendar.app.created lets Tectura make its own "Tectura" calendar and write job steps there
-    // (it cannot change or delete the person's other calendars), and calendar.events.readonly lets it show the
-    // person's own events on Jobs > Calendar (read only). Used by src/services/gcal.js.
+    // Google Calendar, with the same Google sign-in app as Drive and Gmail. Personal (see PROVIDERS). Full calendar
+    // access (scope .../auth/calendar: read and write every calendar of the person), at the owner's request
+    // (2026-12-21: "full access to google calendar read/write"). Tectura still writes job steps only to its own
+    // "Tectura" calendar and only reads the main calendar; the wider permission leaves room for more. Used by
+    // src/services/gcal.js.
     gcal: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && (() => {
       const api = async (tokens, method, path, body) => {
         const res = await fetchFn(`https://www.googleapis.com/calendar/v3${path}`, {
@@ -361,7 +362,7 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       const failed = () => new HttpError(502, 'calendar_failed', 'Google Calendar did not answer. Try again in a minute.');
       return {
         authorize: (state, redirect) =>
-          `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/calendar.app.created https://www.googleapis.com/auth/calendar.events.readonly', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+          `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/calendar', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
         async exchange(code, redirect) {
           const res = await fetchFn('https://oauth2.googleapis.com/token', {
             method: 'POST',
@@ -371,9 +372,10 @@ export function createConnectors(env = {}, fetchFn = fetch) {
           if (!res.ok) throw new HttpError(502, 'connection_failed', 'Google did not accept the sign-in. Try again.');
           const tokens = await res.json();
           if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Tectura to stay connected. Try again.');
-          // Both boxes are needed on Google's screen: one to write job steps, one to show the person's own events.
-          if (!String(tokens.scope ?? '').includes('calendar.app.created') || !String(tokens.scope ?? '').includes('calendar.events.readonly')) {
-            throw new HttpError(502, 'connection_failed', 'Google Calendar was not fully allowed on Google’s screen. Try again and tick both calendar boxes.');
+          // The calendar box must be ticked on Google's screen (Google lets people untick it). Matched as a whole
+          // word: narrower calendar scopes such as calendar.events.readonly also contain "auth/calendar".
+          if (!String(tokens.scope ?? '').split(' ').includes('https://www.googleapis.com/auth/calendar')) {
+            throw new HttpError(502, 'connection_failed', 'Google Calendar was not allowed on Google’s screen. Try again and tick the calendar box.');
           }
           const who = await fetchFn('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tokens.access_token}` } });
           const account = who.ok ? await who.json() : {};

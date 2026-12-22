@@ -4,12 +4,12 @@
 // 'gcal'; migration 0072).
 //   * Tectura to Google: the person's dated job steps (the same open, dated steps Jobs > Calendar shows them, read
 //     with their own access) are written to a calendar named "Tectura" that Tectura makes in their Google account.
-//     Nothing is written to any other calendar of theirs, and Google only lets Tectura touch calendars it made
-//     (permission calendar.app.created). Each event carries the step's id (event id "tc" + the step's uuid), so a
+//     Nothing is written to any other calendar of theirs (Tectura has full calendar access, scope .../auth/calendar,
+//     but writes only here). Each event carries the step's id (event id "tc" + the step's uuid), so a
 //     step is never written twice; a step that is done, undated or moved out of the window leaves the calendar.
 //     Changes made to these events in Google are overwritten at the next sync: Tectura is where dates are changed.
 //   * Google to Tectura: the person's own events from their main (primary) calendar are read for the week shown on
-//     Jobs > Calendar (permission calendar.events.readonly) and shown only to them. Nothing of them is stored.
+//     Jobs > Calendar and shown only to them. Nothing of them is stored.
 // When it syncs: when the person opens Jobs > Calendar, after a step's date changes (every connected person in the
 // company, after the answer has gone back), and once a day for everyone (src/worker.js scheduled).
 // The Tectura calendar's id is kept inside the sealed token blob (connections.token_cipher), never in settings: the

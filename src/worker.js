@@ -84,8 +84,10 @@ export default {
         ? createWorkos({ apiKey: env.WORKOS_PRODUCTION_API_KEY, clientId: env.WORKOS_PRODUCTION_CLIENT_ID })
         : createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const textCodes = createTextCodes(env);
-      const auth = createAuth({ db, workos, textCodes });
-      const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1', plaid: createPlaid(env), resendWebhookSecret: env.RESEND_WEBHOOK_SECRET ?? '', invoiceLinkKey: env.CONNECTIONS_KEY ?? '', twilioAuthToken: env.TWILIO_AUTH_TOKEN ?? '' });
+      const mailer = createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM });
+      // E-mailed sign-in codes go out like the company's other e-mails: its Gmail sending mailbox, else Resend.
+      const auth = createAuth({ db, workos, textCodes, mailer: companyMailer({ db, connectors: createConnectors(env), mailer }) });
+      const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer, files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1', plaid: createPlaid(env), resendWebhookSecret: env.RESEND_WEBHOOK_SECRET ?? '', invoiceLinkKey: env.CONNECTIONS_KEY ?? '', twilioAuthToken: env.TWILIO_AUTH_TOKEN ?? '' });
       return await app.fetch(request, env, ctx);
     } finally {
       ctx.waitUntil(db.end());

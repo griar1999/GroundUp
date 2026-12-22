@@ -14173,7 +14173,7 @@ async function securityScreen(me) {
   } catch (err) {
     return show(header('Security', me, back), nav('more'), el('main', { class: 'main narrow' }, notice(err.message, 'error')));
   }
-  const how = { passkey: 'a passkey', text: 'a texted code', authenticator: 'an authenticator app' }[s.signedInWith];
+  const how = { passkey: 'a passkey', text: 'a texted code', email: 'an e-mailed code', authenticator: 'an authenticator app' }[s.signedInWith];
   const panel = el('div', { class: 'form', hidden: true });
   const closePanel = () => { panel.hidden = true; panel.replaceChildren(); };
   const problem = (err) => notice(err.message, 'error');

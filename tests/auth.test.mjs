@@ -390,6 +390,67 @@ test('without a mobile on the profile, a password with no authenticator app is s
   assert.equal(back.status, 403);
 });
 
+test('no mobile on the profile: the code is e-mailed instead; wrong answers run out; texts can switch to e-mail', async () => {
+  const db = await freshDb();
+  const provider = fakeWorkos(PEOPLE);
+  const workos = createWorkos({ apiKey: 'sk_test_key', clientId: 'client_123', fetch: provider.fetch });
+  const mails = [];
+  const mailer = { configured: true, send: async (m) => { mails.push(m); return true; } };
+  const codeOf = () => mails.at(-1).text.match(/code is (\d{6})/)[1];
+  let mobile = null;
+  const textCodes = { configured: true, start: async () => true, check: async (to, code) => (code === '123456' ? 'approved' : 'wrong') };
+  const auth = createAuth({ db, workos, textCodes, mailer, mobileFor: async () => mobile });
+  const app = createApp({ db, resolveSession: auth.resolveSession, auth });
+  let jar = new Map();
+  const go = async (method, path, { form } = {}) => {
+    const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const res = await app.request(`${ORIGIN}${path}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) }, body: form ? new URLSearchParams(form).toString() : undefined });
+    for (const line of res.headers.getSetCookie()) { const [pair] = line.split(';'); const i = pair.indexOf('='); const v = pair.slice(i + 1); if (v === '' || /max-age=0/i.test(line)) jar.delete(pair.slice(0, i)); else jar.set(pair.slice(0, i), v); }
+    return res;
+  };
+  const signIn = async () => {
+    jar = new Map();
+    const start = await go('GET', '/auth/login');
+    const state = new URL(start.headers.get('location')).searchParams.get('state');
+    return go('GET', `/auth/callback?code=code-nofactor&state=${state}`);
+  };
+
+  const first = await signIn();
+  assert.equal(first.headers.get('location'), '/auth/text');
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, 'nofactor@example.com');
+  const page = await (await go('GET', '/auth/text')).text();
+  assert.ok(page.includes('e-mailed a 6-digit code to n•••@example.com'), 'masked address shown');
+  assert.ok(!page.includes('Text me a code instead'), 'no mobile, no switch to text');
+  const wrong = codeOf() === '000000' ? '111111' : '000000';
+  assert.equal((await go('POST', '/auth/text', { form: { code: wrong } })).status, 400);
+  assert.equal((await go('POST', '/auth/text', { form: { code: codeOf() } })).status, 303);
+  const me = await go('GET', '/api/me');
+  assert.equal(me.status, 200, 'signed in with the e-mailed code');
+
+  // Five wrong answers spend the waiting sign-in, resends included.
+  await signIn();
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal((await go('POST', '/auth/text', { form: { code: codeOf() === '000000' ? '111111' : '000000' } })).status, 400);
+    if (i === 1) await go('POST', '/auth/text/resend');
+  }
+  const fifth = await go('POST', '/auth/text', { form: { code: codeOf() === '000000' ? '111111' : '000000' } });
+  assert.equal(fifth.status, 403, 'out of tries');
+  assert.equal((await go('POST', '/auth/text', { form: { code: codeOf() } })).headers.get('location'), '/auth/login', 'nothing left to answer');
+
+  // With a mobile the code is texted, and the person can ask for e-mail instead.
+  mobile = '+16195550142';
+  const before = mails.length;
+  await signIn();
+  assert.equal(mails.length, before, 'texted, not e-mailed');
+  assert.ok((await (await go('GET', '/auth/text')).text()).includes('E-mail me a code instead'));
+  const switched = await (await go('POST', '/auth/text/switch')).text();
+  assert.equal(mails.length, before + 1);
+  assert.ok(switched.includes('e-mailed') && switched.includes('Text me a code instead'));
+  assert.equal((await go('POST', '/auth/text', { form: { code: codeOf() } })).status, 303);
+  assert.equal((await go('GET', '/api/me')).status, 200);
+});
+
 test('the code goes to the mobile number on the Team profile of the oldest membership', async () => {
   const { signInMobile: profileMobile } = await import('../src/auth/routes.js');
   const db = await freshDb();

@@ -961,7 +961,7 @@ function moreSections() {
     can('projects.edit') && ['bids', 'Bids', 'tag'],
     can('projects.edit') && can('financials.view') && ['clients', 'Clients', 'person'],
     can('projects.edit') && ['reports', 'Reports', 'chart'],
-    can('members.view') && ['team', 'Team', 'people'],
+    seesTeam(session) && ['team', 'Team', 'people'],
     can('financials.view') && ['subs', 'Subcontractors', 'people'],
     // Settings is shown only to people who can use it (owner and office).
     can('settings.manage') && ['settings', 'Settings', 'gear'],
@@ -1314,6 +1314,7 @@ async function route() {
     if (section === 'reports' || section === 'schedule') return await reportsScreen(me, section === 'reports' ? id : null);
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings' && id === 'file-labels') return await fileLabelsScreen(me);
+    if (section === 'settings' && id === 'internal-docs') return await internalDocsScreen(me);
     if (section === 'settings' && id === 'price-book') return await priceBookScreen(me);
     if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
@@ -11654,7 +11655,8 @@ async function settingsScreen(me, message, jumpTo) {
     me.current.permissions.includes('financials.view') && ['price-book', 'Price book', 'Unit costs, assemblies and markup rules for estimates.', null, '#/settings/price-book'],
     ['file-labels', 'File labels', 'The labels on job files: names, colours and who sees them.', null, '#/settings/file-labels'],
     has('documents') && ['templates', 'Templates', 'Change order, invoice and e-mail wording.', null, '#/settings/templates'],
-    me.current.permissions.includes('members.view') && ['team', 'Team', 'People, roles and who sees money.', null, '#/team'],
+    ['internal-docs', 'Internal documents', 'W-4s, insurance, wire instructions and more, ready to send.', null, '#/settings/internal-docs'],
+    seesTeam(me) && ['team', 'Team', 'People, roles and who sees money.', null, '#/team'],
     ['connections', 'Connections', `QuickBooks, Gmail, Google Drive, Dropbox${connected ? ` · ${connected} connected` : ''}.`, connectionsPanel(linked)],
     ['security', 'Security', 'Your two-step sign-in (authenticator app or texted codes) and sign out everywhere.', null, '#/security'],
   ].filter(Boolean);
@@ -11666,6 +11668,140 @@ async function settingsScreen(me, message, jumpTo) {
   }
   show(header('Settings', me), nav('settings'), el('main', { class: 'main' }, message, areas.map(([key, title, words, , href]) =>
     el('a', { class: 'card set-card', href: href ?? `#/settings/${key}` }, el('h2', {}, title), el('p', {}, words), el('span', { class: 'set-go', 'aria-hidden': 'true' }, icon('chevRight'))))));
+}
+
+// --- Internal documents (Settings > Internal documents) -------------------------
+// The company's own papers (W-4, W-9, insurance, wire instructions, licences), kept once and sent from the paper
+// airplane (owner, 2026-12-22). Reads/writes /api/internal-documents*; the rules (who may, one message per person,
+// secure documents as a 7-day link) are in src/services/internaldocs.js. Owners and office managers only.
+
+const DOC_KINDS = [['w4', 'W-4'], ['w9', 'W-9'], ['insurance', 'Insurance'], ['wire', 'Wire instructions'], ['license', 'License'], ['other', 'Other']];
+/** A first guess at the kind from the file's name, so adding a file is one tap; the card's picker changes it. */
+const guessDocKind = (name) => {
+  const n = name.toLowerCase();
+  if (/w-?4\b/.test(n)) return 'w4';
+  if (/w-?9\b/.test(n)) return 'w9';
+  if (/wire|bank|ach|routing/.test(n)) return 'wire';
+  if (/insur|coi\b|certificate|liability|workers.?comp/.test(n)) return 'insurance';
+  if (/licen[cs]e|cslb/.test(n)) return 'license';
+  return 'other';
+};
+const sizeLabel = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+async function internalDocsScreen(me) {
+  if (!me.current.permissions.includes('settings.manage')) return go('#/settings');
+  const docs = await api('GET', '/api/internal-documents');
+  const redraw = () => internalDocsScreen(me);
+  const picker = el('input', { type: 'file', accept: '.pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx', multiple: true, hidden: true, onchange: async () => {
+    for (const file of [...picker.files]) {
+      const kind = guessDocKind(file.name);
+      // The file goes as it is (not JSON), as job files do (uploadFile).
+      const headers = { accept: 'application/json', 'content-type': 'application/octet-stream' };
+      const companyId = localStorage.getItem(COMPANY_KEY);
+      if (companyId) headers['x-company-id'] = companyId;
+      try {
+        const res = await upload(`/api/internal-documents?name=${encodeURIComponent(file.name)}&kind=${kind}`, { method: 'POST', headers, body: file });
+        if (!res.ok) toast((await res.json().catch(() => null))?.message ?? `${file.name} could not be added.`);
+      } catch { toast('Tectura could not be reached. Check your connection and try again.'); }
+    }
+    redraw();
+  } });
+
+  const card = (d) => {
+    // The name is edited by tapping it (in-place standard): Enter or leaving the box saves, Escape puts it back.
+    const title = el('button', { type: 'button', class: 'idoc-name', 'aria-label': `Rename ${d.name}`, onclick: () => {
+      const box = el('input', { class: 'inplace', value: d.name, maxlength: 120, 'aria-label': 'Document name' });
+      let done = false;
+      const finish = async (keep) => {
+        if (done) return; done = true;
+        const name = box.value.trim();
+        if (keep && name && name !== d.name) await api('PATCH', `/api/internal-documents/${d.id}`, { name }).then(redraw, (err) => { toast(err.message); redraw(); });
+        else box.replaceWith(title);
+      };
+      box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } if (e.key === 'Escape') finish(false); });
+      box.addEventListener('blur', () => finish(true));
+      title.replaceWith(box);
+      box.focus(); box.select();
+    } }, d.name);
+    const kind = el('select', { class: 'idoc-kind', 'aria-label': `${d.name}: kind`, onchange: () => api('PATCH', `/api/internal-documents/${d.id}`, { kind: kind.value, ...(kind.value === 'wire' ? { secure: true } : {}) }).then(redraw, (err) => toast(err.message)) },
+      DOC_KINDS.map(([v, w]) => el('option', { value: v, selected: v === d.kind }, w)));
+    const secure = el('input', { type: 'checkbox', checked: d.secure, onchange: () => api('PATCH', `/api/internal-documents/${d.id}`, { secure: secure.checked }).then(() => { d.secure = secure.checked; toast(secure.checked ? 'Sent as a secure link from now on' : 'Sent as an attachment from now on'); }, (err) => { secure.checked = d.secure; toast(err.message); }) });
+    return el('li', { class: 'idoc' },
+      el('div', { class: 'idoc-top' }, title, kind,
+        el('div', { class: 'idoc-acts' },
+          iconButton('send', `Send ${d.name}`, { onclick: () => sendDocSheet(d) }),
+          iconButton('trash', `Delete ${d.name}`, { class: 'danger', onclick: () => confirm(`Delete “${d.name}”? Links already sent stop working.`) && api('DELETE', `/api/internal-documents/${d.id}`).then(redraw, (err) => toast(err.message)) }))),
+      el('div', { class: 'idoc-meta' },
+        el('a', { href: `/api/internal-documents/${d.id}/file`, target: '_blank', rel: 'noopener' }, d.fileName),
+        el('span', {}, `${sizeLabel(d.sizeBytes)} · added ${day(d.addedOn)}`)),
+      el('label', { class: 'check idoc-secure' }, secure, 'Send as a secure link (works 7 days)'));
+  };
+
+  show(header('Internal documents', me, { href: '#/settings', label: 'Settings' }), nav('settings'), el('main', { class: 'main' },
+    el('section', { class: 'card' },
+      el('div', { class: 'row rt-head' }, el('h2', {}, 'Documents'), iconButton('plus', 'Add documents', { onclick: () => picker.click() })),
+      picker,
+      docs.length === 0
+        ? el('p', { class: 'meta' }, 'No documents yet. Tap + to add W-4s, insurance certificates, wire instructions and more.')
+        : el('ul', { class: 'idocs', 'aria-label': 'Documents' }, docs.map(card)))));
+}
+
+/**
+ * The paper airplane: a To box (up to 10 addresses, commas between them) that suggests names and addresses as the last
+ * one is typed (GET /api/internal-documents/recipients), an optional message, and Send.
+ */
+function sendDocSheet(doc) {
+  const sheet = el('dialog', { class: 'ev-sheet', 'aria-label': `Send ${doc.name}` });
+  const to = el('input', { type: 'text', inputmode: 'email', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', placeholder: 'Start typing a name or address', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'to-matches', 'aria-autocomplete': 'list' });
+  const list = el('div', { class: 'cp-list', id: 'to-matches', role: 'listbox', 'aria-label': 'Suggestions', hidden: true });
+  const count = el('small', { class: 'meta', 'aria-live': 'polite' });
+  const problem = el('div', {});
+  const parts = () => to.value.split(',').map((p) => p.trim());
+  const typedCount = () => parts().filter(Boolean).length;
+  const close = () => { list.hidden = true; to.setAttribute('aria-expanded', 'false'); };
+  let asked = 0;
+  const suggest = async () => {
+    const n = typedCount();
+    count.textContent = n ? `${Math.min(n, 99)} of 10` : '';
+    const last = parts().pop() ?? '';
+    if (last.length < 1) return close();
+    const ask = ++asked;
+    const found = await api('GET', `/api/internal-documents/recipients?q=${encodeURIComponent(last)}`).catch(() => []);
+    if (ask !== asked) return;
+    const already = parts().slice(0, -1).map((p) => p.toLowerCase());
+    const rows = found.filter((r) => !already.includes(r.email)).map((r) => el('button', { type: 'button', class: 'cp-row', role: 'option', onmousedown: (e) => e.preventDefault(), onclick: () => {
+      const kept = parts().slice(0, -1).filter(Boolean);
+      to.value = `${[...kept, r.email].join(', ')}, `;
+      close(); to.focus(); suggest();
+    } }, el('span', {}, r.name || r.email), r.name && el('small', {}, r.email)));
+    list.replaceChildren(...rows);
+    list.hidden = rows.length === 0;
+    to.setAttribute('aria-expanded', String(rows.length > 0));
+  };
+  to.addEventListener('input', suggest);
+  to.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !list.hidden) { e.stopPropagation(); e.preventDefault(); close(); } });
+  to.addEventListener('blur', () => setTimeout(close, 200));
+  const note = el('textarea', { rows: 3, maxlength: 2000, placeholder: `Please find ${doc.name} from ${session.current.companyName}.` });
+  const form = el('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, async () => {
+    const addresses = parts().filter(Boolean);
+    if (addresses.length === 0) throw new Error('Add at least one e-mail address.');
+    if (addresses.length > 10) throw new Error('Send to up to 10 addresses at a time.');
+    const out = await api('POST', `/api/internal-documents/${doc.id}/send`, { to: addresses, note: note.value });
+    sheet.close();
+    toast(out.sent === out.total ? `Sent to ${out.sent} ${out.sent === 1 ? 'person' : 'people'}` : `Sent to ${out.sent} of ${out.total}; the rest could not be sent`);
+  }, problem); } },
+    problem,
+    el('label', {}, el('span', { class: 'row to-head' }, 'To', count), to),
+    list,
+    el('label', {}, 'Message (optional)', note),
+    el('p', { class: 'meta' }, doc.secure ? `Each person gets their own secure link to ${doc.fileName}; it works for 7 days.` : `${doc.fileName} is attached. Each person gets their own e-mail, sent from your Gmail.`),
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  sheet.append(el('div', { class: 'ev-top' }, iconButton('x', 'Close', { onclick: () => sheet.close() }), el('b', {}, `Send ${doc.name}`), el('span')), el('div', { class: 'ev-body' }, form));
+  sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+  to.focus();
 }
 
 // --- Connections (Settings > Connections) --------------------------------------
@@ -14092,9 +14228,14 @@ function inviteSection(reload, invitations, created, jobs, { listOnly = false } 
   );
 }
 
+// Who opens the Team page (owner, 2026-12-22): owners, office managers and project managers; crew and outside
+// collaborators do not.
+function seesTeam(me) {
+  return ['owner', 'office', 'pm'].includes(me?.current?.role) && me.current.permissions.includes('members.view');
+}
+
 async function teamScreen(me, message, created) {
-  // Outside collaborators do not get the team list.
-  if (!me.current.permissions.includes('members.view')) return go('#/dashboard');
+  if (!seesTeam(me)) return go('#/dashboard');
   const canManage = me.current.permissions.includes('members.manage');
   const [members, invitations, jobs] = await Promise.all([
     api('GET', '/api/members'),
@@ -14123,9 +14264,11 @@ async function teamScreen(me, message, created) {
   const table = recordTable('Members', [
     { head: 'Name', cls: 'name', cell: nameCell },
     { head: 'Title', cell: (m) => m.title || '—' },
+    // Columns by who is looking (owner, 2026-12-22): Pay for owners and office managers (the server sends it to no one
+    // else); Role for everyone but project managers; Sees for the company's admin account alone (companies.admin_user_id).
     ...(money ? [{ head: 'Pay', cls: 'num', cell: (m) => (m.pay ? `${dollars(m.pay.amountCents)}/${PER[m.pay.per]}` : '—') }] : []),
-    { head: 'Role', cell: (m) => ROLE_LABELS[m.role] ?? m.role },
-    { head: 'Sees', cell: (m) => SCOPE_LABELS[m.jobScope] ?? m.jobScope },
+    ...(me.current.role !== 'pm' ? [{ head: 'Role', cell: (m) => ROLE_LABELS[m.role] ?? m.role }] : []),
+    ...(me.current.companyAdmin === true ? [{ head: 'Sees', cell: (m) => SCOPE_LABELS[m.jobScope] ?? m.jobScope }] : []),
   ], members, (m) => { if (canManage) go(`#/team/${m.id}`); });
   if (!canManage) table.classList.add('static');
   const pending = canManage && invitations.length > 0 && inviteSection(reload, invitations, null, jobs, { listOnly: true });

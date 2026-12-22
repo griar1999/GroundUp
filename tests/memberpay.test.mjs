@@ -40,3 +40,34 @@ test('Team pay: seen and changed by money people only; Clients list totals', asy
   assert.deepEqual([row.address, row.contractCents, row.collectedCents], ['1 Main St, Yuma, AZ 85364', 0, 0]);
   assert.ok(job.id);
 });
+
+test('Team: owners rename and remove members; limits on both', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice'), carl: person('carl'), bob: person('bob') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
+  await call('carl', 'POST', '/api/invitations/accept', { token: inv.token });
+  const list = (await call('alice', 'GET', '/api/members')).body;
+  const carl = list.find((m) => m.email === 'carl@example.com');
+  const alice = list.find((m) => m.email !== 'carl@example.com');
+
+  assert.equal((await call('alice', 'PATCH', `/api/members/${carl.id}`, { name: '  Carl   Diaz ' })).status, 200);
+  assert.equal((await call('alice', 'GET', '/api/members')).body.find((m) => m.id === carl.id).fullName, 'Carl Diaz');
+  assert.equal((await call('alice', 'PATCH', `/api/members/${carl.id}`, { name: '' })).status, 400);
+  assert.equal((await call('carl', 'PATCH', `/api/members/${alice.id}`, { name: 'X' })).status, 403, 'crew cannot rename');
+  assert.equal((await call('bob', 'PATCH', `/api/members/${carl.id}`, { name: 'X' })).status, 404, 'another company');
+
+  assert.equal((await call('carl', 'DELETE', `/api/members/${alice.id}`)).status, 403, 'crew cannot remove');
+
+  // Carl joins Beta too: Alpha's owner may no longer rename him.
+  const inv2 = (await call('bob', 'POST', '/api/invitations', { mobile: '5035550101', email: 'carl@example.com', role: 'crew' })).body;
+  await call('carl', 'POST', '/api/invitations/accept', { token: inv2.token });
+  assert.equal((await call('alice', 'PATCH', `/api/members/${carl.id}`, { name: 'Someone Else' })).status, 409);
+
+  assert.equal((await call('alice', 'DELETE', `/api/members/${alice.id}`)).status, 409, 'not yourself');
+  assert.equal((await call('bob', 'DELETE', `/api/members/${carl.id}`)).status, 404, 'another company');
+  assert.equal((await call('alice', 'DELETE', `/api/members/${carl.id}`)).status, 200);
+  assert.equal((await call('alice', 'GET', '/api/members')).body.some((m) => m.id === carl.id), false, 'gone from Alpha');
+  assert.equal((await call('bob', 'GET', '/api/members')).body.some((m) => m.email === 'carl@example.com'), true, 'still in Beta');
+});

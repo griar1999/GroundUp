@@ -13915,10 +13915,19 @@ async function memberScreen(me, id, message) {
     if (change.role || change.status || change.jobScope || change.grants) session = await api('GET', '/api/me');
     await memberScreen(session, id);
   };
-  const status = el('select', { 'aria-label': `${name}: active or disabled`, disabled: isYou, onchange: () => save({ status: status.value }, status.value === 'active' ? `${name} can sign in again` : `${name} can no longer sign in`).catch((err) => { status.value = m.status; toast(err.message); }) },
-    el('option', { value: 'active', selected: m.status === 'active' }, 'Active'), el('option', { value: 'disabled', selected: m.status !== 'active' }, 'Disabled'));
+  const status = el('select', { 'aria-label': `${name}: active or disabled`, disabled: isYou, onchange: async () => {
+    // Remove from company (owner, 2026-12-22): asks first; their work stays, their access and assignments go.
+    if (status.value === 'remove') {
+      if (!confirm(`Remove ${name} from the company? They lose access at once. Their past work stays.`)) { status.value = m.status === 'active' ? 'active' : 'disabled'; return; }
+      try { await api('DELETE', `/api/members/${id}`); toast(`${name} removed`); go('#/team'); } catch (err) { toast(err.message); status.value = m.status === 'active' ? 'active' : 'disabled'; }
+      return;
+    }
+    save({ status: status.value }, status.value === 'active' ? `${name} can sign in again` : `${name} can no longer sign in`).catch((err) => { status.value = m.status; toast(err.message); });
+  } },
+    el('option', { value: 'active', selected: m.status === 'active' }, 'Active'), el('option', { value: 'disabled', selected: m.status !== 'active' }, 'Disabled'), el('option', { value: 'remove' }, 'Remove from company…'));
   const tabs = [['info', 'Info'], ['jobs', 'Jobs'], ['access', 'Access']];
-  const buttons = (cancel) => el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: cancel }, 'Cancel'));
+  // Cancel goes back to the Team page (owner, 2026-12-22), dropping what was typed.
+  const buttons = () => el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => go('#/team') }, 'Cancel'));
   const redraw = () => memberScreen(me, id);
 
   const info = () => {
@@ -13932,8 +13941,12 @@ async function memberScreen(me, id, message) {
         const amountCents = typed ? Math.round(Number(typed) * 100) : null;
         if (amountCents !== (m.pay?.amountCents ?? null) || (amountCents !== null && form.per.value !== m.pay?.per)) await api('PUT', `/api/members/${id}/pay`, { amountCents, per: form.per.value });
       }
+      // The name is on the person (renameMember): sent only when it changed.
+      const typedName = form.fullName.value.trim();
+      if (typedName && typedName !== (m.fullName ?? '')) await api('PATCH', `/api/members/${id}`, { name: typedName });
       await save({ title: form.title.value, mobile: form.mobile.value, smsOk: form.smsOk.checked });
     }); } },
+      el('label', {}, 'Name', el('input', { name: 'fullName', maxlength: 80, autocomplete: 'off', required: true, value: m.fullName ?? '' })),
       el('p', { class: 'meta' }, m.email),
       el('label', {}, 'Job title', el('input', { name: 'title', maxlength: 60, autocomplete: 'off', value: m.title ?? '' })),
       showPay && el('div', { class: 'pay-row' },

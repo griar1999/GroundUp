@@ -9,14 +9,15 @@
 // number becomes the new member's Team profile mobile when they accept. Outside collaborators may leave it empty.
 //
 // Who may do what: every member can see the member list; only owners change
-// roles, titles, permission grants and job scope, disable people or invite. The API checks this first (permissions.js)
+// roles, titles, permission grants and job scope, disable people or invite, rename people and remove them
+// (owner, 2026-12-22: "Need to be able to edit, delete the team members"). The API checks this first (permissions.js)
 // and row-level security enforces it again in the database.
 //
 // Outside collaborators (role 'guest') are invited to one job and put on it
 // when they accept; they see only their jobs and never the member list
 // (db/migrations/0023_outside_collaborators.sql).
 
-import { withSystem } from '../db/tenant.js';
+import { withSystem, withTenant } from '../db/tenant.js';
 import { HttpError, isUniqueViolation } from '../errors.js';
 import { ROLES, normalizeGrants } from '../permissions.js';
 import { recordAudit } from './audit.js';
@@ -148,6 +149,49 @@ export async function updateMember(tx, ctx, membershipId, { role, status, title,
     detail: { role: rows[0].role, status: rows[0].status, title: rows[0].title, grants: rows[0].grants, jobScope: rows[0].jobScope },
   });
   return rows[0];
+}
+
+/**
+ * Changes a member's name. The name lives on the person (users.full_name), which every screen reads, and a person
+ * can belong to more than one company, so an owner may rename only someone who is in this company alone; anyone may
+ * rename themselves. RLS lets a person update only their own users row, so the change is made with the system role
+ * after these checks.
+ */
+export async function renameMember(db, ctx, membershipId, name) {
+  const clean = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
+  if (!clean || clean.length > 80) throw new HttpError(400, 'invalid_name', 'Enter a name of up to 80 characters.');
+  // Three steps one after the other (never one inside another: each holds a connection): find the member in this
+  // company, check and change the name with the system role, then record it in this company's log.
+  const row = (await withTenant(db, ctx, (tx) => tx.query('SELECT user_id FROM memberships WHERE id = $1', [membershipId]))).rows[0];
+  if (!row) throw new HttpError(404, 'member_not_found');
+  await withSystem(db, async (sys) => {
+    if (row.user_id !== ctx.userId) {
+      const elsewhere = (await sys.query('SELECT 1 FROM memberships WHERE user_id = $1 AND company_id <> $2 LIMIT 1', [row.user_id, ctx.companyId])).rows.length > 0;
+      if (elsewhere) throw new HttpError(409, 'name_elsewhere', 'This person is also in another company, so only they can change their name.');
+    }
+    await sys.query('UPDATE users SET full_name = $2 WHERE id = $1', [row.user_id, clean]);
+  });
+  await withTenant(db, ctx, (tx) => recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'member.renamed', target: row.user_id, detail: { name: clean } }));
+  return { renamed: true };
+}
+
+/**
+ * Takes someone out of the company. Their work stays (jobs, notes, payments and the audit log keep their name);
+ * their job assignments and pay go with the membership (cascades in 0012, 0051, 0076). Nobody removes themselves,
+ * and the last active owner cannot be removed. Returns the person's user id, for the caller to drop their mail.
+ */
+export async function removeMember(tx, ctx, membershipId) {
+  await tx.query("SELECT id FROM memberships WHERE role = 'owner' AND status = 'active' FOR UPDATE");
+  const row = (await tx.query('SELECT user_id, role, status FROM memberships WHERE id = $1', [membershipId])).rows[0];
+  if (!row) throw new HttpError(404, 'member_not_found');
+  if (row.user_id === ctx.userId) throw new HttpError(409, 'remove_self', 'You cannot remove yourself.');
+  if (row.role === 'owner' && row.status === 'active') {
+    const owners = (await tx.query("SELECT count(*)::int AS n FROM memberships WHERE role = 'owner' AND status = 'active'")).rows[0].n;
+    if (owners <= 1) throw new HttpError(409, 'last_owner', 'A company must keep at least one active owner.');
+  }
+  await tx.query('DELETE FROM memberships WHERE id = $1', [membershipId]);
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'member.removed', target: row.user_id, detail: { role: row.role } });
+  return row.user_id;
 }
 
 // Invitations are e-mails (and texts) sent in Tectura's name to any address and number, so a company gets 30 a day,

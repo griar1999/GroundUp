@@ -15,7 +15,7 @@ const KEY = Buffer.from(new Uint8Array(32).fill(7)).toString('base64');
 const plus = (n) => { const d = new Date(`${pacificToday()}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
 /** A stand-in Google Calendar: calendars by id, each a Map of events; records what was asked. */
-function fakeGoogle({ scope = 'openid email https://www.googleapis.com/auth/calendar.app.created https://www.googleapis.com/auth/calendar.events.readonly' } = {}) {
+function fakeGoogle({ scope = 'openid email https://www.googleapis.com/auth/calendar' } = {}) {
   const g = { calendars: new Map([['primary', new Map()]]), made: 0, writes: 0 };
   g.fetch = async (url, init = {}) => {
     const u = new URL(String(url));
@@ -69,8 +69,8 @@ test('Google Calendar: job steps go to a Tectura calendar and stay in line; own 
   await call('alice', 'POST', `/api/projects/${job.id}/tasks`, { title: 'No date yet' });
 
   const { url, back } = await connect('alice');
-  assert.match(url.searchParams.get('scope'), /calendar\.app\.created/);
-  assert.match(url.searchParams.get('scope'), /calendar\.events\.readonly/);
+  // Full calendar access (read and write), at the owner's request.
+  assert.ok(url.searchParams.get('scope').split(' ').includes('https://www.googleapis.com/auth/calendar'));
   assert.equal(back, '/#/settings/connections/gcal');
   const listed = (await call('alice', 'GET', '/api/connections')).body.find((c) => c.provider === 'gcal');
   assert.deepEqual([listed.connected, listed.personal, listed.accountLabel], [true, true, 'alice@example.com']);
@@ -119,7 +119,7 @@ test('Google Calendar: job steps go to a Tectura calendar and stay in line; own 
   assert.equal((await call('alice', 'GET', `/api/calendar/google?from=${plus(0)}&to=${plus(6)}`)).body.connected, false);
 });
 
-test('Google Calendar needs both permissions ticked on Google’s screen', async () => {
+test('Google Calendar needs the calendar permission ticked on Google’s screen', async () => {
   const { connect, call } = await setup({ scope: 'openid email https://www.googleapis.com/auth/calendar.events.readonly' });
   const { back } = await connect('alice');
   assert.equal(back, '/#/settings/connections/failed');

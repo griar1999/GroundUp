@@ -49,7 +49,7 @@ test('the list is cut to the role; choices are saved per company', async () => {
   await call('alice', 'PUT', '/api/connections/dropbox', { bidFolder: '/UPS Bids/New Plans', copyJobFiles: true });
   const mine = (await call('alice', 'GET', '/api/connections')).body;
   assert.deepEqual(mine.find((c) => c.provider === 'quickbooks').options.map((o) => o.value), [true, true, false]);
-  assert.deepEqual(mine.find((c) => c.provider === 'dropbox').options.map((o) => o.value), ['/UPS Bids/New Plans', true]);
+  assert.deepEqual(mine.find((c) => c.provider === 'dropbox').options.map((o) => o.value), ['/UPS Bids/New Plans', '', true]);
   // Another company sees none of it.
   assert.ok((await call('bob', 'GET', '/api/connections')).body.every((c) => c.options.every((o) => o.value === false || o.value === '')));
   // Gmail is each person's own.

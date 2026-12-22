@@ -2,20 +2,26 @@
 // The company's Dropbox and its jobs' files, both ways:
 //   * copyPending / copyAll: keeps a copy of each job's files in Dropbox, when the company has connected Dropbox and
 //     switched on "Copy job files to Dropbox" (Settings > Connections > Dropbox). Called after a job file is added
-//     (src/app.js) and once a day for anything still waiting (src/worker.js). A job tied to its own Dropbox folder
-//     (0069 projects.dropbox_folder) gets its copies there, else under /Metivo/<job name>/.
+//     (src/app.js) and once a day for anything still waiting (src/worker.js). Only jobs tied to their own Dropbox folder
+//     (0069 projects.dropbox_folder) get copies, straight into that folder.
 //   * browse / importFiles: a job's Files tab picks files in Dropbox and brings them into the job (owner, 2026-12-14).
 //   * linkFolder / pullFolder / pullAll: a job tied to a Dropbox folder gets what is added there (Sync now, and daily).
+//   * findJobFolders / linkFolders: Settings > Connections > Dropbox finds every job's folder at once under the company's
+//     jobs folder (<jobs folder>/<client>/<Approved|Completed>/<UPS 6626 ...>) and links the ones the person ticks.
 // Reads: connections, files, file_labels, projects, object storage. Writes: files (new job files, dropbox_path,
-// dropbox_id), projects.dropbox_folder / dropbox_cursor, connections.synced_at / sync_error (0029, 0031, 0069).
+// dropbox_id), projects.dropbox_folder / dropbox_folder_id / dropbox_cursor, connections.synced_at / sync_error
+// (0029, 0031, 0069, 0081).
 //
 // Business and security rules:
 //   * Tectura adds files to Dropbox and reads them; it never changes or removes anything there, and removing a file
 //     in Tectura leaves the Dropbox copy (and the other way round).
-//   * Copies land in the job's own folder (<folder>/<label>/<file name>) or /Metivo/<job name>/<folder>/<file name>.
-//     A name that is already taken gets a number added by Dropbox; nothing is overwritten.
+//   * Copies land straight in the job's linked folder, no sub-folders (owner, 2026-12-22: "too many subfolders"; the
+//     company already keeps a folder per job, so Tectura makes no folders of its own). Jobs with no linked folder get
+//     no copies. A name that is already taken gets a number added by Dropbox; nothing is overwritten.
+//   * A linked folder is followed by Dropbox's id (0081), so moving it from Approved to Completed, or renaming it,
+//     keeps the link.
 //   * Every job folder is copied, Bids and Contracts included. Those two are
-//     money inside Metivo, so who can open the Metivo folder in Dropbox is for
+//     money inside Tectura, so who can open the job folders in Dropbox is for
 //     the company to decide there. Client files (W-9, lien) are not copied.
 //   * A copy never gets in the way of the upload itself: failures are kept on
 //     the connection (sync_error) and tried again on the next run.
@@ -27,8 +33,12 @@ import { recordAudit } from './audit.js';
 import * as folders from './files.js';
 
 const { MAX_FILE_BYTES } = folders;
-
+// The old folder names, still matched when a sub-folder of a linked job folder names a file's label.
 const FOLDER_NAMES = { plans: 'Plans', permits: 'Permits', photos: 'Photos', bids: 'Bids', contracts: 'Contracts', other: 'Other' };
+// Where the owner's job folders are (owner, 2026-12-22): Ventures > Tectura > UPS Stores > Approved / Completed.
+// "Folder with the job folders" on the Dropbox connection changes it.
+export const DEFAULT_JOBS_FOLDER = '/Ventures/Tectura';
+
 
 /** A name Dropbox accepts as one path part: no slashes or reserved marks, no trailing dot or space. */
 export const pathPart = (name) => String(name).replace(/[\\/:?*"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 150) || 'Untitled';
@@ -45,10 +55,9 @@ export async function copyPending({ db, connectors, files }, companyId, limit = 
   const row = (await sys((tx) => tx.query(`SELECT id, token_cipher FROM connections WHERE company_id = $1 AND provider = 'dropbox' AND token_cipher IS NOT NULL AND settings->>'copyJobFiles' = 'true'`, [companyId]))).rows[0];
   if (!row) return 0;
   const waiting = (await sys((tx) => tx.query(
-    `SELECT f.id, f.folder, f.file_name, f.storage_key, p.name AS job, p.dropbox_folder AS "jobFolder",
-            (SELECT l.name FROM file_label_links k JOIN file_labels l ON l.id = k.label_id WHERE k.file_id = f.id ORDER BY l.sort_order LIMIT 1) AS label
+    `SELECT f.id, f.file_name, f.storage_key, p.id AS "jobId"
        FROM files f JOIN projects p ON p.id = f.project_id
-      WHERE f.company_id = $1 AND f.dropbox_path IS NULL ORDER BY f.created_at LIMIT $2`,
+      WHERE f.company_id = $1 AND f.dropbox_path IS NULL AND p.dropbox_folder IS NOT NULL ORDER BY f.created_at LIMIT $2`,
     [companyId, limit],
   ))).rows;
   if (waiting.length === 0) return 0;
@@ -56,16 +65,17 @@ export async function copyPending({ db, connectors, files }, companyId, limit = 
   try {
     // Dropbox access tokens last about four hours; the refresh token does not change.
     const tokens = await app.refresh(await connectors.open(row.token_cipher));
+    const folderOf = new Map();
     for (const f of waiting) {
+      // Where the job's folder is now (it may have moved since it was linked), looked up once a run per job.
+      if (!folderOf.has(f.jobId)) folderOf.set(f.jobId, await currentFolder(db, app, tokens, companyId, f.jobId));
+      const folder = folderOf.get(f.jobId);
+      if (!folder) continue;
       const bytes = await files.get(f.storage_key);
-      // Bytes gone from storage: nothing to copy, and nothing to retry forever.
-      // A job tied to its own Dropbox folder gets its files there, in a sub-folder named after the file's label (the
-      // company's own names, which also sort files coming the other way); other jobs keep /Metivo/<job name>/.
-      const target = f.jobFolder
-        ? `${f.jobFolder}/${pathPart(f.label || FOLDER_NAMES[f.folder])}/${pathPart(f.file_name)}`
-        : `/Metivo/${pathPart(f.job)}/${FOLDER_NAMES[f.folder]}/${pathPart(f.file_name)}`;
-      const path = bytes ? await app.upload(tokens, target, bytes) : '';
-      await sys((tx) => tx.query('UPDATE files SET dropbox_path = $1 WHERE id = $2 AND company_id = $3', [path.slice(0, 1000), f.id, companyId]));
+      // Bytes gone from storage: nothing to copy, and nothing to retry forever (an empty path marks it done).
+      // Straight into the job's folder; no label sub-folders, the label stays on the file in Tectura.
+      const made = bytes ? await app.upload(tokens, `${folder}/${pathPart(f.file_name)}`, bytes) : { path: '', id: null };
+      await sys((tx) => tx.query('UPDATE files SET dropbox_path = $1, dropbox_id = COALESCE($4, dropbox_id) WHERE id = $2 AND company_id = $3', [made.path.slice(0, 1000), f.id, companyId, made.id ? String(made.id).slice(0, 200) : null]));
       if (bytes) copied += 1;
     }
     await sys((tx) => tx.query('UPDATE connections SET synced_at = now(), sync_error = NULL WHERE id = $1', [row.id]));
@@ -88,8 +98,9 @@ export async function copyAll(deps, limit = 40) {
 export async function copyStatus(tx) {
   return (await tx.query(
     `SELECT count(*) FILTER (WHERE f.dropbox_path IS NOT NULL)::int AS copied, count(*) FILTER (WHERE f.dropbox_path IS NULL)::int AS waiting,
+            (SELECT count(*)::int FROM projects WHERE dropbox_folder IS NOT NULL) AS linked,
             (SELECT c.sync_error FROM connections c WHERE c.provider = 'dropbox' AND c.user_id IS NULL) AS error
-       FROM files f WHERE f.project_id IS NOT NULL`,
+       FROM files f JOIN projects p ON p.id = f.project_id WHERE p.dropbox_folder IS NOT NULL`,
   )).rows[0];
 }
 
@@ -211,15 +222,18 @@ export async function linkFolder({ db, connectors }, ctx, projectId, path) {
   const at = String(path ?? '').trim() ? folderPath(path) : null;
   const job = (await withTenant(db, ctx, (tx) => tx.query('SELECT id, name FROM projects WHERE id = $1', [projectId]))).rows[0];
   if (!job) throw new HttpError(404, 'project_not_found');
+  let found = null;
   if (at) {
     const { app, tokens } = await openDropbox(db, connectors, ctx.companyId);
-    await app.list(tokens, at);
+    found = app.metadata ? await app.metadata(tokens, at) : (await app.list(tokens, at), { tag: 'folder', path: at, id: null });
+    if (!found || found.tag !== 'folder') throw new HttpError(404, 'dropbox_not_found', 'That Dropbox folder is not there any more.');
   }
   await withSystem(db, async (tx) => {
-    await tx.query('UPDATE projects SET dropbox_folder = $3, dropbox_cursor = NULL WHERE id = $1 AND company_id = $2', [projectId, ctx.companyId, at]);
+    // Kept by Dropbox's id as well as its path, so the link follows the folder when it is moved or renamed (0081).
+    await tx.query('UPDATE projects SET dropbox_folder = $3, dropbox_folder_id = $4, dropbox_cursor = NULL WHERE id = $1 AND company_id = $2', [projectId, ctx.companyId, found ? found.path || at : null, found?.id ? String(found.id).slice(0, 200) : null]);
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: at ? 'dropbox.folder_linked' : 'dropbox.folder_unlinked', target: `${job.name}${at ? `: ${at}` : ''}`.slice(0, 200) });
   });
-  return { folder: at };
+  return { folder: found ? found.path || at : null };
 }
 
 /**
@@ -228,9 +242,12 @@ export async function linkFolder({ db, connectors }, ctx, projectId, path) {
  * @returns { added, skipped }
  */
 export async function pullFolder({ db, connectors, files: store }, companyId, projectId, limit = 25) {
-  const job = (await withSystem(db, (tx) => tx.query('SELECT dropbox_folder AS folder, dropbox_cursor AS cursor FROM projects WHERE id = $1 AND company_id = $2', [projectId, companyId]))).rows[0];
-  if (!job?.folder) return { added: 0, skipped: 0 };
+  const linked = (await withSystem(db, (tx) => tx.query('SELECT dropbox_folder AS folder FROM projects WHERE id = $1 AND company_id = $2', [projectId, companyId]))).rows[0];
+  if (!linked?.folder) return { added: 0, skipped: 0, more: false };
   const { app, tokens, row } = await openDropbox(db, connectors, companyId);
+  // Followed first: a folder moved from Approved to Completed gets its new path and is read afresh.
+  if (!(await currentFolder(db, app, tokens, companyId, projectId))) return { added: 0, skipped: 0, more: false };
+  const job = (await withSystem(db, (tx) => tx.query('SELECT dropbox_folder AS folder, dropbox_cursor AS cursor FROM projects WHERE id = $1 AND company_id = $2', [projectId, companyId]))).rows[0];
   // The person who connected Dropbox stands for the run; files come in as the company's own.
   const ctx = { companyId, userId: row.connected_by ?? null, role: 'owner', permissions: ['projects.view', 'projects.edit', 'financials.edit'] };
   let page = await app.list(tokens, job.folder, job.cursor ? { cursor: job.cursor } : { recursive: true });
@@ -256,7 +273,8 @@ export async function pullFolder({ db, connectors, files: store }, companyId, pr
     page = await app.list(tokens, job.folder, { cursor: page.cursor });
   }
   if (whole) await withSystem(db, (tx) => tx.query('UPDATE projects SET dropbox_cursor = $3 WHERE id = $1 AND company_id = $2', [projectId, companyId, page.cursor]));
-  return { added, skipped };
+  // more: the run stopped at its limit, so the person's screen asks again for the rest.
+  return { added, skipped, more: !whole };
 }
 
 /** Every linked job folder of every company with Dropbox; one failing does not stop the rest. @returns files added */
@@ -268,4 +286,84 @@ export async function pullAll(deps) {
   let added = 0;
   for (const r of rows) added += (await pullFolder(deps, r.company_id, r.id).catch(() => ({ added: 0 }))).added;
   return added;
+}
+
+/**
+ * Where a linked job folder is now. Followed by Dropbox's id (0081): when the folder was moved or renamed (Approved to
+ * Completed), the new path is kept and the folder is read afresh. Folders linked before 0081 get their id on the way.
+ * @returns the folder's path, or null when it is gone from Dropbox (the link stays; nothing is copied or read)
+ */
+async function currentFolder(db, app, tokens, companyId, projectId) {
+  const job = (await withSystem(db, (tx) => tx.query('SELECT dropbox_folder AS folder, dropbox_folder_id AS "folderId" FROM projects WHERE id = $1 AND company_id = $2', [projectId, companyId]))).rows[0];
+  if (!job?.folder) return null;
+  if (!app.metadata) return job.folder;
+  const now = await app.metadata(tokens, job.folderId || job.folder);
+  if (!now || now.tag !== 'folder') return null;
+  if (now.path !== job.folder || !job.folderId) {
+    // A new path means the old cursor describes another place: start the read again (files already in are skipped).
+    await withSystem(db, (tx) => tx.query(
+      'UPDATE projects SET dropbox_folder = $3, dropbox_folder_id = $4, dropbox_cursor = CASE WHEN dropbox_folder = $3 THEN dropbox_cursor END WHERE id = $1 AND company_id = $2',
+      [projectId, companyId, String(now.path).slice(0, 1000), now.id ? String(now.id).slice(0, 200) : job.folderId],
+    ));
+  }
+  return now.path;
+}
+
+/** "UPS 6626 Café Remodel" and "UPS 6626 - Tucson" both give "ups 6626": a word and a store number, how folders are named. */
+export const storeKey = (name) => {
+  const m = String(name ?? '').match(/\b([a-z]+)[\s#-]*(\d{3,6})\b/i);
+  return m ? `${m[1].toLowerCase()} ${m[2]}` : null;
+};
+
+/**
+ * Settings > Connections > Dropbox > Find job folders: every job folder under the company's jobs folder, matched to
+ * jobs by store key. Looks up to three levels down (<client>/<Approved|Completed>/<job folder>) and stops at a folder
+ * that matches, so a job's own sub-folders are never read. Nothing is linked here; the person ticks what to link.
+ * @returns { root, jobs: [{ id, name, linked, folders: [{ name, path, where }] }], unmatched }
+ */
+export async function findJobFolders({ db, connectors }, ctx) {
+  const { app, tokens, row } = await openDropbox(db, connectors, ctx.companyId);
+  const settings = (await withSystem(db, (tx) => tx.query('SELECT settings FROM connections WHERE id = $1', [row.id]))).rows[0]?.settings ?? {};
+  const root = folderPath(settings.jobsFolder || DEFAULT_JOBS_FOLDER);
+  const found = [];
+  let level = [{ path: root, where: [] }];
+  for (let depth = 0; depth < 3 && level.length; depth += 1) {
+    const next = [];
+    for (const at of level.slice(0, 60)) {
+      let entries;
+      try { entries = await listAll(app, tokens, at.path); } catch (err) {
+        if (depth === 0 && err instanceof HttpError && err.code === 'dropbox_not_found') throw new HttpError(404, 'dropbox_not_found', `There is no ${root} folder in Dropbox. Set "Folder with the job folders" above.`);
+        throw err;
+      }
+      for (const e of entries.filter((x) => x.tag === 'folder')) {
+        const key = storeKey(e.name);
+        if (key) found.push({ key, name: e.name, path: e.path, where: at.where.join(' / ') });
+        else next.push({ path: e.path, where: [...at.where, e.name] });
+      }
+    }
+    level = next;
+  }
+  const jobs = (await withTenant(db, ctx, (tx) => tx.query('SELECT id, name, dropbox_folder AS linked FROM projects ORDER BY name'))).rows;
+  const used = new Set();
+  const out = [];
+  for (const j of jobs) {
+    const key = storeKey(j.name);
+    const folders = key ? found.filter((f) => f.key === key) : [];
+    if (folders.length === 0) continue;
+    folders.forEach((f) => used.add(f.path));
+    out.push({ id: j.id, name: j.name, linked: j.linked, folders: folders.map(({ name, path, where }) => ({ name, path, where })) });
+  }
+  return { root, jobs: out, unmatched: found.filter((f) => !used.has(f.path)).length };
+}
+
+/** Links many jobs to their folders at once (Find job folders). Each is checked as linkFolder does. @returns { linked } */
+export async function linkFolders(deps, ctx, links) {
+  if (!Array.isArray(links) || links.length === 0 || links.length > 300) throw new HttpError(400, 'invalid_links', 'Choose between 1 and 300 jobs.');
+  let linked = 0;
+  for (const l of links) {
+    if (!String(l?.path ?? '').trim()) continue;
+    await linkFolder(deps, ctx, String(l.jobId ?? ''), l.path);
+    linked += 1;
+  }
+  return { linked };
 }

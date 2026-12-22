@@ -191,6 +191,13 @@ const devFetch = async (address, init) => {
     });
     return new Response(JSON.stringify({ entries: inside.map((e) => ({ '.tag': e.tag, name: e.path.split('/').at(-1), path_display: e.path, path_lower: e.path.toLowerCase(), id: `id:${e.path.toLowerCase()}`, size: e.size ?? 0 })), cursor: 'dev', has_more: false }), { status: 200 });
   }
+  // One folder by path or by its stand-in id ("id:" + the path), as job folders are followed (0081).
+  if (url.includes('dropboxapi.com/2/files/get_metadata')) {
+    const want = String(JSON.parse(init?.body ?? '{}').path ?? '').toLowerCase().replace(/^id:/, '');
+    const hit = DEV_DROPBOX.find((e) => e.path.toLowerCase() === want);
+    if (!hit) return new Response('{}', { status: 409 });
+    return new Response(JSON.stringify({ '.tag': hit.tag, name: hit.path.split('/').at(-1), path_display: hit.path, path_lower: hit.path.toLowerCase(), id: `id:${hit.path.toLowerCase()}` }), { status: 200 });
+  }
   if (url.includes('content.dropboxapi.com/2/files/download')) return new Response(new TextEncoder().encode('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n'), { status: 200 });
   if (url.includes('userinfo')) return new Response(JSON.stringify({ email: 'dev@example.com' }), { status: 200 });
   if (url.includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Dev Books, Inc' } }), { status: 200 });
@@ -200,6 +207,12 @@ const DEV_DROPBOX = [
   { tag: 'folder', path: '/Jobs' }, { tag: 'folder', path: '/Jobs/UPS 2318' }, { tag: 'folder', path: '/Jobs/UPS 2318/Plans' },
   { tag: 'file', path: '/Jobs/UPS 2318/Plans/A1 Floor plan.pdf', size: 52000 }, { tag: 'file', path: '/Jobs/UPS 2318/Scope.pdf', size: 8000 },
   { tag: 'file', path: '/Jobs/UPS 2318/notes.txt', size: 300 }, { tag: 'file', path: '/Readme.pdf', size: 4000 },
+  // The owner's layout (Settings > Connections > Dropbox > Job folders): Ventures/Tectura/<client>/Approved|Completed.
+  { tag: 'folder', path: '/Ventures' }, { tag: 'folder', path: '/Ventures/Tectura' }, { tag: 'folder', path: '/Ventures/Tectura/UPS Stores' },
+  { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved' }, { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Completed' },
+  { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita' },
+  { tag: 'file', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permit.pdf', size: 9000 },
+  { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Completed/UPS 4410 Old store' },
 ];
 const connectors = createConnectors(
   { CONNECTIONS_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'), DROPBOX_CLIENT_ID: 'dev', DROPBOX_CLIENT_SECRET: 'dev', QUICKBOOKS_CLIENT_ID: 'dev', QUICKBOOKS_CLIENT_SECRET: 'dev', GOOGLE_CLIENT_ID: 'dev', GOOGLE_CLIENT_SECRET: 'dev', MONDAY_CLIENT_ID: 'dev', MONDAY_CLIENT_SECRET: 'dev' },

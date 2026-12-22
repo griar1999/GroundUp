@@ -1,7 +1,9 @@
 // Dropbox and a job's files both ways (src/services/dropbox.js, 0069): browsing the company Dropbox (people who run
 // jobs only), bringing chosen files into a job once, tying a job to its own Dropbox folder (its files come in, sorted by
 // sub-folder into the company's labels; later additions come in on Sync), and Tectura's new job files going into that
-// folder under the label's name, never sent back when they came from Dropbox. Dropbox is a stand-in here.
+// folder (straight in, no sub-folders), never sent back when they came from Dropbox; finding every job's folder under
+// the company's jobs folder and linking them at once; a linked folder followed when it moves (0081). Dropbox is a
+// stand-in here.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,6 +22,15 @@ function fakeDropbox() {
   const add = (path, bytes) => tree.set(path, { id: `id:${++n}`, bytes });
   const sent = [];
   let seenUpTo = 0;
+  // Folders have ids of their own that stay the same when a folder moves, as in Dropbox.
+  const folderIds = new Map();
+  let f = 0;
+  const folderId = (path) => { const k = path.toLowerCase(); if (!folderIds.has(k)) folderIds.set(k, `id:f${++f}`); return folderIds.get(k); };
+  const isFolder = (path) => [...tree.keys()].some((p) => p.toLowerCase().startsWith(`${path.toLowerCase()}/`));
+  const move = (from, to) => {
+    for (const [path, v] of [...tree]) if (path.toLowerCase().startsWith(`${from.toLowerCase()}/`)) { tree.delete(path); tree.set(to + path.slice(from.length), v); }
+    for (const [k, id] of [...folderIds]) if (k === from.toLowerCase() || k.startsWith(`${from.toLowerCase()}/`)) { folderIds.delete(k); folderIds.set(to.toLowerCase() + k.slice(from.length), id); }
+  };
   const fetchFn = async (url, init = {}) => {
     const u = String(url);
     const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
@@ -32,7 +43,7 @@ function fakeDropbox() {
         if (!path.toLowerCase().startsWith(`${low}/`)) continue;
         const rest = path.slice(base.length + 1).split('/');
         if (rest.length === 1 || recursive) out.set(path, { '.tag': 'file', name: rest.at(-1), path_display: path, path_lower: path.toLowerCase(), id: f.id, size: f.bytes.length });
-        if (rest.length > 1) { const folder = `${base}/${rest[0]}`; out.set(folder, { '.tag': 'folder', name: rest[0], path_display: folder, path_lower: folder.toLowerCase() }); }
+        if (rest.length > 1) { const folder = `${base}/${rest[0]}`; out.set(folder, { '.tag': 'folder', name: rest[0], path_display: folder, path_lower: folder.toLowerCase(), id: folderId(folder) }); }
       }
       return [...out.values()];
     };
@@ -48,6 +59,14 @@ function fakeDropbox() {
       const fresh = entriesUnder(base, true).filter((e) => e['.tag'] === 'file' && Number(e.id.slice(3)) > Number(since));
       return json({ entries: fresh, cursor: `c:${base}:${n}`, has_more: false });
     }
+    if (u.endsWith('/files/get_metadata')) {
+      const want = JSON.parse(init.body).path;
+      const byId = want.startsWith('id:f') ? [...folderIds].find(([, id]) => id === want)?.[0] : null;
+      const lower = byId ?? want.toLowerCase();
+      const path = [...tree.keys()].map((p) => p.slice(0, lower.length)).find((p) => p.toLowerCase() === lower && isFolder(p));
+      if (!path) return json({ error_summary: 'path/not_found/' }, 409);
+      return json({ '.tag': 'folder', name: path.split('/').at(-1), path_display: path, path_lower: path.toLowerCase(), id: folderId(path) });
+    }
     if (u.endsWith('/files/download')) {
       const want = JSON.parse(init.headers['dropbox-api-arg']).path;
       const hit = [...tree.entries()].find(([path, f]) => f.id === want || path === want);
@@ -61,7 +80,7 @@ function fakeDropbox() {
     }
     return json({}, 404);
   };
-  return { add, sent, fetchFn, tree, seen: () => seenUpTo };
+  return { add, sent, fetchFn, tree, move, seen: () => seenUpTo };
 }
 
 async function setup() {
@@ -117,12 +136,12 @@ test('a job tied to its Dropbox folder: files come in sorted by sub-folder, new 
   assert.equal(byName['Building permit.pdf'].folder, 'permits', 'sorted by its sub-folder');
   assert.equal(byName['Site.jpg'].folder, 'photos');
 
-  // Copying on: what came from Dropbox is not sent back; a file added in Tectura goes into the job's folder, under its label.
+  // Copying on: what came from Dropbox is not sent back; a file added in Tectura goes straight into the job's folder.
   await call('alice', 'PUT', '/api/connections/dropbox', { bidFolder: '', copyJobFiles: true });
   const plansLabel = labels.find((l) => l.name === 'Plans');
   const up = await app.request(`/api/projects/${job.id}/files?labels=${plansLabel.id}&name=${encodeURIComponent('A2 Electrical.pdf')}`, { method: 'POST', headers: { 'x-test-user': 'alice', 'content-type': 'application/octet-stream' }, body: PDF });
   assert.equal(up.status, 200);
-  assert.deepEqual(box.sent, ['/Jobs/UPS 8157/Plans/A2 Electrical.pdf']);
+  assert.deepEqual(box.sent, ['/Jobs/UPS 8157/A2 Electrical.pdf']);
 
   // Something added in Dropbox later comes in on Sync; the file Tectura put there does not come back.
   box.add('/Jobs/UPS 8157/Permits/Fire permit.pdf', PDF);
@@ -136,4 +155,43 @@ test('a job tied to its Dropbox folder: files come in sorted by sub-folder, new 
   assert.equal((await call('alice', 'PUT', `/api/projects/${job.id}/dropbox-folder`, { path: '' })).body.folder, null);
   box.add('/Jobs/UPS 8157/Plans/A3.pdf', PDF);
   assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/dropbox/sync`)).body.added, 0);
+});
+
+test('find every job folder under the jobs folder, link them at once, and follow a folder that moves', async () => {
+  const { box, call, app, job, jobFiles } = await setup();
+  box.add('/Ventures/Tectura/UPS Stores/Approved/UPS 8157 - Tucson/Plans/Floor.pdf', PDF);
+  box.add('/Ventures/Tectura/UPS Stores/Approved/UPS 8157 - Tucson/Quote.pdf', PDF);
+  box.add('/Ventures/Tectura/UPS Stores/Completed/UPS 6626 Mesa/Final.pdf', PDF);
+  box.add('/Ventures/Tectura/UPS Stores/Completed/UPS 9999 Other/x.pdf', PDF);
+  const done = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626 Café Remodel' })).body;
+  await call('alice', 'POST', '/api/projects', { name: 'Office cleanup' });
+
+  assert.equal((await call('carl', 'GET', '/api/dropbox/job-folders')).status, 403, 'crew cannot');
+  const found = (await call('alice', 'GET', '/api/dropbox/job-folders')).body;
+  assert.equal(found.root, '/Ventures/Tectura');
+  assert.deepEqual(found.jobs.map((j) => [j.name, j.folders.map((f) => [f.name, f.where])]), [
+    ['UPS 6626 Café Remodel', [['UPS 6626 Mesa', 'UPS Stores / Completed']]],
+    ['UPS 8157', [['UPS 8157 - Tucson', 'UPS Stores / Approved']]],
+  ]);
+  assert.equal(found.unmatched, 1, 'a folder with no job');
+
+  const links = found.jobs.map((j) => ({ jobId: j.id, path: j.folders[0].path }));
+  assert.deepEqual((await call('alice', 'POST', '/api/dropbox/job-folders', { links })).body, { linked: 2 });
+  const synced = (await call('alice', 'POST', `/api/projects/${job.id}/dropbox/sync`)).body;
+  assert.deepEqual([synced.added, synced.more], [2, false]);
+  assert.equal((await call('alice', 'POST', `/api/projects/${done.id}/dropbox/sync`)).body.added, 1);
+
+  // The job is finished and its folder moves to Completed: the link follows, and new files still come in.
+  box.move('/Ventures/Tectura/UPS Stores/Approved/UPS 8157 - Tucson', '/Ventures/Tectura/UPS Stores/Completed/UPS 8157 - Tucson');
+  box.add('/Ventures/Tectura/UPS Stores/Completed/UPS 8157 - Tucson/Closeout.pdf', PDF);
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/dropbox/sync`)).body.added, 1, 'only the new file');
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}`)).body.dropboxFolder, '/Ventures/Tectura/UPS Stores/Completed/UPS 8157 - Tucson');
+  assert.deepEqual((await jobFiles()).map((f) => f.fileName).sort(), ['Closeout.pdf', 'Floor.pdf', 'Quote.pdf']);
+
+  // Copies follow the folder too.
+  await call('alice', 'PUT', '/api/connections/dropbox', { bidFolder: '', copyJobFiles: true });
+  const up = await app.request(`/api/projects/${job.id}/files?folder=plans&name=${encodeURIComponent('Punch list.pdf')}`, { method: 'POST', headers: { 'x-test-user': 'alice', 'content-type': 'application/octet-stream' }, body: PDF });
+  assert.equal(up.status, 200);
+  assert.ok(box.sent.includes('/Ventures/Tectura/UPS Stores/Completed/UPS 8157 - Tucson/Punch list.pdf'));
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/dropbox/sync`)).body.added, 0, 'the copy never comes back');
 });

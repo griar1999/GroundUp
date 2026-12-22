@@ -31,7 +31,7 @@ const STATE_MINUTES = 10;
 
 /** What can be chosen on each connection's screen: key -> kind and label. */
 export const PROVIDERS = {
-  dropbox: { label: 'Dropbox', group: 'Files', options: { bidFolder: ['path', 'Folder for new bid plans'], copyJobFiles: ['switch', 'Copy job files to Dropbox'] } },
+  dropbox: { label: 'Dropbox', group: 'Files', options: { bidFolder: ['path', 'Folder for new bid plans'], jobsFolder: ['path', 'Folder with the job folders'], copyJobFiles: ['switch', 'Copy new job files into each job’s linked folder'] } },
   box: { label: 'Box', group: 'Files', options: { copyJobFiles: ['switch', 'Copy job files to Box'] } },
   gdrive: { label: 'Google Drive', group: 'Files', options: { checkSheet: ['sheet', 'Check register spreadsheet'], copyJobFiles: ['switch', 'Copy job files to Google Drive'] } },
   monday: { label: 'Monday.com', group: 'Jobs', options: {} },
@@ -214,12 +214,27 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       // Adds one file. "add" with autorename never overwrites: a taken name
       // gets a number. The path travels in a header, which must be plain
       // ASCII, so other characters are written as \uXXXX escapes.
-      // @returns the path Dropbox gave the file
+      // @returns { path, id }: the path Dropbox gave the file and its id, kept so a copy is never brought back in even
+      // after its folder moves
       async upload(tokens, path, bytes) {
         const arg = JSON.stringify({ path, mode: 'add', autorename: true, mute: true }).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
         const res = await fetchFn('https://content.dropboxapi.com/2/files/upload', { method: 'POST', headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/octet-stream', 'dropbox-api-arg': arg }, body: bytes });
         if (!res.ok) throw new HttpError(502, 'connection_failed', res.status === 401 ? 'Dropbox needs to be connected again.' : res.status === 409 ? 'Dropbox refused a file. Check the space left and that the app may add files.' : 'Dropbox could not be reached. It will be tried again.');
-        return (await res.json()).path_display ?? path;
+        const made = await res.json();
+        return { path: made.path_display ?? path, id: made.id ?? null };
+      },
+      // One file or folder by path or "id:..." (files/get_metadata): { tag, name, path, pathLower, id }, or null when it
+      // is not there any more. Used to follow a job folder that was moved or renamed.
+      async metadata(tokens, pathOrId) {
+        const res = await fetchFn('https://api.dropboxapi.com/2/files/get_metadata', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ path: pathOrId }),
+        });
+        if (res.status === 409) return null;
+        if (!res.ok) throw dropboxReadError(res.status, await res.text().catch(() => ''));
+        const e = await res.json();
+        return { tag: e['.tag'], name: e.name, path: e.path_display, pathLower: e.path_lower, id: e.id };
       },
       // One page of a folder (files/list_folder, or /continue with a cursor): { entries, cursor, hasMore }. Each entry is
       // { tag: 'file'|'folder', name, path (as Dropbox shows it), pathLower, id, size }. Needs the app's

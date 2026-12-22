@@ -1411,6 +1411,18 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   const dropboxDeps = { db, connectors, files };
   app.get('/api/dropbox/linked', async (c) => c.json({ connected: await dropbox.connected(dropboxDeps, (await runsJobs(c)).companyId) }));
   app.get('/api/dropbox/browse', async (c) => c.json(await dropbox.browse(dropboxDeps, await runsJobs(c), c.req.query('path') ?? '')));
+  // Find job folders / link them all at once (Settings > Connections > Dropbox): owner and office, who run the setting,
+  // and who may also change jobs.
+  const linksJobs = async (c) => {
+    const ctx = await runsJobs(c);
+    if (!ctx.permissions.includes('settings.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return ctx;
+  };
+  app.get('/api/dropbox/job-folders', async (c) => c.json(await dropbox.findJobFolders(dropboxDeps, await linksJobs(c))));
+  app.post('/api/dropbox/job-folders', async (c) => {
+    const ctx = await linksJobs(c);
+    return c.json(await dropbox.linkFolders(dropboxDeps, ctx, (await jsonBody(c)).links));
+  });
   app.post('/api/projects/:id/dropbox/import', async (c) => {
     const ctx = await runsJobs(c);
     const body = await jsonBody(c);
@@ -1431,7 +1443,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     if (!(await withTenant(db, ctx, (tx) => tx.query('SELECT 1 FROM projects WHERE id = $1', [id]))).rows.length) throw new HttpError(404, 'project_not_found');
     const pulled = await dropbox.pullFolder(dropboxDeps, ctx.companyId, id);
     const copied = await dropbox.copyPending(dropboxDeps, ctx.companyId, 25).catch(() => 0);
-    return c.json({ added: pulled.added, skipped: pulled.skipped, copied });
+    return c.json({ added: pulled.added, skipped: pulled.skipped, more: pulled.more === true, copied });
   });
 
   // --- Estimate (the bid for a job, on the client's form) -----------------------

@@ -6676,6 +6676,9 @@ function subSheet(s, trades, done) {
       el('label', {}, 'License', el('input', { name: 'license', maxlength: 60, value: s?.license ?? '', autocomplete: 'off' })),
       el('label', {}, 'Insurance expires', el('input', { name: 'coiExpires', type: 'date', value: s?.coiExpires ?? '' }))),
     el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'preferred', checked: s?.preferred ?? false }), el('span', {}, 'Preferred')),
+    // Text alerts (0077): subs get the team's texts (job starts in 7 days and tomorrow, put on a job) at the phone
+    // above, once they've agreed; a STOP reply turns this off.
+    el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'smsOk', checked: s?.smsOk ?? false }), el('span', {}, 'Text alerts (they agreed to texts at this phone)')),
     el('label', {}, 'Notes', el('textarea', { name: 'notes', rows: 2, maxlength: 1000 }, s?.notes ?? '')),
     el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')),
     s && el('button', { type: 'button', class: 'link danger', onclick: async () => {
@@ -6685,7 +6688,7 @@ function subSheet(s, trades, done) {
   f.addEventListener('submit', (ev) => {
     ev.preventDefault();
     submitting(f, async () => {
-      const body = { name: f.name.value, trades: f.trades.value.split(',').map((t) => t.trim()).filter(Boolean), contactName: f.contactName.value, phone: f.phone.value, email: f.email.value, license: f.license.value, coiExpires: f.coiExpires.value || null, preferred: f.preferred.checked, notes: f.notes.value };
+      const body = { name: f.name.value, trades: f.trades.value.split(',').map((t) => t.trim()).filter(Boolean), contactName: f.contactName.value, phone: f.phone.value, email: f.email.value, license: f.license.value, coiExpires: f.coiExpires.value || null, preferred: f.preferred.checked, smsOk: f.smsOk.checked, notes: f.notes.value };
       if (s) await api('PUT', `/api/subs/${s.id}`, body); else await api('POST', '/api/subs', body);
       sheet.close(); toast('Saved'); await done();
     });

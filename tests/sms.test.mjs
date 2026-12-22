@@ -198,3 +198,29 @@ test('Brevo carries the texts when it is set up: its own address, key header and
   // Neither service set up: nothing can be sent.
   assert.equal(createTexter({}).configured, false);
 });
+
+test('subcontractors on the job get the team texts when they agreed; STOP turns them off', async () => {
+  const { db, texter, texts, call, job, setRefuse } = await setup();
+  const today = pacificDay();
+  const plus = (n) => new Date(Date.parse(`${today}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+  const yes = (await call('alice', 'POST', '/api/subs', { name: 'Valley Electric', trades: ['Electrical'], contactName: 'Ray', phone: '661-555-0110', smsOk: true })).body;
+  const no = (await call('alice', 'POST', '/api/subs', { name: 'Kern Plumbing', trades: ['Plumbing'], phone: '661-555-0111' })).body;
+  const off = (await call('alice', 'POST', '/api/subs', { name: 'Off Job Drywall', trades: ['Drywall'], phone: '661-555-0112', smsOk: true })).body;
+  assert.equal(yes.smsOk, true);
+  assert.equal(no.smsOk, false);
+  // Subcontracts on the job for the first two (the third has none, so it is not on the job).
+  const company = (await db.query('SELECT company_id FROM projects WHERE id = $1', [job.id])).rows[0].company_id;
+  const pkg = (await db.query("INSERT INTO bid_packages (company_id, project_id, trade, scope) VALUES ($1, $2, 'Electrical', '[]') RETURNING id", [company, job.id])).rows[0].id;
+  for (const s of [yes, no]) await db.query("INSERT INTO subcontracts (company_id, project_id, package_id, sub_id, item_keys, amount_cents) VALUES ($1, $2, $3, $4, '{a}', 100)", [company, job.id, pkg, s.id]);
+  await call('alice', 'PATCH', `/api/projects/${job.id}`, { startDate: plus(7) });
+  texts.length = 0;
+  assert.equal(await runDailyTexts({ db, texter, today }), 1);
+  assert.equal(texts[0].to, '+16615550110');
+  assert.match(texts[0].body, /^Alpha Builders: UPS 6626 starts in 7 days/);
+  assert.equal((await db.query("SELECT recipient_kind FROM sms_log WHERE recipient_id = $1", [yes.id])).rows[0].recipient_kind, 'sub');
+  assert.ok(off.id);
+  // A STOP reply (Twilio 21610) turns the sub's switch off.
+  setRefuse('21610');
+  await runDailyTexts({ db, texter, today: plus(6) });
+  assert.equal((await call('alice', 'GET', '/api/subs')).body.find((s) => s.id === yes.id).smsOk, false);
+});

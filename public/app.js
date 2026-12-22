@@ -515,7 +515,9 @@ async function companyStep(me, message) {
  * to it, and it becomes their Team profile number); an outside collaborator may leave it empty.
  * jobs: when given (Team screen), an outside collaborator can be invited to one of them.
  */
-function inviteForm(onCreated, jobs = []) {
+// stacked: the Team pop-up (owner, 2026-12-22: the one-row form squeezed Email to nothing there): one field per row
+// and a labelled Send invite button. Without it, the one-row form for a wide card.
+function inviteForm(onCreated, jobs = [], { stacked = false } = {}) {
   const email = el('input', { type: 'email', name: 'email', required: true, autocomplete: 'off', inputmode: 'email' });
   const mobile = el('input', { type: 'tel', name: 'mobile', required: true, autocomplete: 'off', inputmode: 'tel', placeholder: '(503) 555-0100' });
   // Crew is the default because most people a contractor invites are crew,
@@ -532,7 +534,7 @@ function inviteForm(onCreated, jobs = []) {
   const form = el(
     'form',
     {
-      class: 'form inline',
+      class: stacked ? 'form invite-stack' : 'form inline',
       onsubmit: (e) => {
         e.preventDefault();
         submitting(form, async () => {
@@ -546,7 +548,7 @@ function inviteForm(onCreated, jobs = []) {
     el('label', {}, 'Role', role),
     scopeLabel,
     jobLabel,
-    iconButton('plus', 'Invite', { type: 'submit', class: 'primary' }),
+    stacked ? el('button', { type: 'submit', class: 'primary' }, 'Send invite') : iconButton('plus', 'Invite', { type: 'submit', class: 'primary' }),
   );
   return form;
 }
@@ -573,7 +575,7 @@ function inviteLink(link, email, emailed, texted) {
     { class: 'form' },
     // The link is shown once: only a scrambled copy is stored, so it cannot be
     // shown again later.
-    notice(texted ? `Sent by text. The e-mail could not be sent; you can also send this link to ${email}. It works once, only for that address, for 7 days, and will not be shown again.` : `The e-mail could not be sent. Send this link to ${email}. It works once, only for that address, for 7 days, and will not be shown again.`),
+    notice(`${texted ? `Sent by text. The e-mail could not be sent; you can also send this link to ${email}.` : `The e-mail could not be sent. Send this link to ${email}.`} It works once, only for that address, for 7 days, and will not be shown again. To have Tectura e-mail invitations, turn on “Send Tectura’s e-mails from this mailbox” in Settings → Gmail.`),
     input,
     el(
       'div',
@@ -14055,7 +14057,7 @@ async function teamScreen(me, message, created) {
   const invite = () => {
     const sheet = el('dialog', { class: 'ev-sheet', 'aria-label': 'Invite someone' });
     sheet.append(el('div', { class: 'ev-top' }, iconButton('x', 'Close', { onclick: () => sheet.close() }), el('b', {}, 'Invite someone'), el('span')),
-      el('div', { class: 'ev-body' }, inviteForm((link, email, emailed, texted) => { sheet.close(); reload({ link, email, emailed, texted }); }, jobs)));
+      el('div', { class: 'ev-body' }, inviteForm((link, email, emailed, texted) => { sheet.close(); reload({ link, email, emailed, texted }); }, jobs, { stacked: true })));
     sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
     sheet.addEventListener('close', () => sheet.remove());
     document.body.append(sheet);

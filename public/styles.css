@@ -3036,3 +3036,9 @@ a.mr-chip { text-decoration: none; }
   .rt td:empty { display: none; }
   .rt td.name { font-size: 16px; }
 }
+
+/* The Team pop-up's invite form (inviteForm stacked): Email full width, Mobile and Role side by side, then Sees/Job. */
+.form.invite-stack { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); }
+.form.invite-stack > label:first-child, .form.invite-stack > button { grid-column: 1 / -1; }
+.form.invite-stack > button { min-height: 44px; }
+@media (max-width: 420px) { .form.invite-stack { grid-template-columns: 1fr; } }

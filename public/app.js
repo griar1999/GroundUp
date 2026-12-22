@@ -6600,29 +6600,31 @@ async function subsScreen(me) {
   const list = await api('GET', '/api/subs');
   const again = () => subsScreen(me);
   const trades = [...new Set(list.flatMap((s) => s.trades))].sort();
-  const ul = el('ul', { class: 'lines pb-list', 'aria-label': 'Subcontractors' });
   const search = el('input', { type: 'search', 'aria-label': 'Search subcontractors', value: subsView.q, oninput: () => { subsView.q = search.value; draw(); } });
   const slot = el('span', { class: 'filter-slot' });
-  const row = (s) => {
-    const words = el('div', { class: 'what' },
-      el('div', { class: 'bud-row' }, el('b', {}, s.name), subChip(s)),
-      el('span', { class: 'fl-meta' }, s.trades.map((t) => el('span', { class: 'chip sheet' }, t))),
-      el('span', { class: 'fl-meta' }, subHistory(s)));
-    // A row opens the sub's page (details and Payments); editing is the pencil there.
-    return el('li', {}, el('a', { class: 'line as-row', href: `#/subs/${s.id}` }, words));
-  };
   const draw = () => {
     const q = subsView.q.trim().toLowerCase();
     const inTrade = subsView.trade ? list.filter((s) => s.trades.includes(subsView.trade)) : list;
     const shown = q ? inTrade.filter((s) => `${s.name} ${s.trades.join(' ')} ${s.contactName}`.toLowerCase().includes(q)) : inTrade;
     search.placeholder = `Search ${subsView.trade || 'subs'} · ${inTrade.length}`;
     slot.replaceChildren(filterIcon('Filter by trade', [['', `All (${list.length})`], ...trades.map((t) => [t, `${t} (${list.filter((s) => s.trades.includes(t)).length})`])], subsView.trade, (v) => { subsView.trade = v; draw(); }));
-    ul.replaceChildren(...(shown.length ? shown.map(row) : [el('li', { class: 'meta' }, list.length ? 'No subcontractors match.' : 'No subcontractors yet.')]));
+    // As Clients and Team (owner, 2026-12-22): a table with Name, Trades, Contact, Phone, Email, Subcontracts (with
+    // change orders) and Paid; a row opens the sub's page. Phones show each row as a card (recordTable).
+    tableSlot.replaceChildren(shown.length ? recordTable('Subcontractors', [
+      { head: 'Name', cls: 'name', cell: (s) => el('span', {}, el('a', { href: `#/subs/${s.id}` }, s.name), subChip(s)) },
+      { head: 'Trades', cell: (s) => s.trades.join(', ') },
+      { head: 'Contact', cell: (s) => s.contactName },
+      { head: 'Phone', cell: (s) => s.phone },
+      { head: 'Email', cls: 'wrap', cell: (s) => s.email },
+      { head: 'Subcontracts', cls: 'num', cell: (s) => (s.subcontractCents ? dollars(s.subcontractCents + s.changeCents) : '—') },
+      { head: 'Paid', cls: 'num', cell: (s) => (s.paidCents ? dollars(s.paidCents) : '—') },
+    ], shown, (s) => go(`#/subs/${s.id}`)) : el('p', { class: 'meta' }, list.length ? 'No subcontractors match.' : 'No subcontractors yet.'));
   };
+  const tableSlot = el('div', { class: 'groups' });
   draw();
   show(header('Subcontractors', me, { href: '#/more', label: 'More' }), nav('more'), el('main', { class: 'main' },
-    el('section', { class: 'card', 'aria-label': 'Subcontractors' }, el('div', { class: 'search-wrap' }, search, slot), ul,
-      mayEdit && el('div', { class: 'quick-add' }, el('button', { type: 'button', class: 'qa-words', onclick: () => subSheet(null, trades, again) }, 'Add a subcontractor'), iconButton('plus', 'Add a subcontractor', { onclick: () => subSheet(null, trades, again) })))));
+    el('div', { class: 'row search-row' }, el('div', { class: 'search-wrap' }, search, slot), mayEdit && iconButton('plus', 'Add a subcontractor', { onclick: () => subSheet(null, trades, again) })),
+    tableSlot));
 }
 
 /** Adds or changes a sub; a sub is archived, never deleted (its past bids keep pointing at it). */

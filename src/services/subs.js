@@ -24,7 +24,9 @@ const COLUMNS = `s.id, s.name, s.trades, s.contact_name AS "contactName", s.emai
   (SELECT count(DISTINCT c.package_id)::int FROM subcontracts c WHERE c.sub_id = s.id) AS "bidsWon",
   (SELECT count(DISTINCT c.project_id)::int FROM subcontracts c WHERE c.sub_id = s.id) AS jobs,
   (SELECT COALESCE(sum(c.amount_cents), 0)::float8 FROM subcontracts c WHERE c.sub_id = s.id) AS "subcontractCents",
-  (SELECT COALESCE(sum(x.amount_cents), 0)::float8 FROM subcontract_changes x JOIN subcontracts c ON c.id = x.subcontract_id WHERE c.sub_id = s.id) AS "changeCents"`;
+  (SELECT COALESCE(sum(x.amount_cents), 0)::float8 FROM subcontract_changes x JOIN subcontracts c ON c.id = x.subcontract_id WHERE c.sub_id = s.id) AS "changeCents",
+  -- The Subcontractors table's Paid column (owner, 2026-12-22): all cash paid on the sub's subcontracts (0074). Cents.
+  (SELECT COALESCE(sum(y.amount_cents), 0)::float8 FROM subcontract_payments y JOIN subcontracts c ON c.id = y.subcontract_id WHERE c.sub_id = s.id) AS "paidCents"`;
 
 /** A sub's change-order rate (0.021 = 2.1%), or the default for a sub with no subcontracts yet. */
 export const coRate = (s) => (s.subcontractCents > 0 ? s.changeCents / s.subcontractCents : DEFAULT_CO_RATE);

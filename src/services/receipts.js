@@ -367,6 +367,32 @@ export function createReader(env = {}, fetchFn = undefined) {
       ].filter(Boolean).join('\n\n'),
       shape: mailDraftFrom,
     }),
+    /**
+     * Calendar's "Find dates in my email" (owner, 2026-12-22; src/services/maildates.js). Reads recent e-mails of the
+     * person's own mailbox for scheduled work (deliveries, inspections, installs, walkthroughs, meetings, due dates)
+     * and names each date found. Only the e-mails' subject, sender, date and own text are sent, with the company's
+     * job names so a date can be put on its job. Nothing is saved: the person picks which dates to add.
+     * @returns { items: [{ mail, title, date, time, job, quote }] } (see datesFrom)
+     */
+    findDates: ({ today, jobs, mails }) => ask(null, 'text/plain', {
+      what: 'e-mail',
+      schema: DATES_SCHEMA,
+      timeoutMs: 90_000,
+      maxTokens: 6000,
+      system: [
+        'You read a construction company\'s e-mails and pick out dates that belong on its work calendar: deliveries, installs, inspections, walkthroughs, meetings, site visits, crew or sub start dates, bid due dates and deadlines.',
+        'Only dates the e-mail states or plainly means for a future or upcoming event (resolve words like "next Tuesday" or "Jan 7th" against the e-mail\'s own date). Leave out dates in signatures, past events already over, invoice dates and payment history.',
+        'title: a short calendar title, like "Fixtures delivery" or "Final inspection", without the job name. date: YYYY-MM-DD. time: HH:MM 24-hour when the e-mail gives one, else empty. job: the key of the job the e-mail is about when it clearly matches one listed (by store or job number or name), else empty. mail: the key of the e-mail. quote: the few words of the e-mail that state the date, copied exactly.',
+        'Never invent a date or a job. If an e-mail has no such date, give nothing for it.',
+      ].join(' '),
+      prompt: [
+        `Today is ${today}.`,
+        `Jobs (key: name):\n${jobs.map((j) => `${j.key}: ${j.name}`).join('\n') || '(none)'}`,
+        ...mails.map((m) => `--- E-mail ${m.key} ---\nDate: ${m.date}\nFrom: ${m.from}\nSubject: ${m.subject}\n\n${m.text}`),
+        'List the calendar dates in these e-mails.',
+      ].join('\n\n'),
+      shape: datesFrom,
+    }),
   };
 
   // One read: a picture or PDF asked against a JSON schema, under the error wording below. `what` names the
@@ -421,6 +447,22 @@ export function createReader(env = {}, fetchFn = undefined) {
     const text = response.content.find((block) => block.type === 'text')?.text ?? '';
     try { return { ...shape(JSON.parse(text)), costMicros: costMicros(response) }; } catch { throw failed(); }
   }
+}
+
+// "Find dates in my email": each date found, in the e-mail it came from.
+const DATES_SCHEMA = {
+  type: 'object',
+  properties: { items: { type: 'array', items: { type: 'object', properties: {
+    mail: { type: 'string' }, title: { type: 'string' }, date: { type: 'string' }, time: { type: 'string' }, job: { type: 'string' }, quote: { type: 'string' },
+  }, required: ['mail', 'title', 'date', 'time', 'job', 'quote'], additionalProperties: false } } },
+  required: ['items'],
+  additionalProperties: false,
+};
+
+/** The dates found, trimmed; the caller checks each against the e-mails, the jobs and the calendar range. */
+function datesFrom(read) {
+  const cut = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+  return { items: (Array.isArray(read?.items) ? read.items : []).slice(0, 60).map((x) => ({ mail: cut(x.mail, 10), title: cut(x.title, 120), date: cut(x.date, 10), time: cut(x.time, 5), job: cut(x.job, 10), quote: cut(x.quote, 200) })) };
 }
 
 // The e-mail helper's answer: a subject and the body as plain text.

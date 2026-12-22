@@ -35,7 +35,7 @@ export const LABEL_COLORS = ['#0b57d0', '#0d652d', '#8a4b00', '#a50e3c', '#5b2d9
 // Every new company starts with these (as 0052 gave the companies that already existed).
 export const STARTER_LABELS = [['Plans', '#0b57d0', 'job', 'plans'], ['Permits', '#8a4b00', 'job', 'permits'], ['Site photos', '#0d652d', 'job', 'photos'], ['Bids', '#5b2d90', 'money', 'bids'], ['Contracts', '#a50e3c', 'money', 'contracts'], ['Invoices', '#004a77', 'money', null], ['Other', '#444746', 'office', 'other']];
 
-const COLUMNS = `f.id, f.project_id AS "projectId", f.client_id AS "clientId", f.folder, f.access, f.file_name AS "fileName", f.mime, f.size_bytes AS "sizeBytes",
+const COLUMNS = `f.id, f.project_id AS "projectId", f.client_id AS "clientId", f.folder, f.access, f.file_name AS "fileName", f.mime, f.size_bytes AS "sizeBytes", f.dropbox_path AS "dropboxPath",
   (SELECT coalesce(array_agg(k.label_id ORDER BY l.sort_order, l.name), '{}') FROM file_label_links k JOIN file_labels l ON l.id = k.label_id WHERE k.file_id = f.id) AS "labelIds",
   to_char(f.created_at AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD') AS "addedOn",
   (SELECT COALESCE(NULLIF(u.full_name, ''), u.email) FROM users u WHERE u.id = f.uploaded_by) AS "addedBy"`;

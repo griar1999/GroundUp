@@ -2417,6 +2417,12 @@ button.primary, .button.primary, .icon-btn.primary, .pv-btn.primary, .pv-opt.pri
 .fl-days { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); }
 .fl-day { display: grid; gap: var(--sp-2); }
 .fl-day > .jc-lab { padding: 0 var(--sp-1); }
+/* Job Files: Dropbox sub-folders as rows (tap opens), and the folder path to go back up. */
+.fl-folder { width: 100%; text-align: left; background: none; border: 0; font: inherit; color: inherit; cursor: pointer; min-height: 44px; }
+.fl-folder:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.file-icon.folder { color: var(--green); }
+.fl-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); padding: 0 var(--sp-1); font-size: 14px; }
+.fl-crumbs .link { min-height: 40px; }
 .ph-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: var(--sp-2); }
 .ph-tile { position: relative; min-width: 0; }
 .ph-open { display: block; width: 100%; padding: 0; border: 0; border-radius: 12px; overflow: hidden; background: none; cursor: pointer; }

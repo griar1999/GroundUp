@@ -212,6 +212,10 @@ const DEV_DROPBOX = [
   { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved' }, { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Completed' },
   { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita' },
   { tag: 'file', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permit.pdf', size: 9000 },
+  { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permits' },
+  { tag: 'file', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permits/Electrical permit.pdf', size: 9000 },
+  { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permits/Inspections' },
+  { tag: 'file', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permits/Inspections/Final.pdf', size: 9000 },
   { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Completed/UPS 4410 Old store' },
 ];
 const connectors = createConnectors(

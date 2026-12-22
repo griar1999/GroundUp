@@ -58,7 +58,9 @@ export async function listMembers(tx) {
  * returns nothing to others, and the field is left off rather than shown empty. pay: { amountCents, per } or null.
  */
 export async function withPay(tx, ctx, rows) {
-  if (!(ctx.permissions ?? []).includes('financials.view')) return rows;
+  // Office managers see pay too (owner, 2026-12-22), on Team only; changing it still needs financials.edit. 0080 lets
+  // row-level security return it to them.
+  if (!(ctx.permissions ?? []).includes('financials.view') && ctx.role !== 'office') return rows;
   const pay = new Map((await tx.query('SELECT membership_id AS id, amount_cents::float8 AS "amountCents", per, hours_per_day::float8 AS "hoursPerDay" FROM member_pay')).rows.map((r) => [r.id, { amountCents: r.amountCents, per: r.per, hoursPerDay: r.hoursPerDay }]));
   return rows.map((r) => ({ ...r, pay: pay.get(r.id) ?? null }));
 }

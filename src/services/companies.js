@@ -93,6 +93,8 @@ export async function signUpCompany(db, session, { companyName, fromInvite = fal
     // An invited owner's first sign-in code went to the mobile on their invitation; it becomes their profile number.
     const invitedMobile = fromInvite ? (await tx.query('SELECT mobile FROM company_invites WHERE company_id = $1', [company.id])).rows[0]?.mobile ?? '' : '';
     await tx.query("INSERT INTO memberships (company_id, user_id, role, mobile) VALUES ($1, $2, 'owner', $3)", [company.id, user.id, invitedMobile]);
+    // Whoever starts the company is its admin account (0080).
+    await tx.query('UPDATE companies SET admin_user_id = $2 WHERE id = $1', [company.id, user.id]);
     let order = 0;
     for (const opt of DEFAULT_STATUS_OPTIONS) {
       await tx.query(
@@ -136,7 +138,9 @@ export async function loadIdentity(db, session) {
               -- jobs has to see them all, whatever an old setting says.
               -- An outside collaborator is always limited to the jobs they are put on.
               CASE WHEN m.role = 'guest' THEN 'assigned' WHEN m.role = 'crew' THEN m.job_scope ELSE 'all' END AS "jobScope",
-              p.name AS plan, p.modules AS "planModules", c.modules_off AS "modulesOff"
+              p.name AS plan, p.modules AS "planModules", c.modules_off AS "modulesOff",
+              -- The company's admin account (0080): the one person who sees Team's "Sees" column.
+              COALESCE(c.admin_user_id = m.user_id, false) AS "companyAdmin"
          FROM memberships m JOIN companies c ON c.id = m.company_id JOIN plans p ON p.id = c.plan_id
         WHERE m.user_id = $1 AND m.status = 'active'
         ORDER BY c.name`,

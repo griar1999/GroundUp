@@ -3048,3 +3048,21 @@ a.mr-chip { text-decoration: none; }
 @media (max-width: 420px) { .addr-row { grid-template-columns: 1fr; } }
 input.readonly { background: var(--soft); color: var(--muted); }
 .pay-row:has(> .hours-day:not([hidden])) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* Settings → Internal documents (owner, 2026-12-22): Staff-style cards — white, subtle green border, 12px radius,
+   14px 16px padding, 10px gaps; the name and kind on the first row, the file and its size below. */
+.idocs { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.idoc { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; display: grid; gap: 8px; }
+.idoc-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.idoc-name { background: none; border: 0; padding: 0; min-height: 40px; font: inherit; font-weight: 700; color: inherit; text-align: left; justify-content: flex-start; display: flex; align-items: center; cursor: text; flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.idoc-top .inplace { flex: 1 1 160px; min-width: 0; }
+.idoc .idoc-kind { min-height: 40px; width: auto; }
+.idoc-acts { display: flex; gap: 4px; margin-left: auto; }
+.idoc-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 14px; color: var(--muted); }
+.idoc-meta a { overflow-wrap: anywhere; }
+.idoc-secure { font-size: 14px; }
+@media (max-width: 600px) {
+  .idoc-name, .idoc-top .inplace { flex-basis: 100%; }
+  .idoc .idoc-kind { flex: 1 1 0; width: 0; min-width: 0; }
+}
+.to-head { justify-content: space-between; }

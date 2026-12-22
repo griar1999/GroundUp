@@ -44,6 +44,7 @@ import * as plans from './services/plans.js';
 import * as templates from './services/templates.js';
 import * as invoices from './services/invoices.js';
 import * as clients from './services/clients.js';
+import * as internalDocs from './services/internaldocs.js';
 import * as coordinators from './services/coordinators.js';
 import * as mail from './services/mail.js';
 import * as mailbox from './services/mailbox.js';
@@ -197,6 +198,8 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   });
 
   // A subcontractor's bid page (src/services/bids.js): the same kind of private link, limited to one invite.
+  // A secure internal document's 7-day link (src/services/internaldocs.js openLink): the file itself, never cached.
+  app.get('/api/public/internal-doc/:token', async (c) => sendFile(c, await internalDocs.openLink(db, c.req.param('token'), files)));
   app.get('/api/public/bid/:token', async (c) => noStore(c, await bids.publicView(db, c.req.param('token'))));
   app.get('/api/public/bid/:token/files/:fileId', async (c) => {
     const f = await bids.publicFile(db, c.req.param('token'), c.req.param('fileId'), files);
@@ -355,6 +358,8 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
       jobScope: membership.jobScope,
       // What the company has switched on (not part of the database context).
       modules: membership.modules,
+      // The company's admin account (0080).
+      companyAdmin: membership.companyAdmin === true,
     };
   }
 
@@ -1668,6 +1673,31 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   // Open to everyone who runs jobs: row-level security leaves out what each may not see.
   app.get('/api/clients/:id/files', tenant('projects.edit', (c, tx) => folders.listClientFiles(tx, idParam(c, 'client_not_found'))));
   app.post('/api/clients/:id/files', upload('client', 'client_not_found'));
+
+  // Settings → Internal documents (src/services/internaldocs.js): owners and office managers only.
+  app.get('/api/internal-documents', tenant('settings.manage', (c, tx) => internalDocs.listDocuments(tx)));
+  app.get('/api/internal-documents/recipients', tenant('settings.manage', (c, tx) => internalDocs.recipients(tx, c.req.query('q'))));
+  app.post('/api/internal-documents', tenant('settings.manage', async (c, tx, ctx) => {
+    if (Number(c.req.header('content-length') ?? 0) > internalDocs.MAX_BYTES) throw new HttpError(400, 'invalid_document', 'Files can be up to 15 MB.');
+    const secure = c.req.query('secure');
+    return internalDocs.addDocument(tx, ctx, { name: c.req.query('title'), kind: c.req.query('kind'), secure: secure === undefined ? undefined : secure === '1', fileName: c.req.query('name'), bytes: new Uint8Array(await c.req.arrayBuffer()) }, files);
+  }));
+  app.patch('/api/internal-documents/:id', tenant('settings.manage', async (c, tx, ctx) => {
+    const body = await jsonBody(c);
+    return internalDocs.updateDocument(tx, ctx, idParam(c, 'document_not_found'), { name: body.name, kind: body.kind, secure: body.secure });
+  }));
+  app.delete('/api/internal-documents/:id', tenant('settings.manage', async (c, tx, ctx) => { await internalDocs.deleteDocument(tx, ctx, idParam(c, 'document_not_found'), files); }));
+  app.get('/api/internal-documents/:id/file', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('settings.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return sendFile(c, await withTenant(db, ctx, (tx) => internalDocs.documentFile(tx, idParam(c, 'document_not_found'), files)));
+  });
+  app.post('/api/internal-documents/:id/send', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('settings.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const body = await jsonBody(c);
+    return c.json(await internalDocs.sendDocument({ db, connectors, files }, ctx, idParam(c, 'document_not_found'), { to: body.to, note: body.note }, originOf(c)));
+  });
 
   app.get('/api/files/:id/file', async (c) => {
     const ctx = await tenantContext(c);

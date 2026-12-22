@@ -580,6 +580,12 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     const ctx = await tenantContext(c);
     if (!ctx.permissions.includes('members.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
     const body = await jsonBody(c);
+    // A rename alone (the member page's Name field) is its own change: the name is on the person, not the membership.
+    if (body.name !== undefined) {
+      await members.renameMember(db, ctx, idParam(c, 'member_not_found'), body.name);
+      const { name: _n, ...rest } = body;
+      if (Object.keys(rest).length === 0) return c.json({ renamed: true });
+    }
     const member = await withTenant(db, ctx, (tx) => members.updateMember(tx, ctx, idParam(c, 'member_not_found'), {
       role: body.role,
       status: body.status,
@@ -594,6 +600,16 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
       if (revoke) await revoke();
     }
     return c.json(member);
+  });
+
+  // Remove from company (owner, 2026-12-22): the membership goes, and their Gmail link with it, as when disabled.
+  app.delete('/api/members/:id', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('members.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const userId = await withTenant(db, ctx, (tx) => members.removeMember(tx, ctx, idParam(c, 'member_not_found')));
+    const revoke = await withSystem(db, (sys) => connections.dropMemberMail(sys, { companyId: ctx.companyId, userId, actorUserId: ctx.userId }, connectors));
+    if (revoke) await revoke();
+    return c.json({ removed: true });
   });
 
   app.get('/api/invitations', tenant('members.manage', (c, tx) => members.listInvitations(tx)));

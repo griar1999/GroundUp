@@ -1591,6 +1591,7 @@ const ICONS = {
   money: 'M3 6h18v12H3zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM6 9v.01M18 15v.01',
   share: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6',
   file: 'M7 3h7l4 4v14H7zM14 3v4h4',
+  folder: 'M3 6h6l2 2h10v11H3z',
   copy: 'M9 9h10v11H9zM5 15V4h10',
   mail: 'M4 6h16v12H4zM4 7l8 6 8-6',
   grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
@@ -9112,7 +9113,8 @@ function fileThumb(file) {
 
 function jobFilesCard(me, job, files, documents, labels, reload) {
   const can = (p) => me.current.permissions.includes(p);
-  const view = (fileView[job.id] ??= { label: '', q: '' });
+  // dir: the sub-folder of the job's Dropbox folder being looked at ('' the top), as "Permits/Rev 1".
+  const view = (fileView[job.id] ??= { label: '', q: '', dir: '' });
   const byId = new Map(labels.map((l) => [l.id, l]));
   // Signed contracts and change orders are already kept by Documents; they are listed here, not copied.
   const contractsLabel = labels.find((l) => l.legacyFolder === 'contracts');
@@ -9121,7 +9123,16 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   // label is left out here. Other files with that label (a photo, say) stay.
   const planLabel = plansLabel(labels);
   const isPlanSet = (f) => planLabel && f.mime === 'application/pdf' && f.labelIds?.includes(planLabel.id);
-  const all = [...files.filter((f) => !isPlanSet(f)), ...extra];
+  // Folders as in Dropbox (owner, 2026-12-22: "can these files be the same way they are in folders in the dropbox?"):
+  // a file brought in from the job's linked folder sits in the same sub-folder here (its dropboxPath, minus the job
+  // folder). Files added in Tectura, signed documents and Dropbox files from outside the job folder sit at the top.
+  const base = (job.dropboxFolder ?? '').toLowerCase();
+  const dirOf = (f) => {
+    if (!base || !f.dropboxPath || !f.dropboxPath.toLowerCase().startsWith(`${base}/`)) return '';
+    const parts = f.dropboxPath.slice(base.length + 1).split('/');
+    return parts.slice(0, -1).join('/');
+  };
+  const all = [...files.filter((f) => !isPlanSet(f)), ...extra].map((f) => ({ ...f, dir: dirOf(f) }));
   const problem = el('div', {});
   const list = el('ul', { class: 'fl-days', 'aria-label': 'Files' });
   // Who may relabel: people who run jobs; money files need money rights too (the server checks again).
@@ -9192,6 +9203,22 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
       list.some((f) => !isPhoto(f)) && el('ul', { class: 'lines' }, list.filter((f) => !isPhoto(f)).map(row))));
   };
 
+  // A folder row opens that folder in this list; the path above it goes back up. Each shows how many files it holds,
+  // sub-folders included.
+  const folderRow = (path) => {
+    const n = all.filter((f) => f.dir === path || f.dir.startsWith(`${path}/`)).length;
+    return el('li', {}, el('button', { type: 'button', class: 'line fl-folder', onclick: () => { view.dir = path; draw(); } },
+      el('span', { class: 'file-icon folder' }, icon('folder')),
+      el('div', { class: 'what' }, el('b', { class: 'wrap' }, path.split('/').pop()), el('span', {}, `${n} ${n === 1 ? 'file' : 'files'}`))));
+  };
+  const crumbs = () => {
+    const parts = view.dir.split('/');
+    return el('nav', { class: 'fl-crumbs', 'aria-label': 'Folder' },
+      el('button', { type: 'button', class: 'link', onclick: () => { view.dir = ''; draw(); } }, 'All folders'),
+      ...parts.flatMap((name, i) => [el('span', { 'aria-hidden': 'true' }, '/'), i === parts.length - 1
+        ? el('b', { 'aria-current': 'page' }, name)
+        : el('button', { type: 'button', class: 'link', onclick: () => { view.dir = parts.slice(0, i + 1).join('/'); draw(); } }, name)]));
+  };
   const search = el('input', { type: 'search', 'aria-label': 'Search files', value: view.q, oninput: () => { view.q = search.value; draw(); } });
   const slot = el('span', { class: 'filter-slot' });
   const draw = () => {
@@ -9202,7 +9229,22 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     search.placeholder = view.label ? `Search ${byId.get(view.label).name} · ${inLabel.length}` : `Search files · ${all.length}`;
     // Every label with its count behind the filter icon; Settings people also get "Edit labels".
     slot.replaceChildren(filterIcon('Filter by label', [['', `All (${all.length})`], ...labels.map((l) => [l.id, `${l.name} (${count(l.id)})`]), ...(can('settings.manage') ? [['__edit', 'Edit labels…']] : [])], view.label, (v) => { if (v === '__edit') return go('#/settings/file-labels'); view.label = v; draw(); }));
-    list.replaceChildren(...(shown.length ? groups(shown) : [el('li', { class: 'meta' }, q ? 'No files match.' : 'No files yet.')]));
+    // Searching or filtering by label looks through every folder at once; otherwise the list shows one folder.
+    const browsing = !q && !view.label && all.some((f) => f.dir);
+    if (!browsing) {
+      list.replaceChildren(...(shown.length ? groups(shown) : [el('li', { class: 'meta' }, q ? 'No files match.' : 'No files yet.')]));
+      return;
+    }
+    if (view.dir && !all.some((f) => f.dir === view.dir || f.dir.startsWith(`${view.dir}/`))) view.dir = '';
+    const depth = view.dir ? view.dir.split('/').length : 0;
+    const inside = (f) => (view.dir ? f.dir.startsWith(`${view.dir}/`) : f.dir !== '');
+    const subs = [...new Set(all.filter(inside).map((f) => f.dir.split('/').slice(0, depth + 1).join('/')))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+    const here = all.filter((f) => f.dir === view.dir);
+    list.replaceChildren(...[
+      view.dir && el('li', {}, crumbs()),
+      subs.length > 0 && el('li', {}, el('ul', { class: 'lines', 'aria-label': 'Folders' }, subs.map(folderRow))),
+      ...(here.length ? groups(here) : subs.length ? [] : [el('li', { class: 'meta' }, 'This folder is empty.')]),
+    ].filter(Boolean));
   };
   draw();
 

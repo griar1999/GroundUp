@@ -115,3 +115,18 @@ test('the Mailing address typed on a job is the client\'s Corp address, kept onc
   assert.notEqual((await call('carl', 'PATCH', `/api/projects/${a.id}`, { mailingAddress: { addressLine: 'x' } })).status, 200);
   assert.equal((await call('alice', 'PATCH', `/api/projects/${a.id}`, { mailingAddress: 'nope' })).status, 400);
 });
+
+test('Client form contact name: added as the first contact, renamed later, left alone when empty', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  const made = (await call('alice', 'POST', '/api/clients', { name: "Mike's Red Tacos", contactName: 'Tiana Feghali' })).body;
+  assert.deepEqual(made.contacts.map((k) => k.name), ['Tiana Feghali']);
+  assert.equal((await call('alice', 'GET', '/api/clients')).body.find((c) => c.id === made.id).contact, 'Tiana Feghali');
+  const renamed = (await call('alice', 'PATCH', `/api/clients/${made.id}`, { contactName: 'Tiana F.' })).body;
+  assert.deepEqual(renamed.contacts.map((k) => k.name), ['Tiana F.']);
+  const kept = (await call('alice', 'PATCH', `/api/clients/${made.id}`, { contactName: '' })).body;
+  assert.deepEqual(kept.contacts.map((k) => k.name), ['Tiana F.']);
+  const none = (await call('alice', 'POST', '/api/clients', { name: 'No Contact Co' })).body;
+  assert.equal(none.contacts.length, 0);
+});

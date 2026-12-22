@@ -1302,7 +1302,7 @@ async function route() {
     if (section === 'team') return await teamScreen(me, message);
     if (section === 'subs' && id) return await subScreen(me, id);
     if (section === 'subs') return await subsScreen(me);
-    if (section === 'bids' && id === 'new') return await newJobScreen(me, true);
+    if (section === 'bids' && id === 'new') return await newJobScreen(me, true, action);
     if (section === 'bids') return await bidsScreen(me);
     // "mywork" and "schedule" are the old names of these two screens; saved links still work.
     if (section === 'dashboard' || section === 'mywork') return await dashboardScreen(me, message);
@@ -1332,7 +1332,7 @@ async function route() {
     if (section === 'coordinators') return await coordinatorsScreen(me);
     if (section === 'clients' && id) return await clientScreen(me, id, action === 'edit');
     if (section === 'clients') return await clientsScreen(me);
-    if (section === 'jobs' && id === 'new') return await newJobScreen(me);
+    if (section === 'jobs' && id === 'new') return await newJobScreen(me, false, action);
     if (section === 'jobs' && id && action === 'edit') return await editJobScreen(me, id);
     if (section === 'invoices' && id) return await ownInvoiceScreen(me, id);
     if (section === 'jobs' && id && action === 'dropbox') return await jobDropboxPage(me, id);
@@ -3889,17 +3889,22 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
   return form;
 }
 
-async function newJobScreen(me, bid = false) {
+// clientId: from a client profile's Jobs + (#/jobs/new/<id>, #/bids/new/<id>): the client's name, phone, e-mail,
+// first contact as Client PM and address start filled in, as if picked in the Client box.
+async function newJobScreen(me, bid = false, clientId = '') {
   if (!me.current.permissions.includes('projects.edit')) return go('#/jobs');
-  const labels = await api('GET', '/api/settings/statuses');
+  const [labels, client] = await Promise.all([api('GET', '/api/settings/statuses'), clientId ? api('GET', `/api/clients/${clientId}`).catch(() => null) : null]);
+  const k = client?.contacts?.[0];
+  const start = client ? { clientId: client.id, clientName: client.name, clientPhone: client.phone, clientEmail: client.email, clientPm: k?.name ?? '', clientPmPhone: k?.phone ?? '', clientPmEmail: k?.email ?? '' } : {};
   // A new job starts in the first status, so it never lands under "No status" by accident. A new bid (0056) is the
   // same form; it stays off the Jobs list until it is won.
-  const back = bid ? '#/bids' : '#/jobs';
-  const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id }, labels, async (body) => {
+  // Started from a client profile, Cancel and the back arrow return there.
+  const back = client ? `#/clients/${client.id}` : bid ? '#/bids' : '#/jobs';
+  const form = jobForm({ groupId: ofKind(labels, 'group')[0]?.id, ...start }, labels, async (body) => {
     const job = await api('POST', '/api/projects', bid ? { ...body, stage: 'bid' } : body);
     go(`#/jobs/${job.id}`);
   }, el('a', { class: 'button nj-cancel', href: back }, 'Cancel'), { steps: true, bid });
-  show(header(bid ? 'New bid' : 'New job', me, { href: back, label: bid ? 'Bids' : 'Jobs' }), nav(bid ? 'more' : 'jobs'), el('main', { class: 'main nj-main' }, el('section', { class: 'card nj-card' }, form)));
+  show(header(bid ? 'New bid' : 'New job', me, { href: back, label: client ? client.name : bid ? 'Bids' : 'Jobs' }), nav(bid ? 'more' : 'jobs'), el('main', { class: 'main nj-main' }, el('section', { class: 'card nj-card' }, form)));
   form.querySelector('fieldset:not([hidden]) input')?.focus();
 }
 
@@ -13484,6 +13489,18 @@ async function coordinatorScreen(me, id, isEditing) {
   show(header(who.name, me, { href: '#/coordinators', label: 'All coordinators' }), nav('clients'), tabRow, el('main', { class: 'main' }, panels));
 }
 
+/** The client Jobs card's +: New job or New bid, each opening with this client already chosen. */
+function newForClient(client) {
+  const sheet = el('dialog', { class: 'who-sheet add-sheet', 'aria-label': `New for ${client.name}` });
+  sheet.append(el('div', { class: 'two-way' },
+    el('a', { class: 'way', href: `#/jobs/new/${client.id}`, onclick: () => sheet.close() }, icon('plus'), el('b', {}, 'New job')),
+    el('a', { class: 'way', href: `#/bids/new/${client.id}`, onclick: () => sheet.close() }, icon('tag'), el('b', {}, 'New bid'))));
+  sheet.addEventListener('close', () => sheet.remove());
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+  document.body.append(sheet);
+  sheet.showModal();
+}
+
 /** The client details form: a new client, or the pencil on a profile. */
 function clientForm(me, client, onSave) {
   const input = (name, attrs = {}) => el('input', { name, value: client[name] ?? '', autocomplete: 'off', ...attrs });
@@ -13491,7 +13508,10 @@ function clientForm(me, client, onSave) {
     'form',
     // The texting switch is sent as true or false (a form would send "on" or leave it out).
     { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, () => onSave({ ...Object.fromEntries(new FormData(form)), smsOk: form.smsOk.checked })); } },
-    el('label', {}, 'Client name', input('name', { required: true, maxlength: 120 })),
+    // Contact name (owner, 2026-12-22) beside the client's name: saved as the client's first contact (saveMainContact).
+    el('div', { class: 'grid-2' },
+      el('label', {}, 'Client name', input('name', { required: true, maxlength: 120 })),
+      el('label', {}, 'Contact name', el('input', { name: 'contactName', maxlength: 120, autocomplete: 'off', value: client.contacts?.[0]?.name ?? '' }))),
     el('div', { class: 'grid-2' }, el('label', {}, 'Phone', input('phone', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', {}, 'E-Mail', input('email', { maxlength: 200, type: 'email', inputmode: 'email', autocapitalize: 'none' }))),
     // Text alerts go to the mobile number (or the phone above) only when the client agreed to them.
     el('div', { class: 'grid-2' }, el('label', {}, 'Mobile', input('mobile', { maxlength: 40, type: 'tel', inputmode: 'tel' })), el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'smsOk', checked: client.smsOk === true }), 'Text alerts')),
@@ -13639,8 +13659,9 @@ async function clientScreen(me, id, isEditing) {
   const jobs = el(
     'section',
     { class: 'card', 'aria-label': 'Jobs' },
-    el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Jobs'))),
-    client.jobs.length === 0 && el('p', { class: 'meta' }, 'No jobs yet.'),
+    // + opens New job or New bid with this client already filled in (owner, 2026-12-22; newJobScreen's clientId).
+    el('div', { class: 'head' }, el('div', { class: 'row' }, el('h2', {}, 'Jobs')), iconButton('plus', `New job or bid for ${client.name}`, { onclick: () => newForClient(client) })),
+    client.jobs.length === 0 && el('p', { class: 'meta' }, 'No jobs yet. Tap + to add a job or bid.'),
     client.jobs.length > 0 &&
       el('ul', { class: 'lines', 'aria-label': 'Jobs' }, client.jobs.map((j) =>
         el('li', {}, el(

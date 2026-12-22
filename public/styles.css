@@ -569,6 +569,17 @@ button.wide { width: 100%; }
 /* Room for the fixed menu under the last card. */
 body:has(.menu) .main { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
 @media (max-width: 899px) { .wide-only { display: none !important; } }
+/* More's pop-up on phones and tablets (morePopup): anchored in the lower right, just above the bottom bar. */
+.more-wrap { flex: 1 1 0; min-width: 0; display: flex; }
+.more-wrap > .menu-item { width: 100%; border: 0; background: none; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.more-wrap > .menu-item[aria-expanded="true"] { color: var(--text); }
+.more-pop { position: fixed; right: 8px; bottom: calc(80px + env(safe-area-inset-bottom)); z-index: 30; width: min(280px, calc(100vw - 16px)); max-height: calc(100vh - 140px); overflow-y: auto; display: grid; gap: 2px; padding: var(--sp-2); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
+.more-pop[hidden] { display: none; }
+.more-pop hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+.mp-item { width: 100%; justify-content: flex-start; display: flex; align-items: center; gap: var(--sp-3); min-height: 44px; padding: 0 var(--sp-3); border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 15px; font-weight: 600; text-align: left; text-decoration: none; cursor: pointer; }
+.mp-item svg { width: 20px; height: 20px; color: var(--muted); flex: none; }
+.mp-item:focus-visible { outline: 2px solid var(--action-ink); outline-offset: -2px; }
+@media (hover: hover) { .mp-item:hover { background: var(--soft); } }
 @media (min-width: 900px) {
   .phone-only { display: none !important; }
   .menu { top: 0; right: auto; width: 200px; flex-direction: column; gap: var(--sp-1); padding: 64px var(--sp-2) var(--sp-2); border-top: 0; border-right: 1px solid var(--border); }

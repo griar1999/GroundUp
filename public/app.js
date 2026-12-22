@@ -832,9 +832,54 @@ function nav(active) {
     can('projects.edit') ? mailItem(active) : item('reports', 'Reports', 'chart'),
     can('projects.edit') && !can('financials.view') && item('clients', 'Clients', 'person'),
     extras.map(([key, label, glyph]) => item(key, label, glyph, 'wide-only')),
-    // Everyone gets More: it also holds Sign out on a phone.
-    el('a', { class: 'menu-item phone-only', href: '#/more', 'aria-current': active === 'more' || extras.some(([key]) => key === active) ? 'page' : null }, icon('more'), el('span', {}, 'More')),
+    // Everyone gets More: it also holds Sign out on a phone. It opens a pop-up just above it in the lower right
+    // (owner, 2026-12-22) instead of going to a separate page; #/more still works for saved links.
+    morePopup(active, extras),
   );
+}
+
+/**
+ * The phone and tablet More button and its pop-up (owner, 2026-12-22: "Move the menu to lower right corner on all
+ * mobile devices", the bottom bar kept): the sections not in the bar, then Settings, Security, Tectura admin and Sign
+ * out, as on the More page (moreScreen), which stays one tap away for Connections and the company switcher. Closes on a choice, a tap outside it or Escape. Hidden from 900px, where the
+ * side menu lists everything.
+ */
+function morePopup(active, extras) {
+  const me = session;
+  const can = (p) => me?.current?.permissions.includes(p);
+  const link = (href, label, glyph) => el('a', { class: 'mp-item', href, onclick: () => close() }, icon(glyph), el('span', {}, label));
+  const panel = el('div', { class: 'more-pop', id: 'more-pop', role: 'menu', hidden: true },
+    extras.filter(([key]) => key !== 'settings').map(([key, label, glyph]) => link(`#/${key}`, label, glyph)),
+    el('hr'),
+    can('settings.manage') && link('#/settings', 'Settings', 'gear'),
+    link('#/security', 'Security', 'shield'),
+    me?.admin && link('#/admin', 'Tectura admin', 'chart'),
+    // The More page keeps what does not fit a pop-up: Connections and the company switcher.
+    link('#/more', 'Account & connections', 'person'),
+    installOffer && el('button', { type: 'button', class: 'mp-item', onclick: () => { close(); installApp(); } }, icon('down'), el('span', {}, 'Install app')),
+    el('button', { type: 'button', class: 'mp-item', onclick: () => { close(); signOut(); } }, icon('signout'), el('span', {}, 'Sign out')));
+  const outside = (e) => { if (!wrap.contains(e.target)) close(); };
+  const escape = (e) => { if (e.key === 'Escape') { close(); button.focus(); } };
+  const close = () => {
+    panel.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('click', outside, true);
+    document.removeEventListener('keydown', escape);
+  };
+  const button = el('button', {
+    type: 'button', class: 'menu-item', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': 'more-pop',
+    'aria-current': active === 'more' || extras.some(([key]) => key === active) ? 'page' : null,
+    onclick: () => {
+      if (!panel.hidden) return close();
+      panel.hidden = false;
+      button.setAttribute('aria-expanded', 'true');
+      document.addEventListener('click', outside, true);
+      document.addEventListener('keydown', escape);
+      panel.querySelector('.mp-item')?.focus();
+    },
+  }, icon('more'), el('span', {}, 'More'));
+  const wrap = el('div', { class: 'more-wrap phone-only' }, button, panel);
+  return wrap;
 }
 
 /**

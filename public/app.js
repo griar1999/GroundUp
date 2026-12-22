@@ -12465,6 +12465,22 @@ async function statementScreen(me, id) {
   );
 }
 
+/**
+ * A record table (owner, 2026-12-22: Clients and Team "as database tables"): one row per record with its columns,
+ * the whole row opens the record (click, Enter or Space; the name is also a link). On a phone (styles.css, .rt) each
+ * row becomes a card with its column names beside the values, so nothing is lost and nothing scrolls sideways.
+ * columns: [{ head, cell(row) -> node|string, cls }]; first column is the name. open(row): where the row goes.
+ */
+function recordTable(label, columns, rows, open) {
+  return el('table', { class: 'rt', 'aria-label': label },
+    el('thead', {}, el('tr', {}, columns.map((c) => el('th', { class: c.cls ?? '', scope: 'col' }, c.head)))),
+    el('tbody', {}, rows.map((r) => el('tr', {
+      tabindex: '0',
+      onclick: (e) => { if (!e.target.closest('a, button, input, label')) open(r); },
+      onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); open(r); } },
+    }, columns.map((c) => el('td', { class: c.cls ?? '', 'data-label': c.head }, c.cell(r) ?? ''))))));
+}
+
 // --- Clients ------------------------------------------------------------------
 // The Clients tab and one client's profile, for the people who run jobs
 // (projects.edit). Reads/writes /api/clients (src/services/clients.js). The
@@ -12515,6 +12531,23 @@ async function clientsScreen(me) {
       (c.contact || c.phone || c.email) && el('span', { class: 'meta' }, [c.contact, c.phone || c.email].filter(Boolean).join(' · ')),
       c.owesCents !== undefined && el('div', { class: 'row' }, el('span', { class: 'meta' }, 'Owes'), el('b', {}, dollars(c.owesCents))),
     ];
+    // The table (Name, Phone, Address, Email, and for money people Contract price and Collected); a row opens the
+    // client's profile (Profile, Jobs, Payments). Selecting several still uses the tick cards.
+    const money = clients.some((c) => c.contractCents !== undefined);
+    if (!clientsView.selecting && found.length) {
+      list.replaceChildren(recordTable('Clients', [
+        { head: 'Name', cls: 'name', cell: (c) => el('span', {}, el('a', { href: `#/clients/${c.id}` }, c.name), el('span', { class: 'chip' }, c.jobs === 1 ? '1 job' : `${c.jobs} jobs`)) },
+        { head: 'Phone', cell: (c) => c.phone },
+        { head: 'Address', cell: (c) => c.address },
+        { head: 'Email', cls: 'wrap', cell: (c) => c.email },
+        ...(money ? [
+          { head: 'Contract price', cls: 'num', cell: (c) => (c.contractCents ? dollars(c.contractCents) : '—') },
+          { head: 'Collected', cls: 'num', cell: (c) => (c.collectedCents ? dollars(c.collectedCents) : '—') },
+        ] : []),
+      ], found, (c) => go(`#/clients/${c.id}`)));
+      drawBar();
+      return;
+    }
     list.replaceChildren(
       ...found.map((c) => (clientsView.selecting
         // While selecting, the whole card is the tick: tapping it never opens the client.
@@ -12525,7 +12558,7 @@ async function clientsScreen(me) {
     drawBar();
   };
   const search = el('input', { type: 'search', 'aria-label': 'Search clients', placeholder: 'Search clients', value: clientsView.query, oninput: (e) => { clientsView.query = e.target.value; draw(); } });
-  show(header('Clients', me), nav('clients'), el('main', { class: 'main' }, peopleSwitch('clients'), el('div', { class: 'row search-row' }, search, clients.some((c) => c.archived === clientsView.archived) && iconButton('select', 'Select clients', { 'aria-pressed': String(clientsView.selecting), onclick: () => { clientsView.selecting = !clientsView.selecting; clientsView.picked.clear(); draw(); } }), clients.some((c) => c.archived) && iconButton('archive', clientsView.archived ? 'Show active clients' : 'Show archived clients', { 'aria-pressed': String(clientsView.archived), onclick: () => { clientsView.archived = !clientsView.archived; clientsView.selecting = false; clientsView.picked.clear(); clientsScreen(me); } }), iconButton('plus', 'Add a client', { href: '#/clients/new' })), bar, list));
+  show(header('Clients', me), nav('clients'), el('main', { class: 'main clients-main' }, peopleSwitch('clients'), el('div', { class: 'row search-row' }, search, clients.some((c) => c.archived === clientsView.archived) && iconButton('select', 'Select clients', { 'aria-pressed': String(clientsView.selecting), onclick: () => { clientsView.selecting = !clientsView.selecting; clientsView.picked.clear(); draw(); } }), clients.some((c) => c.archived) && iconButton('archive', clientsView.archived ? 'Show active clients' : 'Show archived clients', { 'aria-pressed': String(clientsView.archived), onclick: () => { clientsView.archived = !clientsView.archived; clientsView.selecting = false; clientsView.picked.clear(); clientsScreen(me); } }), iconButton('plus', 'Add a client', { href: '#/clients/new' })), bar, list));
   draw();
 }
 
@@ -13760,9 +13793,23 @@ async function memberScreen(me, id, message) {
   const redraw = () => memberScreen(me, id);
 
   const info = () => {
-    const form = el('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, () => save({ title: form.title.value, mobile: form.mobile.value, smsOk: form.smsOk.checked })); } },
+    // Pay (migration 0076): shown to money people, changed by those who may change money. Dollars on screen, cents sent.
+    const payEdit = me.current.permissions.includes('financials.edit');
+    const showPay = 'pay' in m;
+    const form = el('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, async () => {
+      if (payEdit) {
+        const typed = form.pay.value.replace(/[$,\s]/g, '');
+        if (typed && !/^\d+(\.\d{1,2})?$/.test(typed)) throw new Error('Enter the pay in dollars, like 32.50.');
+        const amountCents = typed ? Math.round(Number(typed) * 100) : null;
+        if (amountCents !== (m.pay?.amountCents ?? null) || (amountCents !== null && form.per.value !== m.pay?.per)) await api('PUT', `/api/members/${id}/pay`, { amountCents, per: form.per.value });
+      }
+      await save({ title: form.title.value, mobile: form.mobile.value, smsOk: form.smsOk.checked });
+    }); } },
       el('p', { class: 'meta' }, m.email),
       el('label', {}, 'Job title', el('input', { name: 'title', maxlength: 60, autocomplete: 'off', value: m.title ?? '' })),
+      showPay && el('div', { class: 'pay-row' },
+        el('label', {}, 'Pay', el('input', { name: 'pay', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', disabled: !payEdit, value: m.pay ? (m.pay.amountCents / 100).toFixed(2) : '' })),
+        el('label', {}, 'Per', el('select', { name: 'per', disabled: !payEdit }, [['hour', 'Hour'], ['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([v, w]) => el('option', { value: v, selected: v === (m.pay?.per ?? 'hour') }, w))))),
       el('label', {}, 'Mobile', el('input', { name: 'mobile', type: 'tel', inputmode: 'tel', maxlength: 40, autocomplete: 'off', value: m.mobile ?? '' })),
       el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'smsOk', checked: m.smsOk === true }), 'Text alerts'),
       buttons(redraw));
@@ -13812,12 +13859,13 @@ async function memberScreen(me, id, message) {
   );
 }
 
-function inviteSection(reload, invitations, created, jobs) {
+// listOnly: just the pending invitations (Team's invite form now opens from the plus beside Members).
+function inviteSection(reload, invitations, created, jobs, { listOnly = false } = {}) {
   return el(
     'section',
     { class: 'card' },
-    el('h2', {}, 'Invite someone'),
-    inviteForm((link, email, emailed, texted) => reload({ link, email, emailed, texted }), jobs),
+    el('h2', {}, listOnly ? 'Pending invitations' : 'Invite someone'),
+    !listOnly && inviteForm((link, email, emailed, texted) => reload({ link, email, emailed, texted }), jobs),
     created && inviteLink(created.link, created.email, created.emailed, created.texted),
     invitations.length > 0 &&
       el(
@@ -13872,21 +13920,43 @@ async function teamScreen(me, message, created) {
     canManage ? api('GET', '/api/projects') : [],
   ]);
   const reload = (justCreated) => teamScreen(me, null, justCreated);
+  // The Team table (owner, 2026-12-22): Name, Title, Pay (money people only: the server sends it to no one else), Role
+  // and Sees; a row opens the member's page to edit. The plus beside Members opens the invite form (the separate
+  // Invite card is gone, per the owner's marked-up screenshot).
+  const money = members.some((m) => 'pay' in m);
+  const PER = { hour: 'hr', day: 'day', week: 'wk', month: 'mo', year: 'yr' };
+  const invite = () => {
+    const sheet = el('dialog', { class: 'ev-sheet', 'aria-label': 'Invite someone' });
+    sheet.append(el('div', { class: 'ev-top' }, iconButton('x', 'Close', { onclick: () => sheet.close() }), el('b', {}, 'Invite someone'), el('span')),
+      el('div', { class: 'ev-body' }, inviteForm((link, email, emailed, texted) => { sheet.close(); reload({ link, email, emailed, texted }); }, jobs)));
+    sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+    sheet.addEventListener('close', () => sheet.remove());
+    document.body.append(sheet);
+    sheet.showModal();
+    sheet.querySelector('input')?.focus();
+  };
+  const nameCell = (m) => el('span', {}, canManage ? el('a', { href: `#/team/${m.id}` }, m.fullName || m.email) : el('b', {}, m.fullName || m.email),
+    m.userId === me.user.id && el('span', { class: 'chip you' }, 'You'),
+    m.status !== 'active' && el('span', { class: 'chip off' }, 'Disabled'));
+  const table = recordTable('Members', [
+    { head: 'Name', cls: 'name', cell: nameCell },
+    { head: 'Title', cell: (m) => m.title || '—' },
+    ...(money ? [{ head: 'Pay', cls: 'num', cell: (m) => (m.pay ? `${dollars(m.pay.amountCents)}/${PER[m.pay.per]}` : '—') }] : []),
+    { head: 'Role', cell: (m) => ROLE_LABELS[m.role] ?? m.role },
+    { head: 'Sees', cell: (m) => SCOPE_LABELS[m.jobScope] ?? m.jobScope },
+  ], members, (m) => { if (canManage) go(`#/team/${m.id}`); });
+  if (!canManage) table.classList.add('static');
+  const pending = canManage && invitations.length > 0 && inviteSection(reload, invitations, null, jobs, { listOnly: true });
   show(
     header('Team', me),
     nav('team'),
-    el(
-      'main',
-      { class: 'main' },
+    el('main', { class: 'main' },
       message,
-      el(
-        'section',
-        { class: 'card' },
-        el('h2', {}, 'Members'),
-        el('ul', { class: 'list', 'aria-label': 'Members' }, members.map((m) => memberItem(m, me, canManage))),
-      ),
-      canManage && inviteSection(reload, invitations, created, jobs),
-    ),
+      created && el('section', { class: 'card' }, inviteLink(created.link, created.email, created.emailed, created.texted)),
+      el('section', { class: 'card' },
+        el('div', { class: 'row rt-head' }, el('h2', {}, 'Members'), canManage && iconButton('plus', 'Invite someone', { onclick: invite })),
+        table),
+      pending),
   );
 }
 

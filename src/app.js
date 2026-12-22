@@ -540,7 +540,12 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
 
   // --- Members and invitations ---------------------------------------------
 
-  app.get('/api/members', tenant('members.view', (c, tx) => members.listMembers(tx)));
+  app.get('/api/members', tenant('members.view', async (c, tx, ctx) => members.withPay(tx, ctx, await members.listMembers(tx))));
+  // A member's pay (migration 0076): people who may change money and manage the team.
+  app.put('/api/members/:id/pay', tenant('financials.edit', async (c, tx, ctx) => {
+    if (!ctx.permissions.includes('members.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return members.setMemberPay(tx, ctx, idParam(c, 'member_not_found'), await jsonBody(c));
+  }));
   app.get('/api/members/:id/jobs', tenant('members.manage', (c, tx) => members.memberJobs(tx, idParam(c, 'member_not_found'))));
   // Text alerts: which ones the company has on (owner and office), and the texts sent about a job.
   app.get('/api/settings/texts', tenant('settings.manage', (c, tx) => sms.getAlerts(tx, texter)));

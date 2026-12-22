@@ -60,10 +60,17 @@ const taken = (err) => (isUniqueViolation(err) ? new HttpError(409, 'client_exis
 export async function listClients(tx, ctx) {
   const { rows } = await tx.query(
     `SELECT c.id, c.name, c.phone, c.email, c.archived_at IS NOT NULL AS archived,
+            concat_ws(', ', NULLIF(c.address_line, ''), NULLIF(c.city, ''), NULLIF(concat_ws(' ', NULLIF(c.region, ''), NULLIF(c.postal_code, '')), '')) AS address,
             (SELECT count(*)::int FROM projects p WHERE p.client_id = c.id) AS jobs,
             (SELECT k.name FROM client_contacts k WHERE k.client_id = c.id ORDER BY k.created_at LIMIT 1) AS contact
             ${seesMoney(ctx) ? `, (SELECT COALESCE(sum(pp.amount_cents - pp.paid_cents), 0)::float8 FROM project_payments pp JOIN projects p ON p.id = pp.project_id
-                 WHERE p.client_id = c.id AND pp.billed_on IS NOT NULL) AS "owesCents"` : ''}
+                 WHERE p.client_id = c.id AND pp.billed_on IS NOT NULL) AS "owesCents",
+               -- The Clients table (owner, 2026-12-22): contract price = the jobs' contract amounts added up; collected =
+               -- what their payment lines record as paid. Cents.
+               (SELECT COALESCE(sum(m.contract_amount_cents), 0)::float8 FROM project_money m JOIN projects p ON p.id = m.project_id
+                 WHERE p.client_id = c.id) AS "contractCents",
+               (SELECT COALESCE(sum(pp.paid_cents), 0)::float8 FROM project_payments pp JOIN projects p ON p.id = pp.project_id
+                 WHERE p.client_id = c.id) AS "collectedCents"` : ''}
        FROM clients c ORDER BY lower(c.name)`,
   );
   return rows;

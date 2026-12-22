@@ -11908,7 +11908,7 @@ async function dropboxCopies() {
     'a',
     { class: 'card set-card', href: '#/settings/connections/dropbox/folders', 'aria-label': 'Job folders' },
     el('h2', {}, 'Job folders'),
-    el('p', {}, [`${s.linked} ${s.linked === 1 ? 'job' : 'jobs'} linked`, `${s.copied} files copied`, s.waiting > 0 && `${s.waiting} waiting`].filter(Boolean).join(' · ')),
+    el('p', {}, [`${s.linked} ${s.linked === 1 ? 'job' : 'jobs'} linked`, `${s.copied} ${s.copied === 1 ? 'file' : 'files'} in Dropbox`, s.waiting > 0 && `${s.waiting} waiting`].filter(Boolean).join(' · ')),
     s.error && notice(s.error, 'error'),
     el('span', { class: 'set-go', 'aria-hidden': 'true' }, icon('chevRight')),
   )];
@@ -12068,7 +12068,8 @@ async function connectionScreen(me, provider) {
         ? el('div', { class: 'mail-field' }, el('span', {}, o.label), (rich[o.key] = richEditor(o.label, asHtml(o.value))).node)
         : o.kind === 'text'
           ? el('label', {}, o.label, el('textarea', { name: o.key, rows: 5, maxlength: 1000 }, o.value))
-        : el('label', {}, o.label, el('input', { name: o.key, maxlength: 300, autocomplete: 'off', autocapitalize: 'none', value: o.value })))),
+        // An empty job-folders box means Ventures/Tectura (src/services/dropbox.js DEFAULT_JOBS_FOLDER), shown as a hint.
+        : el('label', {}, o.label, el('input', { name: o.key, maxlength: 300, autocomplete: 'off', autocapitalize: 'none', value: o.value, placeholder: o.key === 'jobsFolder' ? '/Ventures/Tectura' : o.key === 'bidFolder' ? '/UPS Bids' : null })))),
     el(
       'div',
       { class: 'row' },

@@ -909,6 +909,8 @@ function moreSections() {
   return [
     // Clients moves here when Money takes its place in the bottom bar.
     // Bids: jobs not won yet (0056), its own place in the menu.
+    // Calendar (owner, 2026-12-22: "Add calendar on the side menu"): its own place, the Jobs screen on Calendar.
+    ['calendar', 'Calendar', 'calendar'],
     can('projects.edit') && ['bids', 'Bids', 'tag'],
     can('projects.edit') && can('financials.view') && ['clients', 'Clients', 'person'],
     can('projects.edit') && ['reports', 'Reports', 'chart'],
@@ -1262,6 +1264,8 @@ async function route() {
     // Crew open the app to find out where to be, so that is their first screen.
     // Outside collaborators too: they are here for their own jobs.
     if (!section && ['crew', 'guest'].includes(me.current.role)) return await dashboardScreen(me, message);
+    // Calendar in the menu (owner, 2026-12-22): the Jobs screen opened on its Calendar view.
+    if (section === 'calendar') return await jobsScreen(me, message, { calendar: true });
     if (section === 'reports' || section === 'schedule') return await reportsScreen(me, section === 'reports' ? id : null);
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings' && id === 'file-labels') return await fileLabelsScreen(me);
@@ -2994,7 +2998,10 @@ function byConstructionDate(jobs) {
   return [...jobs].sort((a, b) => (b.startDate ?? '').localeCompare(a.startDate ?? ''));
 }
 
-async function jobsScreen(me, message) {
+// calendar: opened from the menu's Calendar (#/calendar). The Calendar view is shown whatever view was last used on
+// Jobs, the header and menu say Calendar, and choosing List or Board goes back to Jobs on that view.
+async function jobsScreen(me, message, { calendar = false } = {}) {
+  jobsView.view = calendar ? 'calendar' : localStorage.getItem('tectura.jobsView') || 'list';
   const canEdit = me.current.permissions.includes('projects.edit');
   const may = { edit: canEdit, money: me.current.permissions.includes('financials.view') && has('payments'), moneyEdit: me.current.permissions.includes('financials.edit') };
   // What opened cards loaded is asked for again each time the board is opened, so it is never stale.
@@ -3099,6 +3106,7 @@ async function jobsScreen(me, message) {
     onclick: (e) => {
       jobsView.view = key;
       localStorage.setItem('tectura.jobsView', key);
+      if (calendar && key !== 'calendar') return go('#/jobs');
       viewRow.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === e.currentTarget)));
       draw();
     },
@@ -3599,8 +3607,8 @@ async function jobsScreen(me, message) {
   // Turning a tablet or resizing the window switches between cards and the grid.
   wide.onchange = draw;
   show(
-    header(jobsView.archived ? 'Archived jobs' : 'Jobs', me),
-    nav('jobs'),
+    header(calendar ? 'Calendar' : jobsView.archived ? 'Archived jobs' : 'Jobs', me),
+    nav(calendar ? 'calendar' : 'jobs'),
     el(
       'main',
       { class: 'main board' },

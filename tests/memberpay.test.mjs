@@ -19,7 +19,7 @@ test('Team pay: seen and changed by money people only; Clients list totals', asy
   assert.equal(carl.pay, null, 'no pay yet, but the field is there for the owner');
 
   assert.equal((await call('alice', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 3250, per: 'hour' })).status, 200);
-  assert.deepEqual((await call('alice', 'GET', '/api/members')).body.find((m) => m.id === carl.id).pay, { amountCents: 3250, per: 'hour' });
+  assert.deepEqual((await call('alice', 'GET', '/api/members')).body.find((m) => m.id === carl.id).pay, { amountCents: 3250, per: 'hour', hoursPerDay: null });
   const crewView = (await call('carl', 'GET', '/api/members')).body;
   assert.ok(crewView.every((m) => !('pay' in m)), 'crew never receive pay');
   assert.equal((await call('carl', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 999999, per: 'hour' })).status, 403);
@@ -70,4 +70,32 @@ test('Team: owners rename and remove members; limits on both', async () => {
   assert.equal((await call('alice', 'DELETE', `/api/members/${carl.id}`)).status, 200);
   assert.equal((await call('alice', 'GET', '/api/members')).body.some((m) => m.id === carl.id), false, 'gone from Alpha');
   assert.equal((await call('bob', 'GET', '/api/members')).body.some((m) => m.email === 'carl@example.com'), true, 'still in Beta');
+});
+
+test('Member profile: date of birth and address for team managers only; hours in a day with day pay', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice'), carl: person('carl'), bob: person('bob') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
+  await call('carl', 'POST', '/api/invitations/accept', { token: inv.token });
+  const carl = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'carl@example.com');
+  assert.deepEqual(carl.profile, { birthDate: null, addressLine: '', city: '', region: '', postalCode: '' });
+
+  const saved = await call('alice', 'PUT', `/api/members/${carl.id}/profile`, { birthDate: '1990-04-12', addressLine: '1 Main St', city: 'Yuma', region: 'AZ', postalCode: '85364' });
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await call('alice', 'GET', '/api/members')).body.find((m) => m.id === carl.id).profile, { birthDate: '1990-04-12', addressLine: '1 Main St', city: 'Yuma', region: 'AZ', postalCode: '85364' });
+  assert.equal((await call('alice', 'PUT', `/api/members/${carl.id}/profile`, { birthDate: '1990-02-31' })).status, 400);
+  assert.equal((await call('alice', 'PUT', `/api/members/${carl.id}/profile`, { birthDate: '2999-01-01' })).status, 400);
+  assert.ok((await call('carl', 'GET', '/api/members')).body.every((m) => !('profile' in m)), 'crew never receive it');
+  assert.equal((await call('carl', 'PUT', `/api/members/${carl.id}/profile`, { city: 'X' })).status, 403);
+  assert.equal((await call('bob', 'PUT', `/api/members/${carl.id}/profile`, { city: 'X' })).status, 404);
+  const log = (await db.query("SELECT detail FROM audit_log WHERE action = 'member.profile_changed'")).rows;
+  assert.equal(JSON.stringify(log).includes('1990'), false, 'no details in the log');
+
+  await call('alice', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 28000, per: 'day', hoursPerDay: 9 });
+  assert.deepEqual((await call('alice', 'GET', '/api/members')).body.find((m) => m.id === carl.id).pay, { amountCents: 28000, per: 'day', hoursPerDay: 9 });
+  assert.equal((await call('alice', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 28000, per: 'day', hoursPerDay: 30 })).status, 400);
+  await call('alice', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 3500, per: 'hour', hoursPerDay: 9 });
+  assert.equal((await call('alice', 'GET', '/api/members')).body.find((m) => m.id === carl.id).pay.hoursPerDay, null, 'hours kept only for day pay');
 });

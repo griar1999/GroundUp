@@ -59,13 +59,13 @@ export async function listMembers(tx) {
  */
 export async function withPay(tx, ctx, rows) {
   if (!(ctx.permissions ?? []).includes('financials.view')) return rows;
-  const pay = new Map((await tx.query('SELECT membership_id AS id, amount_cents::float8 AS "amountCents", per FROM member_pay')).rows.map((r) => [r.id, { amountCents: r.amountCents, per: r.per }]));
+  const pay = new Map((await tx.query('SELECT membership_id AS id, amount_cents::float8 AS "amountCents", per, hours_per_day::float8 AS "hoursPerDay" FROM member_pay')).rows.map((r) => [r.id, { amountCents: r.amountCents, per: r.per, hoursPerDay: r.hoursPerDay }]));
   return rows.map((r) => ({ ...r, pay: pay.get(r.id) ?? null }));
 }
 
 const PAY_PER = ['hour', 'day', 'week', 'month', 'year'];
 /** Sets or clears (amountCents null) a member's pay. Money editors only (route and row-level security). */
-export async function setMemberPay(tx, ctx, membershipId, { amountCents, per = 'hour' } = {}) {
+export async function setMemberPay(tx, ctx, membershipId, { amountCents, per = 'hour', hoursPerDay = null } = {}) {
   if (!(await tx.query('SELECT 1 FROM memberships WHERE id = $1', [membershipId])).rows.length) throw new HttpError(404, 'member_not_found');
   if (amountCents === null || amountCents === undefined || amountCents === '') {
     await tx.query('DELETE FROM member_pay WHERE membership_id = $1', [membershipId]);
@@ -73,14 +73,52 @@ export async function setMemberPay(tx, ctx, membershipId, { amountCents, per = '
   }
   if (!Number.isInteger(amountCents) || amountCents < 0 || amountCents > 100000000000) throw new HttpError(400, 'invalid_pay', 'Enter the pay in dollars.');
   if (!PAY_PER.includes(per)) throw new HttpError(400, 'invalid_pay', 'Choose per hour, day, week, month or year.');
+  // Hours in a day (0079): kept only for pay per day.
+  const hours = per === 'day' && hoursPerDay !== null && hoursPerDay !== undefined && hoursPerDay !== '' ? Number(hoursPerDay) : null;
+  if (hours !== null && !(Number.isFinite(hours) && hours >= 0.5 && hours <= 24)) throw new HttpError(400, 'invalid_hours', 'Hours in a day must be between 0.5 and 24.');
   await tx.query(
-    `INSERT INTO member_pay (membership_id, company_id, amount_cents, per) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (membership_id) DO UPDATE SET amount_cents = EXCLUDED.amount_cents, per = EXCLUDED.per, updated_at = now()`,
-    [membershipId, ctx.companyId, amountCents, per],
+    `INSERT INTO member_pay (membership_id, company_id, amount_cents, per, hours_per_day) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (membership_id) DO UPDATE SET amount_cents = EXCLUDED.amount_cents, per = EXCLUDED.per, hours_per_day = EXCLUDED.hours_per_day, updated_at = now()`,
+    [membershipId, ctx.companyId, amountCents, per, hours],
   );
   // The fact of a change, not the amount: the activity log is read by more people than money is.
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'member.pay_changed', target: membershipId, detail: {} });
-  return { pay: { amountCents, per } };
+  return { pay: { amountCents, per, hoursPerDay: hours } };
+}
+
+/**
+ * Date of birth and home address (0079), added to listMembers' rows for people who manage the team only; row-level
+ * security returns nothing to anyone else. profile: { birthDate, addressLine, city, region, postalCode }.
+ */
+export async function withProfile(tx, ctx, rows) {
+  if (!(ctx.permissions ?? []).includes('members.manage')) return rows;
+  const found = new Map((await tx.query(
+    `SELECT membership_id AS id, to_char(birth_date, 'YYYY-MM-DD') AS "birthDate", address_line AS "addressLine", city, region, postal_code AS "postalCode" FROM member_profiles`,
+  )).rows.map(({ id, ...p }) => [id, p]));
+  const empty = { birthDate: null, addressLine: '', city: '', region: '', postalCode: '' };
+  return rows.map((r) => ({ ...r, profile: found.get(r.id) ?? empty }));
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Saves a member's date of birth and address. People who manage the team only (route and row-level security). */
+export async function setMemberProfile(tx, ctx, membershipId, { birthDate = null, addressLine = '', city = '', region = '', postalCode = '' } = {}) {
+  if (!(await tx.query('SELECT 1 FROM memberships WHERE id = $1', [membershipId])).rows.length) throw new HttpError(404, 'member_not_found');
+  const birth = birthDate ? String(birthDate) : null;
+  // A real calendar day, not in the future and not before 1900 (a typo check, not an age rule).
+  if (birth && (!DAY.test(birth) || new Date(`${birth}T00:00:00Z`).toISOString().slice(0, 10) !== birth || birth < '1900-01-01' || birth > new Date().toISOString().slice(0, 10))) {
+    throw new HttpError(400, 'invalid_birth_date', 'Enter a real date of birth.');
+  }
+  const text = (v, max) => { const t = String(v ?? '').trim(); if (t.length > max) throw new HttpError(400, 'invalid_address', 'That address is too long.'); return t; };
+  const values = [text(addressLine, 200), text(city, 100), text(region, 50), text(postalCode, 20)];
+  await tx.query(
+    `INSERT INTO member_profiles (membership_id, company_id, birth_date, address_line, city, region, postal_code) VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (membership_id) DO UPDATE SET birth_date = EXCLUDED.birth_date, address_line = EXCLUDED.address_line, city = EXCLUDED.city,
+       region = EXCLUDED.region, postal_code = EXCLUDED.postal_code, updated_at = now()`,
+    [membershipId, ctx.companyId, birth, ...values],
+  );
+  // The fact of a change only: the details are private.
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'member.profile_changed', target: membershipId, detail: {} });
+  return { profile: { birthDate: birth, addressLine: values[0], city: values[1], region: values[2], postalCode: values[3] } };
 }
 
 /**

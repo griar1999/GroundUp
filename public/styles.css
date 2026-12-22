@@ -3042,3 +3042,9 @@ a.mr-chip { text-decoration: none; }
 .form.invite-stack > label:first-child, .form.invite-stack > button { grid-column: 1 / -1; }
 .form.invite-stack > button { min-height: 44px; }
 @media (max-width: 420px) { .form.invite-stack { grid-template-columns: 1fr; } }
+
+/* Member profile (0079): City / State / ZIP on one row, State and ZIP narrow; one per row on a small phone. */
+.addr-row { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: var(--sp-2); }
+@media (max-width: 420px) { .addr-row { grid-template-columns: 1fr; } }
+input.readonly { background: var(--soft); color: var(--muted); }
+.pay-row:has(> .hours-day:not([hidden])) { grid-template-columns: repeat(3, minmax(0, 1fr)); }

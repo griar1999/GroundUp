@@ -13939,7 +13939,13 @@ async function memberScreen(me, id, message) {
         const typed = form.pay.value.replace(/[$,\s]/g, '');
         if (typed && !/^\d+(\.\d{1,2})?$/.test(typed)) throw new Error('Enter the pay in dollars, like 32.50.');
         const amountCents = typed ? Math.round(Number(typed) * 100) : null;
-        if (amountCents !== (m.pay?.amountCents ?? null) || (amountCents !== null && form.per.value !== m.pay?.per)) await api('PUT', `/api/members/${id}/pay`, { amountCents, per: form.per.value });
+        const hoursPerDay = form.per.value === 'day' && form.hours.value.trim() ? Number(form.hours.value) : null;
+        if (amountCents !== (m.pay?.amountCents ?? null) || (amountCents !== null && (form.per.value !== m.pay?.per || hoursPerDay !== (m.pay?.hoursPerDay ?? null)))) await api('PUT', `/api/members/${id}/pay`, { amountCents, per: form.per.value, hoursPerDay });
+      }
+      // Date of birth and address (0079): sent only when something changed.
+      if (m.profile) {
+        const p = { birthDate: form.birthDate.value || null, addressLine: form.addressLine.value.trim(), city: form.city.value.trim(), region: form.region.value.trim(), postalCode: form.postalCode.value.trim() };
+        if (Object.keys(p).some((k) => (p[k] ?? '') !== (m.profile[k] ?? ''))) await api('PUT', `/api/members/${id}/profile`, p);
       }
       // The name is on the person (renameMember): sent only when it changed.
       const typedName = form.fullName.value.trim();
@@ -13947,12 +13953,22 @@ async function memberScreen(me, id, message) {
       await save({ title: form.title.value, mobile: form.mobile.value, smsOk: form.smsOk.checked });
     }); } },
       el('label', {}, 'Name', el('input', { name: 'fullName', maxlength: 80, autocomplete: 'off', required: true, value: m.fullName ?? '' })),
-      el('p', { class: 'meta' }, m.email),
+      // The e-mail is the person's sign-in address (WorkOS), so it is shown, not edited here.
+      el('label', {}, 'Email', el('input', { value: m.email, readonly: true, 'aria-readonly': 'true', class: 'readonly' })),
+      el('div', { class: 'pay-row' },
+        el('label', {}, 'Phone', el('input', { name: 'mobile', type: 'tel', inputmode: 'tel', maxlength: 40, autocomplete: 'off', value: m.mobile ?? '' })),
+        m.profile && el('label', {}, 'Date of birth', el('input', { name: 'birthDate', type: 'date', max: new Date().toISOString().slice(0, 10), value: m.profile.birthDate ?? '' }))),
+      m.profile && el('label', {}, 'Address', el('input', { name: 'addressLine', maxlength: 200, autocomplete: 'off', placeholder: 'Street', value: m.profile.addressLine })),
+      m.profile && el('div', { class: 'addr-row' },
+        el('label', {}, 'City', el('input', { name: 'city', maxlength: 100, autocomplete: 'off', value: m.profile.city })),
+        el('label', {}, 'State', el('input', { name: 'region', maxlength: 50, autocomplete: 'off', value: m.profile.region })),
+        el('label', {}, 'ZIP', el('input', { name: 'postalCode', maxlength: 20, inputmode: 'numeric', autocomplete: 'off', value: m.profile.postalCode }))),
       el('label', {}, 'Job title', el('input', { name: 'title', maxlength: 60, autocomplete: 'off', value: m.title ?? '' })),
       showPay && el('div', { class: 'pay-row' },
         el('label', {}, 'Pay', el('input', { name: 'pay', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', disabled: !payEdit, value: m.pay ? (m.pay.amountCents / 100).toFixed(2) : '' })),
-        el('label', {}, 'Per', el('select', { name: 'per', disabled: !payEdit }, [['hour', 'Hour'], ['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([v, w]) => el('option', { value: v, selected: v === (m.pay?.per ?? 'hour') }, w))))),
-      el('label', {}, 'Mobile', el('input', { name: 'mobile', type: 'tel', inputmode: 'tel', maxlength: 40, autocomplete: 'off', value: m.mobile ?? '' })),
+        // Hours in a day (0079): appears only when the pay is per day.
+        el('label', {}, 'Per', el('select', { name: 'per', disabled: !payEdit, onchange: (e) => { e.target.form.querySelector('.hours-day').hidden = e.target.value !== 'day'; } }, [['hour', 'Hour'], ['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([v, w]) => el('option', { value: v, selected: v === (m.pay?.per ?? 'hour') }, w)))),
+        el('label', { class: 'hours-day', hidden: (m.pay?.per ?? 'hour') !== 'day' }, 'Hours in a day', el('input', { name: 'hours', inputmode: 'decimal', autocomplete: 'off', placeholder: '8', disabled: !payEdit, value: m.pay?.hoursPerDay ?? '' }))),
       el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'smsOk', checked: m.smsOk === true }), 'Text alerts'),
       buttons(redraw));
     // Owner reset (as Tobi's): for someone locked out because their number changed.

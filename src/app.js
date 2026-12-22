@@ -541,7 +541,9 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
 
   // --- Members and invitations ---------------------------------------------
 
-  app.get('/api/members', tenant('members.view', async (c, tx, ctx) => members.withPay(tx, ctx, await members.listMembers(tx))));
+  app.get('/api/members', tenant('members.view', async (c, tx, ctx) => members.withProfile(tx, ctx, await members.withPay(tx, ctx, await members.listMembers(tx)))));
+  // Date of birth and address (0079): people who manage the team only.
+  app.put('/api/members/:id/profile', tenant('members.manage', async (c, tx, ctx) => members.setMemberProfile(tx, ctx, idParam(c, 'member_not_found'), await jsonBody(c))));
   // A member's pay (migration 0076): people who may change money and manage the team.
   app.put('/api/members/:id/pay', tenant('financials.edit', async (c, tx, ctx) => {
     if (!ctx.permissions.includes('members.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');

@@ -6,7 +6,11 @@
 //
 // Configuration, set on the Worker (never committed):
 //   DATABASE_URL       secret  Neon connection string for the table-owning role
-//   WORKOS_API_KEY     secret  WorkOS API key
+//   WORKOS_API_KEY     secret  WorkOS API key (the staging environment's)
+//   WORKOS_PRODUCTION_API_KEY    secret  the WorkOS production environment's API key. Used, with
+//   WORKOS_PRODUCTION_CLIENT_ID  var     the production client id (wrangler.jsonc), only once BOTH are set: the move
+//                              from staging (owner, 2026-12-22) then happens in one publish, with no moment where a key
+//                              and a client id from different environments are paired, and removing the var goes back.
 //   WORKOS_CLIENT_ID   var     WorkOS client id (a public identifier, not a secret; set in wrangler.jsonc).
 //                              Settings are changed here or with Wrangler, never in the Cloudflare dashboard: a
 //                              dashboard edit on 2026-12-07 put an old copy of the code live and dropped ten secrets.
@@ -75,7 +79,10 @@ export default {
     if (!env.DATABASE_URL) return new Response('Tectura is not configured.', { status: 503 });
     const db = poolDb(new Pool({ connectionString: env.DATABASE_URL }));
     try {
-      const workos = createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
+      const production = Boolean(env.WORKOS_PRODUCTION_API_KEY && env.WORKOS_PRODUCTION_CLIENT_ID);
+      const workos = production
+        ? createWorkos({ apiKey: env.WORKOS_PRODUCTION_API_KEY, clientId: env.WORKOS_PRODUCTION_CLIENT_ID })
+        : createWorkos({ apiKey: env.WORKOS_API_KEY, clientId: env.WORKOS_CLIENT_ID });
       const textCodes = createTextCodes(env);
       const auth = createAuth({ db, workos, textCodes });
       const app = createApp({ db, resolveSession: auth.resolveSession, auth, textCodes, mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), files: r2Storage(env.FILES), connectors: createConnectors(env), reader: createReader(env), texter: createTexter(env), openSignup: env.OPEN_SIGNUP === '1', plaid: createPlaid(env), resendWebhookSecret: env.RESEND_WEBHOOK_SECRET ?? '', invoiceLinkKey: env.CONNECTIONS_KEY ?? '', twilioAuthToken: env.TWILIO_AUTH_TOKEN ?? '' });

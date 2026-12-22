@@ -53,6 +53,7 @@ import * as sms from './services/sms.js';
 import * as crewcheck from './services/crewcheck.js';
 import * as subpay from './services/subpay.js';
 import * as calendar from './services/calendar.js';
+import * as bankAccounts from './services/bankaccounts.js';
 import * as companyInvites from './services/company-invites.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
@@ -539,7 +540,12 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
 
   // --- Members and invitations ---------------------------------------------
 
-  app.get('/api/members', tenant('members.view', (c, tx) => members.listMembers(tx)));
+  app.get('/api/members', tenant('members.view', async (c, tx, ctx) => members.withPay(tx, ctx, await members.listMembers(tx))));
+  // A member's pay (migration 0076): people who may change money and manage the team.
+  app.put('/api/members/:id/pay', tenant('financials.edit', async (c, tx, ctx) => {
+    if (!ctx.permissions.includes('members.manage')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    return members.setMemberPay(tx, ctx, idParam(c, 'member_not_found'), await jsonBody(c));
+  }));
   app.get('/api/members/:id/jobs', tenant('members.manage', (c, tx) => members.memberJobs(tx, idParam(c, 'member_not_found'))));
   // Text alerts: which ones the company has on (owner and office), and the texts sent about a job.
   app.get('/api/settings/texts', tenant('settings.manage', (c, tx) => sms.getAlerts(tx, texter)));
@@ -1768,6 +1774,14 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.get('/api/projects/:id/quickbooks', tenant('financials.view', (c, tx) => quickbooks.jobView(tx, idParam(c, 'project_not_found'))));
   // Reconcile (src/services/reconcile.js): statements against QuickBooks and the
   // check register. Money throughout: seen with financials.view, changed with financials.edit.
+  // Money > Statement > Accounts (src/services/bankaccounts.js): each account's balance from the bank and every line.
+  app.get('/api/bank-accounts', async (c) => {
+    const ctx = await tenantContext(c);
+    if (!ctx.permissions.includes('financials.view')) throw new HttpError(403, 'forbidden', 'Your role does not allow this.');
+    const accounts = await withTenant(db, ctx, (tx) => bankAccounts.listAccounts(tx));
+    return noStore(c, await bankAccounts.addBalances(accounts, ctx, { db, plaid, connectors }));
+  });
+  app.get('/api/bank-accounts/:id/lines', tenant('financials.view', (c, tx) => bankAccounts.accountLines(tx, c.req.param('id'), { q: c.req.query('q') ?? '', before: c.req.query('before') ?? '' })));
   app.get('/api/reconcile', tenant('financials.view', (c, tx) => reconcile.overview(tx, c.req.query('month'))));
   app.post('/api/reconcile/accounts', tenant('financials.edit', async (c, tx, ctx) => reconcile.addAccount(tx, ctx, await jsonBody(c))));
   app.post('/api/reconcile/statements', tenant('financials.edit', async (c, tx, ctx) => reconcile.addStatement(tx, ctx, await jsonBody(c))));

@@ -53,6 +53,36 @@ export async function listMembers(tx) {
 }
 
 /**
+ * Pay for the Team table (migration 0076), added to listMembers' rows for money people only: row-level security
+ * returns nothing to others, and the field is left off rather than shown empty. pay: { amountCents, per } or null.
+ */
+export async function withPay(tx, ctx, rows) {
+  if (!(ctx.permissions ?? []).includes('financials.view')) return rows;
+  const pay = new Map((await tx.query('SELECT membership_id AS id, amount_cents::float8 AS "amountCents", per FROM member_pay')).rows.map((r) => [r.id, { amountCents: r.amountCents, per: r.per }]));
+  return rows.map((r) => ({ ...r, pay: pay.get(r.id) ?? null }));
+}
+
+const PAY_PER = ['hour', 'day', 'week', 'month', 'year'];
+/** Sets or clears (amountCents null) a member's pay. Money editors only (route and row-level security). */
+export async function setMemberPay(tx, ctx, membershipId, { amountCents, per = 'hour' } = {}) {
+  if (!(await tx.query('SELECT 1 FROM memberships WHERE id = $1', [membershipId])).rows.length) throw new HttpError(404, 'member_not_found');
+  if (amountCents === null || amountCents === undefined || amountCents === '') {
+    await tx.query('DELETE FROM member_pay WHERE membership_id = $1', [membershipId]);
+    return { pay: null };
+  }
+  if (!Number.isInteger(amountCents) || amountCents < 0 || amountCents > 100000000000) throw new HttpError(400, 'invalid_pay', 'Enter the pay in dollars.');
+  if (!PAY_PER.includes(per)) throw new HttpError(400, 'invalid_pay', 'Choose per hour, day, week, month or year.');
+  await tx.query(
+    `INSERT INTO member_pay (membership_id, company_id, amount_cents, per) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (membership_id) DO UPDATE SET amount_cents = EXCLUDED.amount_cents, per = EXCLUDED.per, updated_at = now()`,
+    [membershipId, ctx.companyId, amountCents, per],
+  );
+  // The fact of a change, not the amount: the activity log is read by more people than money is.
+  await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'member.pay_changed', target: membershipId, detail: {} });
+  return { pay: { amountCents, per } };
+}
+
+/**
  * The jobs one member is on the crew of (project_assignments), for their page on Team. Read with the asker's own
  * access: row-level security keeps it to this company, and the route needs members.manage.
  */

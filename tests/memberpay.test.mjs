@@ -1,0 +1,42 @@
+// tests/memberpay.test.mjs
+// Team pay (migration 0076, src/services/members.js withPay / setMemberPay): money people see each member's pay on
+// GET /api/members, nobody else receives it at all, only money editors who manage the team change it, and the
+// activity log records the change without the amount; and the Clients list's contract price and collected. Run with
+// `npm test`.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb, testApp, person } from './helpers.mjs';
+
+test('Team pay: seen and changed by money people only; Clients list totals', async () => {
+  const db = await freshDb();
+  const { call } = testApp(db, { alice: person('alice'), carl: person('carl'), bob: person('bob') });
+  await call('alice', 'POST', '/api/signup', { companyName: 'Alpha Builders' });
+  await call('bob', 'POST', '/api/signup', { companyName: 'Beta Construction' });
+  const inv = (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email: 'carl@example.com', role: 'crew' })).body;
+  await call('carl', 'POST', '/api/invitations/accept', { token: inv.token });
+  const carl = (await call('alice', 'GET', '/api/members')).body.find((m) => m.email === 'carl@example.com');
+  assert.equal(carl.pay, null, 'no pay yet, but the field is there for the owner');
+
+  assert.equal((await call('alice', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 3250, per: 'hour' })).status, 200);
+  assert.deepEqual((await call('alice', 'GET', '/api/members')).body.find((m) => m.id === carl.id).pay, { amountCents: 3250, per: 'hour' });
+  const crewView = (await call('carl', 'GET', '/api/members')).body;
+  assert.ok(crewView.every((m) => !('pay' in m)), 'crew never receive pay');
+  assert.equal((await call('carl', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 999999, per: 'hour' })).status, 403);
+  assert.equal((await call('bob', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 1, per: 'hour' })).status, 404, 'another company');
+  assert.equal((await call('alice', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 12.5, per: 'hour' })).status, 400);
+  assert.equal((await call('alice', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: 100, per: 'fortnight' })).status, 400);
+  const logged = (await db.query("SELECT detail FROM audit_log WHERE action = 'member.pay_changed'")).rows;
+  assert.equal(logged.length, 1);
+  assert.equal(JSON.stringify(logged[0].detail).includes('3250'), false, 'no amount in the log');
+  await call('alice', 'PUT', `/api/members/${carl.id}/pay`, { amountCents: null });
+  assert.equal((await call('alice', 'GET', '/api/members')).body.find((m) => m.id === carl.id).pay, null, 'cleared');
+
+  // Clients: address, contract price and collected (money people only).
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'UPS 6626', clientName: 'UPS Group' })).body;
+  const client = (await call('alice', 'GET', '/api/clients')).body.find((c) => c.name === 'UPS Group');
+  await call('alice', 'PATCH', `/api/clients/${client.id}`, { addressLine: '1 Main St', city: 'Yuma', region: 'AZ', postalCode: '85364' });
+  const row = (await call('alice', 'GET', '/api/clients')).body.find((c) => c.id === client.id);
+  assert.deepEqual([row.address, row.contractCents, row.collectedCents], ['1 Main St, Yuma, AZ 85364', 0, 0]);
+  assert.ok(job.id);
+});

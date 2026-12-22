@@ -7,11 +7,13 @@
 // sent, a payment is recorded) and once a day from src/worker.js for the
 // alerts that depend on the calendar. Settings, Team, the client form and a
 // job's "Texts sent" card (public/app.js) show and change what is used here.
-// Reads/writes: sms_log, memberships.sms_ok, clients.sms_ok. Reads:
+// Reads/writes: sms_log, memberships.sms_ok, clients.sms_ok, subs.sms_ok (0077). Reads:
 // companies (name, sms_alerts), projects, project_assignments, memberships,
 // clients, project_tasks, invoices. Schema and rules: 0041_text_alerts.sql.
 //
 // Rules:
+//   * Subcontractors count as the team (owner, 2026-12-22): every crew alert also goes to the subs with a
+//     subcontract on the job (or the subIds given, as at an award), at the sub's phone, when their switch is on.
 //   * A text goes only to someone with a mobile number on file whose texting
 //     switch is on (their agreement), and only for alerts the company has on.
 //   * Each alert goes out once per person and occasion (sms_log.dedupe_key).
@@ -130,7 +132,7 @@ const isOn = (alerts, kind) => alerts?.[kind] !== false;
  * (a date, an invoice number); the same alert, person and occasion is sent
  * once. Never throws. @returns how many texts were handed to Twilio
  */
-export async function notify({ db, texter }, companyId, kind, { projectId, userIds = [], values = {}, occasion = '' }) {
+export async function notify({ db, texter }, companyId, kind, { projectId, userIds = [], subIds = null, values = {}, occasion = '' }) {
   const alert = ALERTS[kind];
   if (!alert || !texter?.configured || !companyId || !projectId) return 0;
   try {
@@ -146,7 +148,13 @@ export async function notify({ db, texter }, companyId, kind, { projectId, userI
            FROM memberships m JOIN users u ON u.id = m.user_id
           WHERE m.company_id = $1 AND m.user_id = ANY($2::uuid[]) AND m.status = 'active' AND m.sms_ok AND m.mobile <> ''`,
         [companyId, userIds],
-      ))).rows
+      ))).rows.concat((await withSystem(db, (sys) => sys.query(
+        // The job's subs: those named, or every sub with a subcontract on it.
+        `SELECT s.id, COALESCE(NULLIF(s.contact_name, ''), s.name) AS name, s.phone AS mobile, 'sub' AS kind
+           FROM subs s WHERE s.company_id = $1 AND NOT s.archived AND s.sms_ok AND s.phone <> ''
+            AND (CASE WHEN $3::uuid[] IS NULL THEN EXISTS (SELECT 1 FROM subcontracts c WHERE c.sub_id = s.id AND c.project_id = $2) ELSE s.id = ANY($3::uuid[]) END)`,
+        [companyId, projectId, subIds],
+      ))).rows)
       : (await withSystem(db, (sys) => sys.query(
         // The client's mobile, or its main phone when no separate mobile was given.
         `SELECT id, name, COALESCE(NULLIF(mobile, ''), phone) AS mobile FROM clients WHERE id = $1 AND company_id = $2 AND sms_ok AND archived_at IS NULL`,
@@ -164,7 +172,7 @@ export async function notify({ db, texter }, companyId, kind, { projectId, userI
         const row = (await sys.query(
           `INSERT INTO sms_log (company_id, project_id, kind, recipient_kind, recipient_id, recipient_name, to_last4, dedupe_key)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (company_id, dedupe_key) DO NOTHING RETURNING id`,
-          [companyId, projectId, kind, alert.to, person.id, String(person.name ?? '').slice(0, 200), to.slice(-4), key],
+          [companyId, projectId, kind, person.kind ?? alert.to, person.id, String(person.name ?? '').slice(0, 200), to.slice(-4), key],
         )).rows[0];
         return row ? { id: row.id, first } : null;
       });
@@ -176,7 +184,7 @@ export async function notify({ db, texter }, companyId, kind, { projectId, userI
         await sys.query('UPDATE sms_log SET status = $2, error_code = $3 WHERE id = $1', [claimed.id, result.ok ? 'sent' : 'failed', result.ok ? '' : result.code]);
         // The person opted out with the texting service (Twilio's 21610 after a STOP reply; a Brevo
         // refusal that names a blacklisted or unsubscribed number). Their switch goes off so nothing more is tried.
-        if (result.code === '21610' || /blacklist|unsubscrib/i.test(result.code)) await sys.query(alert.to === 'crew' ? 'UPDATE memberships SET sms_ok = false WHERE company_id = $1 AND user_id = $2' : 'UPDATE clients SET sms_ok = false WHERE company_id = $1 AND id = $2', [companyId, person.id]);
+        if (result.code === '21610' || /blacklist|unsubscrib/i.test(result.code)) await sys.query(person.kind === 'sub' ? 'UPDATE subs SET sms_ok = false WHERE company_id = $1 AND id = $2' : alert.to === 'crew' ? 'UPDATE memberships SET sms_ok = false WHERE company_id = $1 AND user_id = $2' : 'UPDATE clients SET sms_ok = false WHERE company_id = $1 AND id = $2', [companyId, person.id]);
       });
       if (result.ok) sent += 1;
     }

@@ -19,7 +19,7 @@ const invalid = (message) => new HttpError(400, 'invalid_sub', message);
 const text = (value, max) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
 const COLUMNS = `s.id, s.name, s.trades, s.contact_name AS "contactName", s.email, s.phone, s.license, to_char(s.coi_expires, 'YYYY-MM-DD') AS "coiExpires",
-  s.preferred, s.notes, s.archived,
+  s.preferred, s.notes, s.archived, s.sms_ok AS "smsOk",
   (SELECT count(*)::int FROM bid_invites i WHERE i.sub_id = s.id AND i.submitted_at IS NOT NULL) AS "bidsIn",
   (SELECT count(DISTINCT c.package_id)::int FROM subcontracts c WHERE c.sub_id = s.id) AS "bidsWon",
   (SELECT count(DISTINCT c.project_id)::int FROM subcontracts c WHERE c.sub_id = s.id) AS jobs,
@@ -53,6 +53,8 @@ function readSub(input) {
     license: text(input?.license, 60),
     coiExpires: input?.coiExpires || null,
     preferred: input?.preferred === true,
+    // Text alerts (0077): the sub agreed to take the team's texts at the phone above.
+    smsOk: input?.smsOk === true,
     notes: typeof input?.notes === 'string' ? input.notes.trim().slice(0, 1000) : '',
   };
   if (!s.name) throw invalid('Enter the company name.');
@@ -70,8 +72,8 @@ const duplicate = (err) => {
 export async function createSub(tx, ctx, input) {
   const s = readSub(input);
   const id = (await tx.query(
-    `INSERT INTO subs (company_id, name, trades, contact_name, email, phone, license, coi_expires, preferred, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-    [ctx.companyId, s.name, s.trades, s.contactName, s.email, s.phone, s.license, s.coiExpires, s.preferred, s.notes],
+    `INSERT INTO subs (company_id, name, trades, contact_name, email, phone, license, coi_expires, preferred, notes, sms_ok) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+    [ctx.companyId, s.name, s.trades, s.contactName, s.email, s.phone, s.license, s.coiExpires, s.preferred, s.notes, s.smsOk],
   ).catch(duplicate)).rows[0].id;
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'sub.created', target: s.name });
   return getSub(tx, id);
@@ -80,8 +82,8 @@ export async function createSub(tx, ctx, input) {
 export async function updateSub(tx, ctx, id, input) {
   const s = readSub(input);
   const saved = await tx.query(
-    `UPDATE subs SET name = $1, trades = $2, contact_name = $3, email = $4, phone = $5, license = $6, coi_expires = $7, preferred = $8, notes = $9 WHERE id = $10 RETURNING id`,
-    [s.name, s.trades, s.contactName, s.email, s.phone, s.license, s.coiExpires, s.preferred, s.notes, id],
+    `UPDATE subs SET name = $1, trades = $2, contact_name = $3, email = $4, phone = $5, license = $6, coi_expires = $7, preferred = $8, notes = $9, sms_ok = $11 WHERE id = $10 RETURNING id`,
+    [s.name, s.trades, s.contactName, s.email, s.phone, s.license, s.coiExpires, s.preferred, s.notes, id, s.smsOk],
   ).catch(duplicate);
   if (saved.rows.length === 0) throw new HttpError(404, 'sub_not_found');
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'sub.updated', target: s.name });

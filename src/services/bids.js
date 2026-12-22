@@ -405,11 +405,11 @@ export async function award(tx, ctx, packageId, input) {
       [ctx.companyId, p.projectId, packageId, bidder.subId, keys, amount, ctx.userId],
     )).rows[0].id;
     if (hasEstimate) await addLine(tx, ctx, p.projectId, { category: p.trade, item: `${p.trade}: ${bidder.name}`.slice(0, 200), bidCents: amount, source: 'sub', comment: keys.length < lv.items.length ? lv.items.filter((it) => keys.includes(it.key)).map((it) => it.name).join(', ').slice(0, 300) : '' });
-    made.push({ id, subName: bidder.name, amountCents: amount, itemKeys: keys });
+    made.push({ id, subId: bidder.subId, subName: bidder.name, amountCents: amount, itemKeys: keys });
   }
   await tx.query("UPDATE bid_packages SET status = 'awarded' WHERE id = $1", [packageId]);
   await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'bid.awarded', target: `${p.jobName}: ${p.trade} · ${made.map((m) => m.subName).join(', ')}` });
-  return { subcontracts: made };
+  return { projectId: p.projectId, subcontracts: made };
 }
 
 // --- Subcontracts ------------------------------------------------------------------------------------------------

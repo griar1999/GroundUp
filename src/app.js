@@ -912,7 +912,7 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     if (!UUID.test(c.req.param('userId'))) throw new HttpError(404, 'member_not_found');
     await projects.assign(tx, ctx, idParam(c, 'project_not_found'), c.req.param('userId'));
     // After the save: the person put on the job is told by text (when they take texts).
-    c.set('after', () => text(ctx.companyId, 'crew_assigned', { projectId: c.req.param('id'), userIds: [c.req.param('userId')] }));
+    c.set('after', () => text(ctx.companyId, 'crew_assigned', { projectId: c.req.param('id'), userIds: [c.req.param('userId')], subIds: [] }));
   }));
 
   app.delete('/api/projects/:id/crew/:userId', tenant('projects.edit', async (c, tx, ctx) => {
@@ -1450,7 +1450,12 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
   app.put('/api/bid-packages/:id', tenant('financials.edit', async (c, tx, ctx) => bids.updatePackage(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c))));
   app.delete('/api/bid-packages/:id', tenant('financials.edit', (c, tx, ctx) => bids.deletePackage(tx, ctx, idParam(c, 'bid_package_not_found'))));
   app.get('/api/bid-packages/:id/level', tenant('financials.view', (c, tx) => bids.level(tx, idParam(c, 'bid_package_not_found'))));
-  app.post('/api/bid-packages/:id/award', tenant('financials.edit', async (c, tx, ctx) => bids.award(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c))));
+  app.post('/api/bid-packages/:id/award', tenant('financials.edit', async (c, tx, ctx) => {
+    const out = await bids.award(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c));
+    // After the save: the awarded subs are told they're on the job by text (when they take texts, 0077).
+    c.set('after', () => text(ctx.companyId, 'crew_assigned', { projectId: out.projectId, subIds: out.subcontracts.map((m) => m.subId) }));
+    return out;
+  }));
   // Invites: the links are e-mailed once saved; each sub without an e-mail gets its link back to copy.
   app.post('/api/bid-packages/:id/invites', outboundCapped(async (c) => { const b = await c.req.json().catch(() => ({})); return Array.isArray(b?.subIds) ? Math.min(b.subIds.length, 30) : 1; }, tenantThen('financials.edit', async (c, tx, ctx) => bids.invite(tx, ctx, idParam(c, 'bid_package_not_found'), await jsonBody(c)), async (c, ctx, saved) => {
     let sent = 0;

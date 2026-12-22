@@ -449,6 +449,9 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         if (!tokens.refresh_token) throw new HttpError(502, 'connection_failed', 'Google did not allow Tectura to stay connected. Try again.');
         // The person may untick the mailbox on Google's screen; without it there is nothing to read.
         if (!String(tokens.scope ?? '').includes('gmail.readonly')) throw new HttpError(502, 'connection_failed', 'Gmail was not allowed on Google’s screen. Try again and tick the box for e-mail.');
+        // Sending (Tectura's invitations and sign-in codes, and replies written in Tectura) needs its own box on Google's
+        // screen; a mailbox connected without it reads mail but every send is refused (owner, 2026-12-22).
+        if (!String(tokens.scope ?? '').split(' ').includes('https://www.googleapis.com/auth/gmail.send')) throw new HttpError(502, 'connection_failed', 'Sending e-mail was not allowed on Google’s screen. Connect again and tick every box, including “Send email on your behalf”.');
         const who = await fetchFn('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tokens.access_token}` } });
         const account = who.ok ? await who.json() : {};
         return { tokens: { accessToken: tokens.access_token, refreshToken: tokens.refresh_token }, accountLabel: account.email || 'Gmail account' };

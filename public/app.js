@@ -1569,6 +1569,7 @@ const SVG = 'http://www.w3.org/2000/svg';
 const ICONS = {
   pencil: 'M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4',
   lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
+  unlock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2',
   shield: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4',
   plus: 'M12 5v14M5 12h14',
   filter: 'M4 6h16M7 12h10M10 18h4',
@@ -8851,6 +8852,8 @@ function filesCard(o) {
 const fileView = {};
 // Per job: its linked Dropbox folder read live, by sub-folder ('' the top): null while reading, then the browse answer.
 const dropboxLive = {};
+// Per job: its locked folders as the server gave them ({ canLock, list, read }).
+const folderLocks = {};
 
 /** A small coloured tag. Its colour is set through the style object: the live site allows no style attributes. */
 function labelTag(label, attrs = {}) {
@@ -9119,7 +9122,10 @@ function fileThumb(file) {
 function jobFilesCard(me, job, files, documents, labels, reload) {
   const can = (p) => me.current.permissions.includes(p);
   // dir: the sub-folder of the job's Dropbox folder being looked at ('' the top), as "Permits/Rev 1".
-  const view = (fileView[job.id] ??= { label: '', q: '', dir: '' });
+  // picking: the paper airplane's tick mode; picked: the ticked file ids, kept while moving between folders.
+  const view = (fileView[job.id] ??= { label: '', q: '', dir: '', picking: false, picked: new Set() });
+  view.picked ??= new Set();
+  for (const id of [...view.picked]) if (!files.some((f) => f.id === id)) view.picked.delete(id);
   const byId = new Map(labels.map((l) => [l.id, l]));
   // Signed contracts and change orders are already kept by Documents; they are listed here, not copied.
   const contractsLabel = labels.find((l) => l.legacyFolder === 'contracts');
@@ -9149,6 +9155,22 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     api('GET', `/api/dropbox/browse?path=${encodeURIComponent(dir ? `${job.dropboxFolder}/${dir}` : job.dropboxFolder)}`)
       .then((out) => { live.set(dir, out); draw(); }, () => live.set(dir, { folders: [], files: [] }));
   };
+  // Locked folders (0082): read once per visit; owner and office get canLock and the list, everyone else nothing (the
+  // server leaves locked folders and files out for them). A lock covers its sub-folders.
+  const locks = (folderLocks[job.id] ??= { canLock: false, list: [], read: false });
+  if (!locks.read && job.dropboxFolder) {
+    locks.read = true;
+    api('GET', `/api/projects/${job.id}/folder-locks`, undefined, { fresh: true }).then((out) => { locks.canLock = out.canLock; locks.list = out.locks; draw(); }, () => {});
+  }
+  const lockOf = (path) => { const k = path.toLowerCase(); return locks.list.find((l) => k === l || k.startsWith(`${l}/`)); };
+  const toggleLock = async (path) => {
+    try {
+      const out = await api('PUT', `/api/projects/${job.id}/folder-locks`, { folder: path, locked: !locks.list.includes(path.toLowerCase()) });
+      locks.list = out.locks;
+      toast(locks.list.includes(path.toLowerCase()) ? `${path.split('/').pop()} locked: owners and office only` : `${path.split('/').pop()} unlocked`);
+      draw();
+    } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+  };
   const known = new Set(files.map((f) => (f.dropboxPath ?? '').toLowerCase()).filter(Boolean));
   const bringIn = async (d) => {
     try {
@@ -9171,7 +9193,17 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   const mayRemove = (f) => (f.access === 'money' ? can('financials.edit') : can('projects.edit'));
   const count = (id) => all.filter((f) => f.labelIds.includes(id)).length;
 
+  // Tick mode: a tap ticks a file instead of opening it. Signed documents (links to Documents) cannot be ticked.
+  const pickable = (f) => Boolean(f.id && !f.href);
+  const tickBox = (file) => el('span', { class: `fl-tick${view.picked.has(file.id) ? ' on' : ''}`, 'aria-hidden': 'true' }, view.picked.has(file.id) && icon('check'));
+  const togglePick = (file) => { if (view.picked.has(file.id)) view.picked.delete(file.id); else view.picked.add(file.id); draw(); };
   const row = (file) => {
+    if (view.picking && pickable(file)) {
+      return el('li', {}, el('button', { type: 'button', class: 'line fl-folder fl-pick', 'aria-pressed': String(view.picked.has(file.id)), onclick: () => togglePick(file) },
+        tickBox(file),
+        el('span', { class: `file-icon ${file.mime === 'application/pdf' ? 'pdf' : file.mime?.startsWith('image/') ? 'img' : ''}`.trim() }, icon('file')),
+        el('div', { class: 'what' }, el('b', { class: 'wrap' }, file.fileName), el('span', {}, [file.addedOn && day(file.addedOn), file.addedBy].filter(Boolean).join(' · ')))));
+    }
     const tags = file.labelIds.map((id) => byId.get(id)).filter(Boolean);
     const relabel = mayRelabel(file) ? () => labelSheet(file, labels, can('settings.manage'), reload) : null;
     const meta = el('span', { class: 'fl-meta' },
@@ -9218,6 +9250,11 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   const tile = (file, photos) => {
     const more = (mayRelabel(file) || mayRemove(file)) && iconButton('more', `More for ${file.fileName}`, { class: 'ph-more', onclick: (e) => { e.stopPropagation(); photoSheet(file); } });
     const open = () => openGallery(photos, photos.indexOf(file), { caption: photoWords, onMore: (mayRelabel(file) || mayRemove(file)) ? photoSheet : null });
+    if (view.picking) {
+      return el('li', { class: `ph-tile${view.picked.has(file.id) ? ' picked' : ''}` },
+        el('button', { type: 'button', class: 'ph-open', 'aria-pressed': String(view.picked.has(file.id)), 'aria-label': `Tick ${file.fileName}`, onclick: () => togglePick(file) }, fileThumb(file)),
+        tickBox(file));
+    }
     return el('li', { class: 'ph-tile' },
       el('button', { type: 'button', class: 'ph-open', 'aria-label': `Open ${file.fileName}`, onclick: open }, fileThumb(file)),
       more);
@@ -9238,9 +9275,14 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   // sub-folders included.
   const folderRow = (path) => {
     const n = all.filter((f) => f.dir === path || f.dir.startsWith(`${path}/`)).length;
-    return el('li', {}, el('button', { type: 'button', class: 'line fl-folder', onclick: () => { view.dir = path; draw(); } },
-      el('span', { class: 'file-icon folder' }, icon('folder')),
-      el('div', { class: 'what' }, el('b', { class: 'wrap' }, path.split('/').pop()), el('span', {}, `${n} ${n === 1 ? 'file' : 'files'}`))));
+    const lock = lockOf(path);
+    const own = lock === path.toLowerCase();
+    return el('li', { class: 'fl-frow' },
+      el('button', { type: 'button', class: 'line fl-folder', onclick: () => { view.dir = path; draw(); } },
+        el('span', { class: 'file-icon folder' }, icon('folder')),
+        el('div', { class: 'what' }, el('b', { class: 'wrap' }, path.split('/').pop(), lock && el('span', { class: 'fl-office' }, icon('lock'), 'Office only')), el('span', {}, `${n} ${n === 1 ? 'file' : 'files'}`))),
+      // Inside a locked folder the lock belongs to the folder above, so only that one has the button.
+      locks.canLock && (own || !lock) && iconButton(own ? 'lock' : 'unlock', own ? `Unlock ${path.split('/').pop()}` : `Lock ${path.split('/').pop()}: owners and office only`, { class: own ? 'fl-lock on' : 'fl-lock', 'aria-pressed': String(own), onclick: () => toggleLock(path) }));
   };
   const crumbs = () => {
     const parts = view.dir.split('/');
@@ -9251,8 +9293,12 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
         : el('button', { type: 'button', class: 'link', onclick: () => { view.dir = parts.slice(0, i + 1).join('/'); draw(); } }, name)]));
   };
   const search = el('input', { type: 'search', 'aria-label': 'Search files', value: view.q, oninput: () => { view.q = search.value; draw(); } });
+  // The paper airplane (owner, 2026-12-22): ticks files to e-mail them or move them into a folder. People who run jobs.
+  const plane = can('projects.edit') && iconButton('send', 'Tick files to send or move', { class: 'files-send', 'aria-pressed': String(view.picking), onclick: () => { view.picking = !view.picking; if (!view.picking) view.picked.clear(); draw(); } });
   const slot = el('span', { class: 'filter-slot' });
   const draw = () => {
+    drawBar();
+    plane?.setAttribute('aria-pressed', String(view.picking));
     if (view.label && !byId.has(view.label)) view.label = '';
     const q = view.q.trim().toLowerCase();
     const inLabel = view.label ? all.filter((f) => f.labelIds.includes(view.label)) : all;
@@ -9277,10 +9323,73 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     list.replaceChildren(...[
       view.dir && el('li', {}, crumbs()),
       subs.length > 0 && el('li', {}, el('ul', { class: 'lines', 'aria-label': 'Folders' }, subs.map(folderRow))),
+      // Files at the top that are not in any folder yet (added in Tectura): Move to folder files them.
+      !view.dir && here.length > 0 && job.dropboxFolder && subs.length > 0 && el('li', {}, el('small', { class: 'jc-lab fl-loose' }, `Not in a folder · ${here.length}`)),
       ...groups(here),
       waiting.length > 0 && el('li', { class: 'fl-day' }, el('small', { class: 'jc-lab' }, 'In Dropbox, not brought in yet'), el('ul', { class: 'lines' }, waiting.map(waitingRow))),
       !subs.length && !here.length && !waiting.length && el('li', { class: 'meta' }, now === null ? 'Reading Dropbox…' : 'This folder is empty.'),
     ].filter(Boolean));
+  };
+  // The bar under a ticking list: how many are ticked, Move to folder and Send (drawn with the list).
+  const bar = el('div', { class: 'fl-bar', hidden: true, role: 'region', 'aria-label': 'Ticked files' });
+  const pickedFiles = () => files.filter((f) => view.picked.has(f.id));
+  const stopPicking = () => { view.picking = false; view.picked.clear(); draw(); };
+  const drawBar = () => {
+    bar.hidden = !view.picking;
+    if (!view.picking) return bar.replaceChildren();
+    const n = view.picked.size;
+    bar.replaceChildren(
+      iconButton('x', 'Stop ticking files', { class: 'fl-bar-x', onclick: stopPicking }),
+      el('span', { class: 'fl-bar-n', 'aria-live': 'polite' }, n ? `${n} selected` : 'Tick files to send or move'),
+      job.dropboxFolder && el('button', { type: 'button', class: 'fl-bar-move', disabled: n === 0, onclick: moveSheet }, 'Move to folder'),
+      el('button', { type: 'button', class: 'primary fl-bar-send', disabled: n === 0, onclick: sendPicked }, 'Send', icon('send')),
+    );
+  };
+  // Send: the same Send box as Internal documents, with every ticked file attached (15 MB in all at most).
+  const sendPicked = () => {
+    const chosen = pickedFiles();
+    const bytes = chosen.reduce((t, f) => t + Number(f.sizeBytes ?? 0), 0);
+    if (bytes > 15 * 1024 * 1024) return toast('These files are over 15 MB together, more than an e-mail can carry. Untick some.');
+    mailSheet({
+      title: chosen.length === 1 ? `Send ${chosen[0].fileName}` : `Send ${chosen.length} files`,
+      recipients: '/api/recipients',
+      placeholder: `Please find ${chosen.length === 1 ? chosen[0].fileName : `${chosen.length} files`} for ${job.name}.`,
+      about: el('div', { class: 'fl-sendlist' }, el('ul', {}, chosen.map((f) => el('li', { class: 'wrap' }, f.fileName))),
+        el('p', { class: 'meta' }, `${sizeLabel(bytes)} in all, attached. Each person gets their own e-mail, sent from your Gmail.`)),
+      send: (to, note) => api('POST', `/api/projects/${job.id}/files/send`, { fileIds: chosen.map((f) => f.id), to, note }),
+      onSent: stopPicking,
+    });
+  };
+  // Move to folder: every folder of the job's Dropbox folder seen so far (opened ones and those holding files), and
+  // the top of the job folder. A tap moves the ticked files there.
+  const moveSheet = () => {
+    const paths = new Set();
+    for (const f of all) { const parts = f.dir ? f.dir.split('/') : []; parts.forEach((_, i) => paths.add(parts.slice(0, i + 1).join('/'))); }
+    for (const [dir, out] of live) for (const d of out?.folders ?? []) paths.add(dir ? `${dir}/${d.name}` : d.name);
+    const sorted = [...paths].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+    const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Move to folder' });
+    const go = async (path) => {
+      sheet.close();
+      try {
+        const out = await api('POST', `/api/projects/${job.id}/files/move`, { fileIds: [...view.picked], folder: path });
+        toast(`${out.moved} ${out.moved === 1 ? 'file' : 'files'} moved to ${path ? path.split('/').pop() : 'the job folder'}`);
+        view.picking = false; view.picked.clear(); view.dir = path;
+        live.delete(path);
+        await reload();
+      } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+    };
+    sheet.append(el('div', { class: 'form' },
+      el('b', {}, `Move ${view.picked.size} ${view.picked.size === 1 ? 'file' : 'files'} to`),
+      el('ul', { class: 'lines fl-moveto' },
+        el('li', {}, el('button', { type: 'button', class: 'line fl-folder', onclick: () => go('') }, el('span', { class: 'file-icon folder' }, icon('folder')), el('div', { class: 'what' }, el('b', {}, 'Top of the job folder')))),
+        sorted.map((path) => el('li', {}, el('button', { type: 'button', class: 'line fl-folder', onclick: () => go(path) },
+          el('span', { class: 'file-icon folder' }, icon('folder')),
+          el('div', { class: 'what' }, el('b', { class: 'wrap' }, path.split('/').pop(), lockOf(path) && el('span', { class: 'fl-office' }, icon('lock'), 'Office only')), path.includes('/') && el('span', {}, path.split('/').slice(0, -1).join(' / '))))))),
+      el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+    sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+    sheet.addEventListener('close', () => sheet.remove());
+    document.body.append(sheet);
+    sheet.showModal();
   };
   draw();
 
@@ -9329,10 +9438,11 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
   }
   // The plus sits beside the filter at the top (owner, 2026-12-12), so adding photos never means scrolling past the list.
   return el('section', { class: 'card files-card', 'aria-label': 'Files' },
-    el('div', { class: 'search-wrap' }, search, into() && picker, into() && iconButton('plus', 'Add files', { class: 'files-add', onclick: () => picker.click() }), slot),
+    el('div', { class: 'search-wrap' }, search, plane, into() && picker, into() && iconButton('plus', 'Add files', { class: 'files-add', onclick: () => picker.click() }), slot),
     dropboxLine,
     problem,
-    list);
+    list,
+    bar);
 }
 
 /**
@@ -11829,8 +11939,25 @@ async function internalDocsScreen(me) {
  * The paper airplane: a To box (up to 10 addresses, commas between them) that suggests names and addresses as the last
  * one is typed (GET /api/internal-documents/recipients), an optional message, and Send.
  */
+/** Settings → Internal documents: one document, attached or as a secure link. */
 function sendDocSheet(doc) {
-  const sheet = el('dialog', { class: 'ev-sheet', 'aria-label': `Send ${doc.name}` });
+  mailSheet({
+    title: `Send ${doc.name}`,
+    recipients: '/api/internal-documents/recipients',
+    placeholder: `Please find ${doc.name} from ${session.current.companyName}.`,
+    about: doc.secure ? `Each person gets their own secure link to ${doc.fileName}; it works for 7 days.` : `${doc.fileName} is attached. Each person gets their own e-mail, sent from your Gmail.`,
+    send: (to, note) => api('POST', `/api/internal-documents/${doc.id}/send`, { to, note }),
+  });
+}
+
+/**
+ * The Send box (owner, 2026-12-22): a To field that suggests names and addresses from Tectura and the sender's own
+ * mail as they type (o.recipients answers ?q=), up to 10 addresses with commas between them, and a message. Used by
+ * Internal documents and by a job's Files (several files at once). o: { title, recipients, placeholder, about
+ * (words or an element under the message), send(addresses, note) -> { sent, total }, onSent? }.
+ */
+function mailSheet(o) {
+  const sheet = el('dialog', { class: 'ev-sheet', 'aria-label': o.title });
   const to = el('input', { type: 'text', inputmode: 'email', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', placeholder: 'Start typing a name or address', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'to-matches', 'aria-autocomplete': 'list' });
   const list = el('div', { class: 'cp-list', id: 'to-matches', role: 'listbox', 'aria-label': 'Suggestions', hidden: true });
   const count = el('small', { class: 'meta', 'aria-live': 'polite' });
@@ -11845,7 +11972,7 @@ function sendDocSheet(doc) {
     const last = parts().pop() ?? '';
     if (last.length < 1) return close();
     const ask = ++asked;
-    const found = await api('GET', `/api/internal-documents/recipients?q=${encodeURIComponent(last)}`).catch(() => []);
+    const found = await api('GET', `${o.recipients}?q=${encodeURIComponent(last)}`).catch(() => []);
     if (ask !== asked) return;
     const already = parts().slice(0, -1).map((p) => p.toLowerCase());
     const rows = found.filter((r) => !already.includes(r.email)).map((r) => el('button', { type: 'button', class: 'cp-row', role: 'option', onmousedown: (e) => e.preventDefault(), onclick: () => {
@@ -11860,22 +11987,23 @@ function sendDocSheet(doc) {
   to.addEventListener('input', suggest);
   to.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !list.hidden) { e.stopPropagation(); e.preventDefault(); close(); } });
   to.addEventListener('blur', () => setTimeout(close, 200));
-  const note = el('textarea', { rows: 3, maxlength: 2000, placeholder: `Please find ${doc.name} from ${session.current.companyName}.` });
+  const note = el('textarea', { rows: 3, maxlength: 2000, placeholder: o.placeholder });
   const form = el('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); submitting(form, async () => {
     const addresses = parts().filter(Boolean);
     if (addresses.length === 0) throw new Error('Add at least one e-mail address.');
     if (addresses.length > 10) throw new Error('Send to up to 10 addresses at a time.');
-    const out = await api('POST', `/api/internal-documents/${doc.id}/send`, { to: addresses, note: note.value });
+    const out = await o.send(addresses, note.value);
     sheet.close();
+    o.onSent?.();
     toast(out.sent === out.total ? `Sent to ${out.sent} ${out.sent === 1 ? 'person' : 'people'}` : `Sent to ${out.sent} of ${out.total}; the rest could not be sent`);
   }, problem); } },
     problem,
     el('label', {}, el('span', { class: 'row to-head' }, 'To', count), to),
     list,
     el('label', {}, 'Message (optional)', note),
-    el('p', { class: 'meta' }, doc.secure ? `Each person gets their own secure link to ${doc.fileName}; it works for 7 days.` : `${doc.fileName} is attached. Each person gets their own e-mail, sent from your Gmail.`),
+    typeof o.about === 'string' ? el('p', { class: 'meta' }, o.about) : o.about,
     el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Send'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
-  sheet.append(el('div', { class: 'ev-top' }, iconButton('x', 'Close', { onclick: () => sheet.close() }), el('b', {}, `Send ${doc.name}`), el('span')), el('div', { class: 'ev-body' }, form));
+  sheet.append(el('div', { class: 'ev-top' }, iconButton('x', 'Close', { onclick: () => sheet.close() }), el('b', {}, o.title), el('span')), el('div', { class: 'ev-body' }, form));
   sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
   sheet.addEventListener('close', () => sheet.remove());
   document.body.append(sheet);

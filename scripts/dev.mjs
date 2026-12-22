@@ -198,6 +198,19 @@ const devFetch = async (address, init) => {
     if (!hit) return new Response('{}', { status: 409 });
     return new Response(JSON.stringify({ '.tag': hit.tag, name: hit.path.split('/').at(-1), path_display: hit.path, path_lower: hit.path.toLowerCase(), id: `id:${hit.path.toLowerCase()}` }), { status: 200 });
   }
+  // Files saved or moved into Dropbox (Files > Move to folder, copies of new job files) join the stand-in tree.
+  if (url.includes('content.dropboxapi.com/2/files/upload')) {
+    const to = JSON.parse(init.headers['dropbox-api-arg']).path;
+    DEV_DROPBOX.push({ tag: 'file', path: to, size: 1000 });
+    return new Response(JSON.stringify({ path_display: to, id: `id:${to.toLowerCase()}` }), { status: 200 });
+  }
+  if (url.includes('dropboxapi.com/2/files/move_v2')) {
+    const { from_path: from, to_path: to } = JSON.parse(init.body);
+    const hit = DEV_DROPBOX.find((e) => `id:${e.path.toLowerCase()}` === from.toLowerCase() || e.path.toLowerCase() === from.toLowerCase());
+    if (!hit) return new Response('{}', { status: 409 });
+    hit.path = to;
+    return new Response(JSON.stringify({ metadata: { '.tag': 'file', path_display: to, id: `id:${to.toLowerCase()}` } }), { status: 200 });
+  }
   if (url.includes('content.dropboxapi.com/2/files/download')) return new Response(new TextEncoder().encode('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n'), { status: 200 });
   if (url.includes('userinfo')) return new Response(JSON.stringify({ email: 'dev@example.com' }), { status: 200 });
   if (url.includes('/companyinfo/')) return new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Dev Books, Inc' } }), { status: 200 });

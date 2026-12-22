@@ -2413,6 +2413,36 @@ button.primary, .button.primary, .icon-btn.primary, .pv-btn.primary, .pv-opt.pri
 /* Files: the add button sits in the search box, left of the filter (owner, 2026-12-12). */
 .files-card > .search-wrap > input[type="search"] { padding-right: 96px; }
 .search-wrap .files-add { position: absolute; right: 46px; top: 50%; transform: translateY(-50%); }
+/* Files: the paper airplane, left of the add button; pressed while ticking files (owner, 2026-12-22). */
+.files-card > .search-wrap:has(.files-send) > input[type="search"] { padding-right: 140px; }
+.search-wrap .files-send { position: absolute; right: 90px; top: 50%; transform: translateY(-50%); }
+.search-wrap .files-send[aria-pressed="true"] { background: var(--soft); color: var(--green); }
+/* Folder rows: the folder opens, the lock at the right locks it (owner and office only); "Office only" on locked ones. */
+.fl-frow { display: flex; align-items: center; gap: var(--sp-1); }
+.fl-frow > .fl-folder { flex: 1 1 auto; min-width: 0; }
+.fl-lock { flex: 0 0 auto; color: var(--muted); }
+.fl-lock.on { color: #8a4b00; background: #fff3e0; }
+.fl-office { display: inline-flex; align-items: center; gap: 2px; margin-left: var(--sp-1); padding: 1px 8px; border-radius: 999px; background: #fff3e0; color: #8a4b00; font-size: 12px; font-weight: 700; vertical-align: middle; white-space: nowrap; }
+.fl-office svg { width: 12px; height: 12px; }
+.fl-loose { padding: 0 var(--sp-1); }
+/* Tick mode: a tick box on each row and in a photo's corner; the bar with Move to folder and Send stays in view. */
+.fl-tick { flex: 0 0 auto; width: 24px; height: 24px; border: 2px solid var(--muted); border-radius: 6px; display: grid; place-items: center; color: #fff; background: #fff; }
+.fl-tick.on { background: var(--green); border-color: var(--green); }
+.fl-tick svg { width: 16px; height: 16px; }
+.ph-tile > .fl-tick { position: absolute; top: 6px; left: 6px; pointer-events: none; }
+.ph-tile.picked .ph-open { outline: 3px solid var(--green); outline-offset: -3px; }
+.fl-bar { position: sticky; bottom: var(--sp-2); z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); margin-top: var(--sp-2); padding: var(--sp-1) var(--sp-2); border-radius: 14px; background: #1f2a1f; color: #fff; }
+.fl-bar[hidden] { display: none; }
+/* Phones: clear of the bottom menu (about 68px tall), as the floating buttons are. */
+@media (max-width: 899px) { body:has(.menu) .fl-bar { bottom: calc(76px + env(safe-area-inset-bottom)); } }
+.fl-bar .fl-bar-x { color: #fff; }
+.fl-bar-n { flex: 1 1 auto; font-weight: 600; min-width: 0; }
+.fl-bar button:not(.icon-btn) { min-height: 40px; }
+.fl-bar .fl-bar-move { background: #fff; color: #1f2a1f; border: 0; border-radius: 10px; padding: 0 14px; font: inherit; font-weight: 700; }
+.fl-bar .fl-bar-send { display: inline-flex; align-items: center; gap: 6px; }
+.fl-bar button:disabled { opacity: .5; }
+.fl-sendlist ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; font-size: 14px; max-height: 160px; overflow: auto; }
+.fl-moveto { max-height: 50vh; overflow: auto; }
 /* Files: a day heading, then that day's photos as a grid of squares (three across on a phone) and its other files. */
 .fl-days { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); }
 .fl-day { display: grid; gap: var(--sp-2); }

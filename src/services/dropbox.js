@@ -31,6 +31,7 @@ import { withSystem, withTenant } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
 import { recordAudit } from './audit.js';
 import * as folders from './files.js';
+import { lockFilter, relock } from './jobfiles.js';
 
 const { MAX_FILE_BYTES } = folders;
 // The old folder names, still matched when a sub-folder of a linked job folder names a file's label.
@@ -116,7 +117,7 @@ export async function copyStatus(tx) {
 //   * Only what a job file may be (PDF, photo, Excel, Word, CSV; 25 MB at most) comes in; the rest is skipped and said.
 
 /** The company's Dropbox, signed in afresh, or an error a person can act on. */
-async function openDropbox(db, connectors, companyId) {
+export async function openDropbox(db, connectors, companyId) {
   const app = connectors?.app('dropbox');
   if (!app?.list) throw new HttpError(503, 'dropbox_off', 'Dropbox is not set up for Tectura.');
   const row = (await withSystem(db, (tx) => tx.query(`SELECT id, token_cipher, connected_by FROM connections WHERE company_id = $1 AND provider = 'dropbox' AND user_id IS NULL AND token_cipher IS NOT NULL`, [companyId]))).rows[0];
@@ -155,7 +156,10 @@ const KINDS = /\.(pdf|jpe?g|png|xlsx?|docx?|csv)$/i;
 export async function browse({ db, connectors }, ctx, path) {
   const { app, tokens } = await openDropbox(db, connectors, ctx.companyId);
   const at = folderPath(path);
-  const entries = await listAll(app, tokens, at);
+  // Locked job folders (0082) are left out for people other than owner and office, and cannot be opened by them.
+  const hidden = await lockFilter(db, ctx);
+  if (hidden(at)) throw new HttpError(403, 'forbidden', 'That folder is locked.');
+  const entries = (await listAll(app, tokens, at)).filter((e) => !hidden(e.path));
   const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
   return {
     path: at,
@@ -177,9 +181,11 @@ async function labelFor(tx, companyId, subfolder) {
 }
 
 /** Notes which Dropbox file a job file is, so it is neither brought in again nor copied back. */
-const markFromDropbox = (db, companyId, fileId, entry) => withSystem(db, (tx) => tx.query(
-  'UPDATE files SET dropbox_id = $3, dropbox_path = $4 WHERE id = $1 AND company_id = $2', [fileId, companyId, String(entry.id ?? '').slice(0, 200) || null, String(entry.path ?? '').slice(0, 1000)],
-));
+// With its Dropbox path known, the file is locked at once if it sits in a locked folder (src/services/jobfiles.js).
+const markFromDropbox = (db, companyId, fileId, entry) => withSystem(db, async (tx) => {
+  const { rows } = await tx.query('UPDATE files SET dropbox_id = $3, dropbox_path = $4 WHERE id = $1 AND company_id = $2 RETURNING project_id', [fileId, companyId, String(entry.id ?? '').slice(0, 200) || null, String(entry.path ?? '').slice(0, 1000)]);
+  if (rows[0]?.project_id) await relock(tx, companyId, rows[0].project_id);
+});
 
 /** Is this Dropbox file already a job file of the company (by id or path)? */
 const alreadyIn = async (db, companyId, entry) => (await withSystem(db, (tx) => tx.query(
@@ -193,11 +199,13 @@ const alreadyIn = async (db, companyId, entry) => (await withSystem(db, (tx) => 
 export async function importFiles({ db, connectors, files: store }, ctx, projectId, { chosen, labelIds = [] }) {
   if (!Array.isArray(chosen) || chosen.length === 0 || chosen.length > 50) throw new HttpError(400, 'invalid_files', 'Choose between 1 and 50 files.');
   const { app, tokens } = await openDropbox(db, connectors, ctx.companyId);
+  const hidden = await lockFilter(db, ctx);
   let added = 0;
   const skipped = [];
   for (const c of chosen) {
     const entry = { id: String(c?.id ?? ''), name: String(c?.name ?? '').slice(0, 200), path: String(c?.path ?? '').slice(0, 1000) };
     if (!entry.name || !entry.path.startsWith('/')) { skipped.push({ name: entry.name || 'A file', why: 'not a Dropbox file' }); continue; }
+    if (hidden(entry.path)) { skipped.push({ name: entry.name, why: 'in a locked folder' }); continue; }
     if (!KINDS.test(entry.name)) { skipped.push({ name: entry.name, why: 'not a PDF, photo, Excel, Word or CSV file' }); continue; }
     if (await alreadyIn(db, ctx.companyId, entry)) { skipped.push({ name: entry.name, why: 'already in Tectura' }); continue; }
     const bytes = await app.download(tokens, entry.id || entry.path);
@@ -238,6 +246,7 @@ export async function linkFolder({ db, connectors }, ctx, projectId, path) {
     // Kept by Dropbox's id as well as its path, so the link follows the folder when it is moved or renamed (0081).
     await tx.query('UPDATE projects SET dropbox_folder = $3, dropbox_folder_id = $4, dropbox_cursor = NULL WHERE id = $1 AND company_id = $2', [projectId, ctx.companyId, found ? found.path || at : null, found?.id ? String(found.id).slice(0, 200) : null]);
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: at ? 'dropbox.folder_linked' : 'dropbox.folder_unlinked', target: `${job.name}${at ? `: ${at}` : ''}`.slice(0, 200) });
+    await relock(tx, ctx.companyId, projectId);
   });
   return { folder: found ? found.path || at : null };
 }
@@ -313,6 +322,18 @@ async function currentFolder(db, app, tokens, companyId, projectId) {
       'UPDATE projects SET dropbox_folder = $3, dropbox_folder_id = $4, dropbox_cursor = CASE WHEN dropbox_folder = $3 THEN dropbox_cursor END WHERE id = $1 AND company_id = $2',
       [projectId, companyId, String(now.path).slice(0, 1000), now.id ? String(now.id).slice(0, 200) : job.folderId],
     ));
+    // The job's files keep their place: their Dropbox paths move with the folder, so the Files tab's folders and the
+    // folder locks (0082) still find them.
+    if (now.path !== job.folder) {
+      await withSystem(db, async (tx) => {
+        await tx.query(
+          `UPDATE files SET dropbox_path = $4 || substr(dropbox_path, length($3) + 1)
+            WHERE company_id = $1 AND project_id = $2 AND starts_with(lower(dropbox_path), lower($3) || '/')`,
+          [companyId, projectId, job.folder, String(now.path).slice(0, 1000)],
+        );
+        await relock(tx, companyId, projectId);
+      });
+    }
   }
   return now.path;
 }

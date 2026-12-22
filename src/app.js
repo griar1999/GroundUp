@@ -61,6 +61,7 @@ import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
 import * as quickbooks from './services/quickbooks.js';
 import * as dropbox from './services/dropbox.js';
+import * as jobFiles from './services/jobfiles.js';
 import * as monday from './services/monday.js';
 import * as sheets from './services/sheets.js';
 import * as reconcile from './services/reconcile.js';
@@ -1429,6 +1430,26 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     const out = await dropbox.importFiles(dropboxDeps, ctx, idParam(c, 'project_not_found'), { chosen: body.files, labelIds: Array.isArray(body.labelIds) ? body.labelIds : [] });
     return c.json(out);
   });
+  // A job's Files tab tools (src/services/jobfiles.js): locked folders (owner and office only, checked there and by
+  // row-level security), sending ticked files from the person's own Gmail, and moving them into a Dropbox folder.
+  app.get('/api/projects/:id/folder-locks', async (c) => c.json(await jobFiles.listLocks(db, await tenantContext(c), idParam(c, 'project_not_found'))));
+  app.put('/api/projects/:id/folder-locks', async (c) => {
+    const ctx = await tenantContext(c);
+    const body = await jsonBody(c);
+    return c.json(await jobFiles.setLock(db, ctx, idParam(c, 'project_not_found'), { folder: body.folder, locked: body.locked === true }));
+  });
+  app.post('/api/projects/:id/files/send', async (c) => {
+    const ctx = await runsJobs(c);
+    const body = await jsonBody(c);
+    return c.json(await jobFiles.sendFiles(dropboxDeps, ctx, idParam(c, 'project_not_found'), { fileIds: body.fileIds, to: body.to, note: body.note }));
+  });
+  app.post('/api/projects/:id/files/move', async (c) => {
+    const ctx = await runsJobs(c);
+    const body = await jsonBody(c);
+    return c.json(await jobFiles.moveFiles(dropboxDeps, ctx, idParam(c, 'project_not_found'), { fileIds: body.fileIds, folder: body.folder }));
+  });
+  // The To box's suggestions for people who send job files (the same list as Internal documents).
+  app.get('/api/recipients', tenant('projects.edit', (c, tx) => internalDocs.recipients(tx, c.req.query('q'))));
   app.put('/api/projects/:id/dropbox-folder', async (c) => {
     const ctx = await runsJobs(c);
     const id = idParam(c, 'project_not_found');

@@ -223,6 +223,18 @@ export function createConnectors(env = {}, fetchFn = fetch) {
         const made = await res.json();
         return { path: made.path_display ?? path, id: made.id ?? null };
       },
+      // Moves one file (by path or "id:...") to a new path (files/move_v2), giving it a number if the name is taken.
+      // @returns { path, id } where it ended up. Used by Files > Move to folder (src/services/jobfiles.js).
+      async move(tokens, from, to) {
+        const res = await fetchFn('https://api.dropboxapi.com/2/files/move_v2', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tokens.accessToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ from_path: from, to_path: to, autorename: true }),
+        });
+        if (!res.ok) throw dropboxReadError(res.status, await res.text().catch(() => ''));
+        const made = (await res.json()).metadata ?? {};
+        return { path: made.path_display ?? to, id: made.id ?? null };
+      },
       // One file or folder by path or "id:..." (files/get_metadata): { tag, name, path, pathLower, id }, or null when it
       // is not there any more. Used to follow a job folder that was moved or renamed.
       async metadata(tokens, pathOrId) {

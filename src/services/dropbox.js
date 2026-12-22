@@ -222,6 +222,12 @@ export async function linkFolder({ db, connectors }, ctx, projectId, path) {
   const at = String(path ?? '').trim() ? folderPath(path) : null;
   const job = (await withTenant(db, ctx, (tx) => tx.query('SELECT id, name FROM projects WHERE id = $1', [projectId]))).rows[0];
   if (!job) throw new HttpError(404, 'project_not_found');
+  // A job with a store number links only to a folder named for it (or one inside it). Owner, 2026-12-22: linking UPS
+  // 6626 to the whole "UPS Stores" folder brought every store's files into that one job.
+  const key = storeKey(job.name);
+  if (at && key && !at.split('/').some((part) => storeKey(part) === key)) {
+    throw new HttpError(400, 'dropbox_wrong_folder', `That folder is not ${job.name}’s own folder. Pick the folder whose name starts with ${job.name}.`);
+  }
   let found = null;
   if (at) {
     const { app, tokens } = await openDropbox(db, connectors, ctx.companyId);
@@ -264,6 +270,8 @@ export async function pullFolder({ db, connectors, files: store }, companyId, pr
       const inside = entry.pathLower.startsWith(`${base}/`) ? entry.path.slice(job.folder.length + 1) : entry.name;
       const subfolder = inside.includes('/') ? inside.split('/')[0] : '';
       const bytes = await app.download(tokens, entry.id || entry.path);
+      // Asked again just before saving: two reads of the same folder at once (a link tapped twice) brought each file in twice.
+      if (await alreadyIn(db, companyId, entry)) continue;
       const made = await withSystem(db, async (tx) => folders.addFile(tx, ctx, { kind: 'job', id: projectId }, { labelIds: [await labelFor(tx, companyId, subfolder)].filter(Boolean), fileName: entry.name, bytes }, store)).catch(() => null);
       if (!made) { skipped += 1; continue; }
       await markFromDropbox(db, companyId, made.id, entry);

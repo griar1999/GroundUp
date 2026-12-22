@@ -127,7 +127,9 @@ test('browse a Dropbox folder and bring chosen files into a job, once each; crew
 test('a job tied to its Dropbox folder: files come in sorted by sub-folder, new ones on Sync, and Tectura files go there', async () => {
   const { box, call, app, job, labels, jobFiles } = await setup();
   assert.equal((await call('carl', 'PUT', `/api/projects/${job.id}/dropbox-folder`, { path: '/Jobs/UPS 8157' })).status, 403);
-  assert.equal((await call('alice', 'PUT', `/api/projects/${job.id}/dropbox-folder`, { path: '/Jobs/Nowhere' })).status, 404, 'a folder that is not there');
+  assert.equal((await call('alice', 'PUT', `/api/projects/${job.id}/dropbox-folder`, { path: '/Jobs/UPS 8157 Gone' })).status, 404, 'a folder that is not there');
+  assert.equal((await call('alice', 'PUT', `/api/projects/${job.id}/dropbox-folder`, { path: '/Jobs' })).status, 400, 'not a folder named for this job (it holds every job)');
+  assert.equal((await call('alice', 'PUT', `/api/projects/${job.id}/dropbox-folder`, { path: '/Jobs/UPS 6626' })).status, 400, 'another store’s folder');
   const linked = (await call('alice', 'PUT', `/api/projects/${job.id}/dropbox-folder`, { path: '/Jobs/UPS 8157' })).body;
   assert.deepEqual([linked.folder, linked.added], ['/Jobs/UPS 8157', 3], 'the three job files come in; the .txt does not');
   assert.equal((await call('alice', 'GET', `/api/projects/${job.id}`)).body.dropboxFolder, '/Jobs/UPS 8157');

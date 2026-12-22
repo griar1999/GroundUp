@@ -3298,6 +3298,43 @@ async function jobsScreen(me, message) {
     return { sheet, body, open: () => sheet.showModal() };
   };
 
+  // "Find dates in my email" (owner, 2026-12-22; POST /api/calendar/find-in-mail, src/services/maildates.js): reads
+  // the person's own recent mail and lists the dates found; each is added with one tap as a company event on its job.
+  // Nothing is added without that tap. Dates already on the calendar show as Added, so pressing it again later only
+  // brings the new mail's dates forward.
+  const mailDatesSheet = async () => {
+    const { body, open: showSheet } = sheetOf('Dates in my email');
+    const list = el('div', { class: 'md-list', 'aria-live': 'polite' }, el('p', { class: 'meta' }, 'Reading your recent e-mail…'));
+    body.append(list);
+    showSheet();
+    let found;
+    try { found = await api('POST', '/api/calendar/find-in-mail', {}); } catch (err) { list.replaceChildren(el('p', { class: 'meta' }, err.message)); return; }
+    if (!found.suggestions.length) { list.replaceChildren(el('p', { class: 'meta' }, found.scanned ? `No dates found in your last ${found.scanned} scheduling e-mails.` : 'No recent e-mails about schedules or deliveries.')); return; }
+    const add = async (s, button) => {
+      button.disabled = true;
+      try {
+        await api('POST', '/api/calendar/events', {
+          title: s.title, startsOn: s.date, endsOn: s.date, allDay: !s.time, startTime: s.time, endTime: null,
+          visibility: 'company', projectId: s.projectId, location: '', notes: `From e-mail: ${s.subject}${s.quote ? `\n“${s.quote}”` : ''}`, reminders: [],
+        });
+        button.replaceWith(el('span', { class: 'md-added' }, icon('check'), 'Added'));
+        calChanged();
+      } catch (err) { button.disabled = false; toast(err.message); }
+    };
+    list.replaceChildren(
+      el('p', { class: 'meta' }, `${found.suggestions.length} ${found.suggestions.length === 1 ? 'date' : 'dates'} from your last ${found.scanned} scheduling e-mails. Check each before adding.`),
+      ...found.suggestions.map((s) => {
+        const button = el('button', { type: 'button', class: 'primary md-add', 'aria-label': `Add ${s.title} on ${day(s.date)}`, onclick: () => add(s, button) }, 'Add');
+        return el('div', { class: 'md-card' },
+          el('div', { class: 'md-row' },
+            el('b', {}, [s.title, s.jobName].filter(Boolean).join(', ')),
+            s.added ? el('span', { class: 'md-added' }, icon('check'), 'Added') : button),
+          el('div', { class: 'meta' }, `${day(s.date)}${s.time ? ` · ${clock(s.time)}` : ''}${s.jobName ? '' : ' · No job matched'}`),
+          s.quote && el('div', { class: 'md-quote' }, `“${s.quote}”`),
+          el('div', { class: 'meta md-from' }, `${s.from} · ${s.subject}`));
+      }));
+  };
+
   // Adding or changing one of the calendar's own events.
   const eventSheet = (item, startDay) => {
     const isNew = !item;
@@ -3535,6 +3572,7 @@ async function jobsScreen(me, message) {
     const addDay = span === 'day' ? at : today() >= from && today() <= to ? today() : from;
     const dock = el('div', { class: 'cl-dock' },
       el('div', { class: 'cl-views', role: 'group', 'aria-label': 'Calendar view' }, SPANS.map(([k, text]) => el('button', { type: 'button', 'aria-pressed': String(span === k), onclick: () => open(k, at) }, text))),
+      session.current.permissions.includes('projects.edit') && iconButton('mail', 'Find dates in my email', { class: 'cl-mail', onclick: mailDatesSheet }),
       iconButton('plus', 'New event', { class: 'cl-add', onclick: () => eventSheet(null, addDay) }));
     board.replaceChildren(
       comingUp || '',

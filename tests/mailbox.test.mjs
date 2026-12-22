@@ -344,6 +344,49 @@ test('the AI helper writes from what the e-mail needs, and only for people with 
   assert.equal(asked.length, 2);
 });
 
+test('Find dates in my email: reads the person\'s own scheduling mail, checks each date, and marks ones already added', async () => {
+  const asked = [];
+  const ahead = (n) => new Date(Date.now() + n * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+  const fakeApi = async (url, init) => {
+    asked.push(JSON.parse(init.body));
+    const text = JSON.stringify({ items: [
+      { mail: 'm1', title: 'Fixtures delivery', date: ahead(16), time: '', job: 'j2', quote: 'fixtures Jan 7' },
+      { mail: 'm1', title: 'Fixtures delivery', date: ahead(16), time: '', job: 'j2', quote: 'again' },
+      { mail: 'm9', title: 'Made up', date: ahead(3), time: '', job: '', quote: '' },
+      { mail: 'm1', title: 'Bad day', date: '2027-02-31', time: '', job: '', quote: '' },
+      { mail: 'm1', title: 'Long ago', date: '2020-01-01', time: '', job: '', quote: '' },
+      { mail: 'm1', title: 'Floor walk', date: ahead(5), time: '09:30', job: 'j99', quote: 'walk at 9:30' },
+    ] });
+    return new Response(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const { call, connect, syncAll, job } = await setup({ reader: createReader({ ANTHROPIC_API_KEY: 'test-key' }, fakeApi) });
+  // Without Gmail connected it says so, and nothing is read.
+  assert.equal((await call('alice', 'POST', '/api/calendar/find-in-mail', {})).status, 409);
+  await connect('alice');
+  await syncAll('alice');
+  const found = await call('alice', 'POST', '/api/calendar/find-in-mail', {});
+  assert.equal(found.status, 200);
+  // Only the scheduling conversation was read (not Lunch, the permit notice or the draft), its own words only.
+  assert.equal(found.body.scanned, 1);
+  const prompt = asked[0].messages[0].content.map((c) => c.text ?? '').join('');
+  assert.match(prompt, /UPS 6626 floor schedule/);
+  assert.match(prompt, /UPS 6626/);
+  assert.doesNotMatch(prompt, /Lunch|Noon/);
+  // A made-up e-mail, an impossible day, a past date and a repeat are dropped; an unknown job falls back to the
+  // job the conversation is filed under.
+  assert.deepEqual(found.body.suggestions.map((x) => [x.title, x.date, x.time, x.projectId, x.added]), [
+    ['Floor walk', ahead(5), '09:30', job.id, false],
+    ['Fixtures delivery', ahead(16), null, job.id, false],
+  ]);
+  // Once added, a second look marks it Added.
+  await call('alice', 'POST', '/api/calendar/events', { title: 'Fixtures delivery', startsOn: ahead(16), endsOn: ahead(16), allDay: true, visibility: 'company', projectId: job.id, reminders: [] });
+  const again = await call('alice', 'POST', '/api/calendar/find-in-mail', {});
+  assert.deepEqual(again.body.suggestions.map((x) => [x.title, x.added]), [['Floor walk', false], ['Fixtures delivery', true]]);
+  // Crew cannot use it; another person has no mailbox of their own connected.
+  assert.equal((await call('carl', 'POST', '/api/calendar/find-in-mail', {})).status, 403);
+  assert.equal((await call('pam', 'POST', '/api/calendar/find-in-mail', {})).status, 409);
+});
+
 test('address suggestions come from the company\'s people and the person\'s own mail', async () => {
   const { call, connect, syncAll } = await setup();
   await connect('alice');

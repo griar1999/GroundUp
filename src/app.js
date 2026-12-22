@@ -53,6 +53,7 @@ import * as sms from './services/sms.js';
 import * as crewcheck from './services/crewcheck.js';
 import * as subpay from './services/subpay.js';
 import * as calendar from './services/calendar.js';
+import * as maildates from './services/maildates.js';
 import * as bankAccounts from './services/bankaccounts.js';
 import * as companyInvites from './services/company-invites.js';
 import * as folders from './services/files.js';
@@ -688,6 +689,17 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
 
   // The calendar (src/services/calendar.js): every dated thing in Tectura the person may see, their own events and
   // their reminders. Changes to events copy to everyone's Google calendar afterwards (calendarsAfter, below).
+  // Calendar's "Find dates in my email" (src/services/maildates.js): the person's own Gmail, people who run jobs (as
+  // Mail), read by the AI reader under its daily cap. Suggestions only; adding one is POST /api/calendar/events.
+  app.post('/api/calendar/find-in-mail', async (c) => {
+    const ctx = await mailPerson(c);
+    if (!reader?.findDates || !reader.configured) throw new HttpError(409, 'reader_off', 'The AI helper is not set up yet.');
+    const today = sms.pacificDay(new Date());
+    return c.json(await maildates.findMailDates({ db, connectors }, ctx, {
+      today,
+      read: (input) => receipts.readCapped((fn) => withSystem(db, fn), reader, ctx.companyId, null, 'text/plain', () => reader.findDates(input)),
+    }));
+  });
   app.get('/api/calendar', tenant('projects.view', (c, tx, ctx) => calendar.calendarItems(tx, ctx, c.req.query('from'), c.req.query('to'), { today: sms.pacificDay(new Date()) })));
   app.post('/api/calendar/events', tenant('projects.view', async (c, tx, ctx) => { const out = await calendar.addEvent(tx, ctx, await jsonBody(c)); calendarsAfter(c, ctx.companyId); return out; }));
   app.patch('/api/calendar/events/:id', tenant('projects.view', async (c, tx, ctx) => { const out = await calendar.updateEvent(tx, ctx, c.req.param('id'), await jsonBody(c)); calendarsAfter(c, ctx.companyId); return out; }));

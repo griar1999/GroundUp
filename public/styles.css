@@ -1774,6 +1774,18 @@ button.link, a.link { color: var(--green); }
 .cl-views button:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
 .icon-btn.cl-add { flex: none; width: 56px; height: 56px; border: 0; border-radius: 50%; background: var(--action); color: var(--action-text); box-shadow: 0 6px 16px rgba(249, 115, 22, .45); }
 .icon-btn.cl-add svg { width: 26px; height: 26px; }
+/* Find dates in my email: the round button beside the plus, and its list of dates found (Staff card style). */
+.icon-btn.cl-mail { flex: none; width: 48px; height: 48px; border-radius: 50%; background: var(--surface); box-shadow: 0 4px 12px rgba(0, 0, 0, .15); }
+.md-list { display: grid; gap: 10px; }
+.md-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; display: grid; gap: 4px; font-size: 14px; }
+.md-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.md-row > b { min-width: 0; overflow-wrap: anywhere; }
+.md-add, .md-added { flex: none; }
+.md-add { min-height: 40px; padding: 0 var(--sp-4); }
+.md-added { display: inline-flex; align-items: center; gap: 4px; color: var(--green); font-weight: 600; }
+.md-added svg { width: 16px; height: 16px; }
+.md-quote { font-style: italic; overflow-wrap: anywhere; }
+.md-from { overflow-wrap: anywhere; }
 .main:has(.cl-dock) .toolbar .fab { display: none; }
 .main:has(.cl-dock) { padding-bottom: 160px; }
 /* An item's sheet and the event form: a card from the bottom on a phone, in the middle on a computer. */

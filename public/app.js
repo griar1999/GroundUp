@@ -1566,6 +1566,8 @@ const ICONS = {
   box: 'M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10',
   jobs: 'M4 8h16v11H4zM9 8V5h6v3',
   calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+  bell: 'M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0',
+  clock: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 7v5l3 2',
   person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
   people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2 20a7 7 0 0 1 14 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 4 6',
   gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1',
@@ -3068,8 +3070,6 @@ async function jobsScreen(me, message) {
       draw();
     },
   }, label)));
-  // The calendar's steps (GET /api/schedule: every dated step not yet done), asked for the first time it is shown.
-  let schedule = null;
 
   // The company's statuses are the chips, plus "Needs attention" for anything
   // late. One status shows at a time; a search looks through every group.
@@ -3179,39 +3179,218 @@ async function jobsScreen(me, message) {
     }, el('h2', { class: 'bd-head' }, el('span', {}, label), el('span', { class: 'n' }, String(list.length))), list.map(card)))));
   };
 
-  // Calendar: the shown jobs' dated steps by Day, Week, Month or Year (owner, 2026-12-21). The period's label opens the
-  // date picker straight away; a step's date does too, and a new date is saved at once (PATCH /api/tasks/:id; a
-  // delivery still texts the client). Month and Year are overviews: a day opens the Day view, a month the Month view.
-  const monday = (text) => { const [y, m, d] = text.split('-').map(Number); const t = new Date(y, m - 1, d); t.setDate(t.getDate() - ((t.getDay() + 6) % 7)); return iso(t); };
+  // Calendar (owner, 2026-12-21/22): everything in Tectura with a date (GET /api/calendar, src/services/calendar.js:
+  // job steps, job starts and ends, the calendar's own events, and the money, bid, paperwork and insurance dates the
+  // person may see), plus their own Google events, by Day, Week, Month or Year. Laid out after the owner's samples:
+  // "Coming up" cards on top, the year and month chips, colored labels in the month, and a bar at the bottom with
+  // Day / Week / Month / Year and the plus that adds an event. Any item opens a sheet: events are edited there (a job
+  // can be attached, "Just me" or "Company"), and every item takes reminders (Google on the phone, text, e-mail,
+  // Home in Tectura). A job step's date can still be moved from Day and Week (PATCH /api/tasks/:id; a delivery still
+  // texts the client). Weeks start on Sunday, as on a US wall calendar.
+  const sunday = (text) => { const [y, m, d] = text.split('-').map(Number); const t = new Date(y, m - 1, d); t.setDate(t.getDate() - t.getDay()); return iso(t); };
   const iso = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
   const plus = (text, n) => { const [y, m, d] = text.split('-').map(Number); return iso(new Date(y, m - 1, d + n)); };
   const plusMonths = (text, n) => { const [y, m] = text.split('-').map(Number); return iso(new Date(y, m - 1 + n, 1)); };
   const monthEnd = (text) => { const [y, m] = text.split('-').map(Number); return iso(new Date(y, m, 0)); };
   const asDate = (text) => { const [y, m, d] = text.split('-').map(Number); return new Date(y, m - 1, d); };
   const SPANS = [['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']];
-  // The days each view covers. Month runs whole weeks (Monday to Sunday) around the month, as a wall calendar does.
+  // The days each view covers. Month runs whole weeks around the month, as a wall calendar does.
   const rangeOf = (span, at) => {
     if (span === 'day') return [at, at];
-    if (span === 'week') return [monday(at), plus(monday(at), 6)];
-    if (span === 'month') return [monday(`${at.slice(0, 8)}01`), plus(monday(monthEnd(at)), 6)];
+    if (span === 'week') return [sunday(at), plus(sunday(at), 6)];
+    if (span === 'month') return [sunday(`${at.slice(0, 8)}01`), plus(sunday(monthEnd(at)), 6)];
     return [`${at.slice(0, 4)}-01-01`, `${at.slice(0, 4)}-12-31`];
   };
+  // Each kind's color: one family per group the owner listed (jobs and schedule, money, bids and paperwork, insurance).
+  const TONE = { event: 'ev', step: 'st', job_start: 'jb', job_end: 'jb', invoice: 'mo', sub_payment: 'mo', sub_change: 'mo', bid_due: 'bd', walkthrough: 'bd', estimate: 'bd', rfi: 'pp', submittal: 'pp', coi: 'co', google: 'gg' };
+  const toneOf = (item) => `k-${TONE[item.kind] ?? 'ev'}${item.late ? ' late' : ''}`;
+  // The few words that fit in a month cell.
+  const shortOf = (item) => (item.kind === 'job_start' ? `${item.sub} starts` : item.kind === 'job_end' ? `${item.sub} ends` : item.kind === 'estimate' ? `Estimate · ${item.sub}` : item.title);
+  const onDay = (item, d) => item.date <= d && d <= (item.endDate && item.endDate > item.date ? item.endDate : item.date);
+  const whenOf = (item) => (item.allDay ? 'All day' : `${clock(item.time)}${item.endTime ? ` – ${clock(item.endTime)}` : ''}`);
+  // Periods already read, kept while the screen is open; any change clears them so the next draw reads again.
+  const calRanges = {};
   const googleRanges = {};
+  const calChanged = () => { for (const k of Object.keys(calRanges)) delete calRanges[k]; draw(); };
+  const readRange = (from, to) => {
+    const key = `${from}:${to}`;
+    if (!(key in calRanges)) {
+      calRanges[key] = null;
+      api('GET', `/api/calendar?from=${from}&to=${to}`)
+        .then((list) => { calRanges[key] = list; if (jobsView.view === 'calendar') draw(); })
+        .catch((err) => { calRanges[key] = []; toast(err.message); });
+    }
+    return calRanges[key];
+  };
+
+  // Reminders, as the person picks them: how long before, and how it reaches them. All-day items count from 9:00 AM.
+  const BEFORE = [[0, 'At the time'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [120, '2 hours before'], [1440, '1 day before'], [2880, '2 days before'], [10080, '1 week before']];
+  const WAYS = [['google', 'Phone (Google)'], ['text', 'Text'], ['email', 'E-mail'], ['app', 'Tectura']];
+  const remindersEditor = (list, allDay) => {
+    const rows = el('div', { class: 'ev-rems' });
+    const state = list.map((r) => ({ minutesBefore: r.minutesBefore, channels: [...r.channels] }));
+    const paint = () => {
+      rows.replaceChildren(
+        ...state.map((r, i) => el('div', { class: 'ev-rem' },
+          el('div', { class: 'ev-line' }, icon('bell'),
+            el('select', { 'aria-label': `Reminder ${i + 1}`, onchange: (e) => { r.minutesBefore = Number(e.target.value); } },
+              [...BEFORE, ...(BEFORE.some(([m]) => m === r.minutesBefore) ? [] : [[r.minutesBefore, `${r.minutesBefore} minutes before`]])]
+                .map(([m, words]) => el('option', { value: m, selected: m === r.minutesBefore }, allDay && m === 0 ? 'At 9:00 AM that day' : words))),
+            iconButton('x', `Remove reminder ${i + 1}`, { onclick: () => { state.splice(i, 1); paint(); } })),
+          el('div', { class: 'ev-ways', role: 'group', 'aria-label': `How reminder ${i + 1} reaches you` }, WAYS.map(([k, words]) => el('button', {
+            type: 'button', class: 'ev-chip', 'aria-pressed': String(r.channels.includes(k)),
+            onclick: (e) => {
+              r.channels = r.channels.includes(k) ? r.channels.filter((c) => c !== k) : [...r.channels, k];
+              if (!r.channels.length) r.channels = [k];
+              e.currentTarget.setAttribute('aria-pressed', String(r.channels.includes(k)));
+            },
+          }, words))))),
+        state.length < 5 && el('button', { type: 'button', class: 'ev-line ev-add', onclick: () => { state.push({ minutesBefore: allDay ? 1440 : 30, channels: ['google', 'app'] }); paint(); } },
+          icon(state.length ? 'plus' : 'bell'), el('span', {}, state.length ? 'Add another reminder' : 'Add a reminder')),
+      );
+    };
+    paint();
+    return { node: rows, value: () => state.map((r) => ({ ...r })) };
+  };
+
+  // A sheet from the bottom on a phone, in the middle on a computer: close, the heading, and Save.
+  const sheetOf = (heading, onSave) => {
+    const sheet = el('dialog', { class: 'ev-sheet', 'aria-label': heading });
+    const save = onSave && el('button', { type: 'button', class: 'primary ev-save', onclick: async () => { save.disabled = true; try { if (await onSave() !== false) sheet.close(); } finally { save.disabled = false; } } }, 'Save');
+    const body = el('div', { class: 'ev-body' });
+    sheet.append(el('div', { class: 'ev-top' }, iconButton('x', 'Close', { onclick: () => sheet.close() }), el('b', {}, heading), save || el('span')), body);
+    sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+    sheet.addEventListener('close', () => sheet.remove());
+    document.body.append(sheet);
+    return { sheet, body, open: () => sheet.showModal() };
+  };
+
+  // Adding or changing one of the calendar's own events.
+  const eventSheet = (item, startDay) => {
+    const isNew = !item;
+    const e = item ?? { title: '', date: startDay, endDate: startDay, time: null, endTime: null, allDay: false, visibility: 'me', projectId: null, location: '', notes: '', reminders: [{ minutesBefore: 30, channels: ['google', 'app'] }] };
+    const startHour = e.time ?? `${String(Math.min(new Date().getHours() + 1, 23)).padStart(2, '0')}:00`;
+    const endHour = e.endTime ?? (() => { const [h, m] = startHour.split(':').map(Number); return h >= 23 ? '23:59' : `${String(h + 1).padStart(2, '0')}:${String(m).padStart(2, '0')}`; })();
+    const title = el('input', { class: 'ev-title', 'aria-label': 'Title', placeholder: 'Add a title', maxlength: 200, value: e.title });
+    const startTime = el('input', { type: 'time', class: 'ev-time', 'aria-label': 'Start time', value: startHour });
+    const startDate = el('input', { type: 'date', class: 'ev-date', 'aria-label': 'Start day', value: e.date });
+    const endTime = el('input', { type: 'time', class: 'ev-time', 'aria-label': 'End time', value: endHour });
+    const endDate = el('input', { type: 'date', class: 'ev-date', 'aria-label': 'End day', value: e.endDate ?? e.date });
+    startDate.addEventListener('change', () => { if (!endDate.value || endDate.value < startDate.value) endDate.value = startDate.value; });
+    let allDay = e.allDay;
+    const times = el('div', { class: 'ev-times' },
+      el('div', { class: 'ev-tile' }, el('small', {}, 'Starts'), startTime, startDate),
+      el('span', { class: 'ev-arrow', 'aria-hidden': 'true' }, icon('right')),
+      el('div', { class: 'ev-tile' }, el('small', {}, 'Ends'), endTime, endDate));
+    const reminders = remindersEditor(e.reminders ?? [], allDay);
+    const flip = el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(allDay), 'aria-label': 'All day', onclick: () => {
+      allDay = !allDay;
+      flip.setAttribute('aria-checked', String(allDay));
+      times.classList.toggle('all-day', allDay);
+    } }, el('span', {}));
+    times.classList.toggle('all-day', allDay);
+    let visibility = e.visibility;
+    const who = el('div', { class: 'ev-who', role: 'group', 'aria-label': 'Who sees it' }, [['me', 'Just me'], ['company', 'Company']].map(([k, words]) => el('button', {
+      type: 'button', class: 'ev-chip big', 'aria-pressed': String(visibility === k),
+      onclick: (ev) => { visibility = k; for (const b of who.children) b.setAttribute('aria-pressed', String(b === ev.currentTarget)); },
+    }, el('i', { class: `dot ${k}` }), words)));
+    const open = jobs.filter((j) => !finished.has(j.groupId) || j.id === e.projectId);
+    const job = el('select', { 'aria-label': 'Job' }, el('option', { value: '' }, 'No job'), open.map((j) => el('option', { value: j.id, selected: j.id === e.projectId }, j.name)));
+    const where = el('input', { 'aria-label': 'Location', placeholder: 'Add location', maxlength: 300, value: e.location ?? '' });
+    const notes = el('textarea', { 'aria-label': 'Description', placeholder: 'Add description', maxlength: 2000, rows: 2 }, e.notes ?? '');
+    const { body, open: show, sheet } = sheetOf(isNew ? 'New event' : 'Edit event', async () => {
+      const input = {
+        title: title.value.trim(), startsOn: startDate.value, endsOn: endDate.value || startDate.value, allDay,
+        startTime: allDay ? null : startTime.value, endTime: allDay ? null : endTime.value || null,
+        visibility, projectId: job.value || null, location: where.value, notes: notes.value, reminders: reminders.value(),
+      };
+      if (!input.title) { toast('Give the event a title.'); title.focus(); return false; }
+      try {
+        await api(isNew ? 'POST' : 'PATCH', isNew ? '/api/calendar/events' : `/api/calendar/events/${e.id}`, input);
+        toast(isNew ? 'Event added' : 'Event saved');
+        calChanged();
+        return true;
+      } catch (err) { toast(err.message); return false; }
+    });
+    body.append(
+      title,
+      el('div', { class: 'ev-card' }, times, el('label', { class: 'ev-line' }, icon('clock'), el('span', {}, 'All day'), flip)),
+      who,
+      el('div', { class: 'ev-card' },
+        el('label', { class: 'ev-line' }, icon('jobs'), job),
+        el('label', { class: 'ev-line' }, icon('pin'), where),
+        el('div', { class: 'ev-line top' }, icon('bullets'), notes)),
+      el('div', { class: 'ev-card' }, reminders.node),
+      !isNew && el('button', { type: 'button', class: 'ev-delete', onclick: async () => {
+        if (!confirm(`Remove "${e.title}"?`)) return;
+        try { await api('DELETE', `/api/calendar/events/${e.id}`); sheet.close(); toast('Event removed'); calChanged(); } catch (err) { toast(err.message); }
+      } }, icon('trash'), 'Remove event'),
+    );
+    show();
+    if (isNew) title.focus();
+  };
+
+  // Any other item: what it is, where it opens, and the person's reminders on it.
+  const itemSheet = (item) => {
+    if (item.kind === 'event' && item.editable) { eventSheet(item); return; }
+    const google = item.kind === 'google';
+    const reminders = !google && remindersEditor(item.reminders ?? [], item.allDay);
+    const { body, open } = sheetOf(google ? 'Google event' : item.label, !google && (async () => {
+      try { await api('PUT', '/api/calendar/reminders', { key: item.key, reminders: reminders.value() }); toast('Reminders saved'); calChanged(); return true; } catch (err) { toast(err.message); return false; }
+    }));
+    const when = item.endDate && item.endDate > item.date ? `${day(item.date)} – ${day(item.endDate)}` : asDate(item.date).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+    body.append(
+      el('h2', { class: 'ev-heading' }, item.title),
+      el('div', { class: 'ev-card' },
+        el('div', { class: 'ev-line' }, icon('clock'), el('span', {}, `${when} · ${whenOf(item)}`)),
+        item.sub && el('div', { class: 'ev-line' }, icon(item.projectId ? 'jobs' : 'tag'), el('span', {}, item.sub)),
+        item.location && el('div', { class: 'ev-line' }, icon('pin'), el('span', {}, item.location)),
+        item.notes && el('div', { class: 'ev-line top' }, icon('bullets'), el('span', { class: 'ev-notes' }, item.notes)),
+        item.late && el('div', { class: 'ev-line late' }, el('b', {}, 'Late')),
+        item.href && el('a', { class: 'ev-line ev-link', href: item.href }, icon('external'), el('span', {}, item.kind === 'coi' ? 'Open sub' : 'Open job'))),
+      reminders && el('div', { class: 'ev-card' }, reminders.node),
+      google && el('p', { class: 'meta' }, 'From your own Google Calendar. Change it in Google.'),
+    );
+    open();
+  };
+
+  // A job step's day, changed from Day or Week: move it quietly, or move it and write to the client (an e-mail opened
+  // ready to send). A delivery step still texts the client by itself, as before.
+  const moveStep = (t, to) => {
+    const job = jobs.find((j) => j.id === t.projectId) ?? { name: t.sub };
+    const words = new Date(`${to}T12:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Move ${t.title}` });
+    const go = async (tell) => {
+      sheet.close();
+      try {
+        await api('PATCH', `/api/tasks/${t.id}`, { dueDate: to, dueTime: t.time ?? null });
+        toast(`${t.title}: ${day(to)}`);
+        calChanged();
+        if (tell) location.href = mailAbout(job, `${t.title} moved to ${words}`, `Hello,\n\n${t.title} has moved to ${words}.\n\nThank you,\n${session.current.companyName}`);
+      } catch (err) { toast(err.message); }
+    };
+    sheet.append(el('div', { class: 'form' },
+      el('b', {}, `Move "${t.title}" to ${words}?`),
+      el('span', { class: 'meta' }, job.name),
+      el('div', { class: 'row' }, el('button', { type: 'button', onclick: () => go(false) }, 'Move only'), el('button', { type: 'button', class: 'primary', onclick: () => go(true) }, 'Move and tell client'))));
+    sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
+    sheet.addEventListener('close', () => sheet.remove());
+    document.body.append(sheet);
+    sheet.showModal();
+  };
+
   const drawCalendar = async (shown) => {
     if (!SPANS.some(([k]) => k === jobsView.span)) jobsView.span = 'week';
     if (!jobsView.at) jobsView.at = today();
-    if (!schedule) {
-      board.replaceChildren(el('p', { class: 'card meta center' }, 'Loading…'));
-      try { schedule = await api('GET', '/api/schedule'); } catch (err) { board.replaceChildren(el('p', { class: 'card meta center' }, err.message)); return; }
-      if (jobsView.view !== 'calendar') return;
-    }
     const span = jobsView.span;
     const at = jobsView.at;
     const [from, to] = rangeOf(span, at);
     const ids = new Set(shown.map((j) => j.id));
-    // The person's own Google events for the period, when they connected Google Calendar (GET /api/calendar/google,
-    // which also brings their Tectura calendar in Google up to date). Not for Year: Google answers up to two months at a
-    // time. Kept per period while the screen is open; a failure simply shows the period without them.
+    // Items of the jobs the Jobs filter shows; items with no job (an event, a sub's insurance) always show.
+    const keep = (list) => (list ?? []).filter((i) => !i.projectId || i.kind === 'event' || ids.has(i.projectId));
+    const loaded = readRange(from, to);
+    // The person's own Google events (GET /api/calendar/google, which also brings their Tectura calendar in Google up
+    // to date). Not for Year: Google answers up to two months at a time. A failure shows the period without them.
     const key = `${from}:${to}`;
     if (span !== 'year' && !(key in googleRanges)) {
       googleRanges[key] = null;
@@ -3219,121 +3398,119 @@ async function jobsScreen(me, message) {
         .then((out) => { googleRanges[key] = out.events ?? []; if (jobsView.view === 'calendar' && rangeOf(jobsView.span, jobsView.at).join(':') === key) draw(); })
         .catch(() => { googleRanges[key] = []; });
     }
-    const theirs = span === 'year' ? [] : googleRanges[key] ?? [];
-    const steps = schedule.filter((t) => ids.has(t.projectId) && t.dueDate >= from && t.dueDate <= to);
-    const late = schedule.filter((t) => ids.has(t.projectId) && t.dueDate < today()).length;
-    const open = (nextSpan, day) => { jobsView.span = nextSpan; jobsView.at = day; localStorage.setItem('tectura.calSpan', nextSpan); draw(); };
-    const step = (t) => {
-      // A new day asks first: move it quietly, or move it and write to the client (an e-mail opened ready to send,
-      // to the client's PM or the client). A delivery step still texts the client by itself, as before.
-      const move = canEdit && el('input', { type: 'date', 'aria-label': `Date of ${t.title}, ${t.projectName}`, value: t.dueDate, onchange: (e) => {
-        const to = e.target.value;
-        if (!to || to === t.dueDate) return;
-        e.target.value = t.dueDate;
-        const job = jobs.find((j) => j.id === t.projectId) ?? { name: t.projectName };
-        const words = new Date(`${to}T12:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-        const sheet = el('dialog', { class: 'who-sheet', 'aria-label': `Move ${t.title}` });
-        const go = async (tell) => {
-          sheet.close();
-          const was = t.dueDate;
-          t.dueDate = to;
-          draw();
-          try {
-            await api('PATCH', `/api/tasks/${t.id}`, { dueDate: to, dueTime: t.dueTime ?? null });
-            toast(`${t.title}: ${day(to)}`);
-            if (tell) location.href = mailAbout(job, `${t.title} moved to ${words}`, `Hello,\n\n${t.title} has moved to ${words}.\n\nThank you,\n${session.current.companyName}`);
-          } catch (err) { t.dueDate = was; draw(); toast(err.message); }
-        };
-        sheet.append(el('div', { class: 'form' },
-          el('b', {}, `Move "${t.title}" to ${words}?`),
-          el('span', { class: 'meta' }, job.name),
-          el('div', { class: 'row' }, el('button', { type: 'button', onclick: () => go(false) }, 'Move only'), el('button', { type: 'button', class: 'primary', onclick: () => go(true) }, 'Move and tell client'))));
-        sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); });
-        sheet.addEventListener('close', () => sheet.remove());
-        document.body.append(sheet);
-        sheet.showModal();
-      } });
-      return el('div', { class: `cl-step${t.dueDate < today() ? ' late' : ''}` },
-        el('a', { href: `#/jobs/${t.projectId}` }, el('b', {}, t.title), el('span', { class: 'meta' }, [t.dueTime && clock(t.dueTime), t.projectName].filter(Boolean).join(' · '))),
-        move && el('span', { class: 'icon-btn pick-over', title: 'Move' }, icon('calendar'), move));
+    const theirs = (span === 'year' ? [] : googleRanges[key] ?? []).map((g) => ({ ...g, key: `google:${g.id}:${g.date}`, kind: 'google', label: 'Google', sub: 'Google', allDay: g.allDay, reminders: [] }));
+    const items = [...keep(loaded), ...theirs];
+    // Coming up (the next two weeks) and the count of late items (the last month), read once for the screen.
+    const soon = keep(readRange(plus(today(), -30), plus(today(), 13)));
+    const upcoming = soon.filter((i) => (i.endDate ?? i.date) >= today()).slice(0, 12);
+    const late = soon.filter((i) => i.late).length;
+    const open = (nextSpan, d) => { jobsView.span = nextSpan; jobsView.at = d; localStorage.setItem('tectura.calSpan', nextSpan); draw(); };
+
+    const comingUp = upcoming.length > 0 && el('section', { class: 'cu', 'aria-label': 'Coming up' },
+      el('div', { class: 'cu-head' }, el('b', {}, 'Coming up'), el('span', { class: 'meta' }, `${upcoming.length} in the next two weeks`)),
+      el('div', { class: 'cu-row' }, upcoming.map((i) => el('button', { type: 'button', class: `cu-card ${toneOf(i)}`, onclick: () => itemSheet(i) },
+        el('span', { class: 'cu-day' }, i.date === today() ? 'Today' : `${asDate(i.date).toLocaleDateString(undefined, { weekday: 'short' })} ${asDate(i.date).getDate()}`),
+        el('b', {}, i.title),
+        el('span', { class: 'meta' }, icon(i.allDay ? 'calendar' : 'clock'), [whenOf(i), i.sub].filter(Boolean).join(' · ')),
+        i.reminders.length > 0 && el('span', { class: 'cu-bell', title: 'Reminder set' }, icon('bell'))))));
+
+    // The year (its picker opens straight away) and the twelve months, the shown one dark.
+    const year = at.slice(0, 4);
+    const chips = el('div', { class: 'cl-months', role: 'group', 'aria-label': 'Month' },
+      el('span', { class: 'cl-chip year pick-over' }, year, icon('chevDown'),
+        el('input', { type: 'date', 'aria-label': 'Choose a day', value: at, onchange: (e) => { if (e.target.value) { jobsView.at = e.target.value; draw(); } } })),
+      Array.from({ length: 12 }, (_, m) => {
+        const first = `${year}-${String(m + 1).padStart(2, '0')}-01`;
+        const here = at.slice(0, 7) === first.slice(0, 7);
+        return el('button', { type: 'button', class: 'cl-chip', 'aria-pressed': String(here && span !== 'year'), onclick: () => open(span === 'year' ? 'month' : span, first) },
+          asDate(first).toLocaleDateString(undefined, { month: 'short' }));
+      }));
+    requestAnimationFrame(() => { const on = chips.querySelector('[aria-pressed="true"]'); if (on) chips.scrollLeft = on.offsetLeft - chips.clientWidth / 2 + on.offsetWidth / 2; });
+
+    // Day and Week: earlier and later, the period's label (opens the date picker) and Today away from the current one.
+    const step = (n) => {
+      if (span === 'day') jobsView.at = plus(at, n);
+      else if (span === 'week') jobsView.at = plus(at, 7 * n);
+      else jobsView.at = plusMonths(at, span === 'month' ? n : 12 * n);
+      draw();
     };
-    // Day and Week: one row per day with its steps (date can be changed) and Google events (read only, marked so they
-    // are not taken for job steps).
+    const word = SPANS.find(([k]) => k === span)[1].toLowerCase();
+    const label = span === 'day' ? asDate(at).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })
+      : span === 'week' ? `${day(from)} – ${day(to)}`
+        : span === 'month' ? asDate(at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : year;
+    const current = rangeOf(span, at).join(':') === rangeOf(span, today()).join(':');
+    const nav = el('div', { class: 'cl-nav' },
+      iconButton('left', `Previous ${word}`, { onclick: () => step(-1) }),
+      el('span', { class: 'cl-week pick-over' }, label, el('input', { type: 'date', 'aria-label': `Choose ${word}`, value: at, onchange: (e) => { if (e.target.value) { jobsView.at = e.target.value; draw(); } } })),
+      iconButton('chevRight', `Next ${word}`, { onclick: () => step(1) }),
+      !current && el('button', { type: 'button', class: 'button small', onclick: () => { jobsView.at = today(); draw(); } }, 'Today'),
+      late > 0 && el('span', { class: 'jb-chip late static' }, `${late} late`),
+      loaded === null && el('span', { class: 'meta' }, 'Loading…'));
+
+    // One item in Day and Week: its color, title, time and job; a job step's day can be moved from here.
+    const row = (i) => el('div', { class: `cl-step ${toneOf(i)}` },
+      el('button', { type: 'button', class: 'cl-open', onclick: () => itemSheet(i) },
+        el('b', {}, i.title),
+        el('span', { class: 'meta' }, [whenOf(i), i.sub, i.kind !== 'step' && i.kind !== 'event' && i.label].filter(Boolean).join(' · '))),
+      i.reminders.length > 0 && el('span', { class: 'cl-bell', title: 'Reminder set', 'aria-label': 'Reminder set' }, icon('bell')),
+      i.kind === 'step' && canEdit && el('span', { class: 'icon-btn pick-over', title: 'Move' }, icon('calendar'),
+        el('input', { type: 'date', 'aria-label': `Date of ${i.title}, ${i.sub}`, value: i.date, onchange: (e) => { const d = e.target.value; e.target.value = i.date; if (d && d !== i.date) moveStep(i, d); } })));
     const dayRow = (d) => {
-      const list = steps.filter((t) => t.dueDate === d);
+      const list = items.filter((i) => onDay(i, d));
       const name = asDate(d).toLocaleDateString(undefined, { weekday: 'short' });
       return el('section', { class: `cl-day${d === today() ? ' today' : ''}${list.length ? '' : ' empty'}`, 'aria-label': `${name} ${day(d)}` },
-        el('div', { class: 'cl-when' }, el('span', {}, name), el('b', {}, String(asDate(d).getDate()))),
-        el('div', { class: 'cl-list' },
-          list.length ? list.map(step) : !theirs.some((g) => g.date === d) && el('span', { class: 'meta' }, '—'),
-          theirs.filter((g) => g.date === d).map((g) => el('div', { class: 'cl-step cl-google' }, el('b', {}, g.title), el('span', { class: 'meta' }, g.allDay ? 'Google · all day' : `Google · ${clock(g.time)}`)))));
+        el('button', { type: 'button', class: 'cl-when', 'aria-label': `Add an event on ${day(d)}`, title: 'Add an event', onclick: () => eventSheet(null, d) }, el('span', {}, name), el('b', {}, String(asDate(d).getDate()))),
+        el('div', { class: 'cl-list' }, list.length ? list.map(row) : el('span', { class: 'meta' }, '—')));
     };
-    const weekdays = Array.from({ length: 7 }, (_, i) => asDate(plus('2024-01-01', i)).toLocaleDateString(undefined, { weekday: 'short' }));
-    // Month: whole weeks; each day shows up to three steps and Google events (a count on a phone) and opens its Day.
+    const weekdays = Array.from({ length: 7 }, (_, i) => asDate(plus('2024-01-07', i)).toLocaleDateString(undefined, { weekday: 'narrow' }));
+    // Month: whole weeks; each day shows up to three colored labels and opens its Day.
     const monthGrid = () => {
       const days = [];
       for (let d = from; d <= to; d = plus(d, 1)) days.push(d);
       return el('div', { class: 'cm', role: 'group', 'aria-label': asDate(at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) },
         weekdays.map((w) => el('span', { class: 'cm-head', 'aria-hidden': 'true' }, w)),
         days.map((d) => {
-          const list = steps.filter((t) => t.dueDate === d);
-          const google = theirs.filter((g) => g.date === d);
-          const count = list.length + google.length;
-          const items = [...list.map((t) => ({ title: t.title, cls: t.dueDate < today() ? 'late' : '' })), ...google.map((g) => ({ title: g.title, cls: 'google' }))];
-          return el('button', { type: 'button', class: `cm-day${d.slice(0, 7) === at.slice(0, 7) ? '' : ' out'}${d === today() ? ' today' : ''}${list.some((t) => t.dueDate < today()) ? ' late' : ''}`,
-            'aria-label': `${day(d)}: ${count ? `${count} ${count === 1 ? 'item' : 'items'}` : 'nothing'}`, onclick: () => open('day', d) },
+          const list = items.filter((i) => onDay(i, d));
+          return el('button', { type: 'button', class: `cm-day${d.slice(0, 7) === at.slice(0, 7) ? '' : ' out'}${d === today() ? ' today' : ''}`,
+            'aria-label': `${day(d)}: ${list.length ? list.map((i) => i.title).join(', ') : 'nothing'}`, onclick: () => open('day', d) },
             el('b', {}, String(asDate(d).getDate())),
-            count > 0 && el('span', { class: 'cm-count' }, String(count)),
-            el('span', { class: 'cm-items' }, items.slice(0, 3).map((x) => el('span', { class: `cm-item ${x.cls}`.trim() }, x.title)), items.length > 3 && el('span', { class: 'cm-more' }, `+${items.length - 3} more`)));
+            el('span', { class: 'cm-items' }, list.slice(0, 3).map((i) => el('span', { class: `cm-item ${toneOf(i)}` }, shortOf(i))), list.length > 3 && el('span', { class: 'cm-more' }, `+${list.length - 3}`)));
         }));
     };
-    // Year: twelve small months; days with steps are marked (orange when late) and open their Day; a month's name
+    // Year: twelve small months; days with something are marked (orange when late) and open their Day; a month's name
     // opens that Month.
-    const yearGrid = () => el('div', { class: 'cy' }, Array.from({ length: 12 }, (_, i) => {
-      const first = `${at.slice(0, 4)}-${String(i + 1).padStart(2, '0')}-01`;
+    const yearGrid = () => el('div', { class: 'cy' }, Array.from({ length: 12 }, (_, m) => {
+      const first = `${year}-${String(m + 1).padStart(2, '0')}-01`;
       const last = monthEnd(first);
-      const inMonth = steps.filter((t) => t.dueDate >= first && t.dueDate <= last);
+      const inMonth = items.filter((i) => i.date <= last && (i.endDate ?? i.date) >= first);
       const cells = [];
-      for (let k = 0; k < (asDate(first).getDay() + 6) % 7; k += 1) cells.push(el('span', { class: 'cy-day blank' }));
+      for (let k = 0; k < asDate(first).getDay(); k += 1) cells.push(el('span', { class: 'cy-day blank' }));
       for (let d = first; d <= last; d = plus(d, 1)) {
-        const n = inMonth.filter((t) => t.dueDate === d);
-        const cls = `cy-day${d === today() ? ' today' : ''}${n.length ? ' has' : ''}${n.some((t) => t.dueDate < today()) ? ' late' : ''}`;
+        const n = inMonth.filter((i) => onDay(i, d));
+        const cls = `cy-day${d === today() ? ' today' : ''}${n.length ? ' has' : ''}${n.some((i) => i.late) ? ' late' : ''}`;
         cells.push(n.length
-          ? el('button', { type: 'button', class: cls, 'aria-label': `${day(d)}: ${n.length} ${n.length === 1 ? 'step' : 'steps'}`, onclick: () => open('day', d) }, String(asDate(d).getDate()))
+          ? el('button', { type: 'button', class: cls, 'aria-label': `${day(d)}: ${n.length} ${n.length === 1 ? 'item' : 'items'}`, onclick: () => open('day', d) }, String(asDate(d).getDate()))
           : el('span', { class: cls }, String(asDate(d).getDate())));
       }
       return el('section', { class: 'cy-month', 'aria-label': asDate(first).toLocaleDateString(undefined, { month: 'long' }) },
         el('button', { type: 'button', class: 'cy-name', onclick: () => open('month', first) },
           el('b', {}, asDate(first).toLocaleDateString(undefined, { month: 'long' })),
-          el('span', { class: 'meta' }, inMonth.length ? `${inMonth.length} ${inMonth.length === 1 ? 'step' : 'steps'}` : '—')),
-        el('div', { class: 'cy-grid' }, weekdays.map((w) => el('span', { class: 'cy-head', 'aria-hidden': 'true' }, w.slice(0, 1))), cells));
+          el('span', { class: 'meta' }, inMonth.length ? `${inMonth.length} ${inMonth.length === 1 ? 'item' : 'items'}` : '—')),
+        el('div', { class: 'cy-grid' }, weekdays.map((w) => el('span', { class: 'cy-head', 'aria-hidden': 'true' }, w)), cells));
     }));
-    // Moving by one period, the label (opens the date picker) and Today, which shows only away from the current period.
-    const move = (n) => {
-      if (span === 'day') jobsView.at = plus(at, n);
-      else if (span === 'week') jobsView.at = plus(at, 7 * n);
-      else jobsView.at = plusMonths(at, span === 'month' ? n : 12 * n);
-      draw();
-    };
-    const label = span === 'day' ? asDate(at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
-      : span === 'week' ? `${day(from)} – ${day(to)}`
-        : span === 'month' ? asDate(at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
-          : at.slice(0, 4);
-    const current = rangeOf(span, at).join(':') === rangeOf(span, today()).join(':');
-    const word = SPANS.find(([k]) => k === span)[1].toLowerCase();
-    const pick = el('input', { type: 'date', 'aria-label': `Choose ${word}`, value: at, onchange: (e) => { if (e.target.value) { jobsView.at = e.target.value; draw(); } } });
+    // The bar at the bottom: the four views, and the plus that adds an event on the day shown (or today).
+    const addDay = span === 'day' ? at : today() >= from && today() <= to ? today() : from;
+    const dock = el('div', { class: 'cl-dock' },
+      el('div', { class: 'cl-views', role: 'group', 'aria-label': 'Calendar view' }, SPANS.map(([k, text]) => el('button', { type: 'button', 'aria-pressed': String(span === k), onclick: () => open(k, at) }, text))),
+      iconButton('plus', 'New event', { class: 'cl-add', onclick: () => eventSheet(null, addDay) }));
     board.replaceChildren(
-      el('div', { class: 'cl-bar' },
-        el('div', { class: 'jb-views cl-spans', role: 'group', 'aria-label': 'Calendar view' }, SPANS.map(([k, text]) => el('button', { type: 'button', 'aria-pressed': String(span === k), onclick: () => open(k, at) }, text))),
-        el('div', { class: 'cl-nav' },
-          iconButton('left', `Previous ${word}`, { onclick: () => move(-1) }),
-          el('span', { class: 'cl-week pick-over' }, label, pick),
-          iconButton('chevRight', `Next ${word}`, { onclick: () => move(1) }),
-          !current && el('button', { type: 'button', class: 'button small', onclick: () => { jobsView.at = today(); draw(); } }, 'Today'),
-          late > 0 && el('span', { class: 'jb-chip late static' }, `${late} late`))),
+      comingUp || '',
+      chips,
+      nav,
       span === 'day' ? el('div', { class: 'cl cl-one' }, dayRow(at))
         : span === 'week' ? el('div', { class: 'cl' }, Array.from({ length: 7 }, (_, i) => dayRow(plus(from, i))))
           : span === 'month' ? monthGrid() : yearGrid(),
+      dock,
     );
   };
 
@@ -10273,6 +10450,9 @@ async function dashboardScreen(me, message, loaded) {
   const period = money && periodBar(dashView.period, () => dashboardScreen(me, null, data));
   // Receipts sent in by crew that nobody has looked over (people who see money only). Asked for once per visit.
   if (money && data.toReview === undefined) data.toReview = await api('GET', '/api/supplier-receipts/review').catch(() => []);
+  // Calendar reminders that have gone off for this person with "Tectura" ticked (GET /api/reminders,
+  // src/services/calendar.js), newest first; the check closes one (it comes back if its item moves and it goes off again).
+  if (data.reminders === undefined) data.reminders = await api('GET', '/api/reminders').catch(() => []);
   const seen = homeSeen.all();
   const toReview = (data.toReview ?? []).filter((r) => !seen.has(`rx:${r.id}`));
   // Payments billed and not yet in, oldest first: what the office chases. One acknowledged here leaves Home.
@@ -10326,6 +10506,16 @@ async function dashboardScreen(me, message, loaded) {
       { class: 'main' },
       message,
       el('h1', { class: 'hm-hello' }, greeting),
+      data.reminders.length > 0 && el('section', { class: 'card hm-card', 'aria-label': 'Reminders' },
+        el('div', { class: 'hm-sub' }, `Reminders · ${data.reminders.length}`),
+        data.reminders.map((r) => el('div', { class: 'js-row hm-row' },
+          el('span', { class: 'hm-bell', 'aria-hidden': 'true' }, icon('bell')),
+          el('a', { class: 'js-words', href: r.item.href ?? '#/jobs' }, r.item.title,
+            el('small', {}, [r.item.sub, day(r.item.date), r.item.time ? clock(r.item.time) : 'All day'].filter(Boolean).join(' · '))),
+          el('button', { type: 'button', class: 'hm-ack', 'aria-label': `Close reminder: ${r.item.title}`, title: 'Close', onclick: async () => {
+            try { await api('POST', `/api/reminders/${r.id}/dismiss`); data.reminders = data.reminders.filter((x) => x.id !== r.id); } catch (err) { return toast(err.message); }
+            dashboardScreen(me, null, data);
+          } }, icon('check'))))),
       el('section', { class: 'card hm-card', 'aria-label': 'My work' },
         // One row of tiles. The column count is a class: the live site's content rules do not allow inline styles.
         el('div', { class: `hm-tiles n${tiles.length}` }, tiles),

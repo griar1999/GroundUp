@@ -61,6 +61,7 @@ import { bidInviteEmail } from './services/email.js';
 import { companyMailer } from './services/companymail.js';
 import { createTexter, runDailyTexts } from './services/sms.js';
 import { runCrewChecks } from './services/crewcheck.js';
+import { runReminders as runCalendarReminders } from './services/calendar.js';
 import { syncAll } from './services/quickbooks.js';
 import { createPlaid, syncAll as syncBankFeeds } from './services/plaid.js';
 import { withSystem } from './db/tenant.js';
@@ -87,12 +88,15 @@ export default {
   async scheduled(event, env, ctx) {
     if (!env.DATABASE_URL) return;
     const db = poolDb(new Pool({ connectionString: env.DATABASE_URL }));
-    // The 15-minute cron (wrangler.jsonc) only sends the morning crew check (src/services/crewcheck.js) when a
-    // company's chosen time comes round; everything below runs once a day on the other cron. A count only.
+    // The 15-minute cron (wrangler.jsonc) sends the morning crew check (src/services/crewcheck.js) when a company's
+    // chosen time comes round, and calendar reminders; everything below runs once a day on the other cron. A count only.
     if (event.cron === CREW_CHECK_CRON) {
       try {
         const sent = await runCrewChecks({ db, texter: createTexter(env) });
         if (sent) console.log(`Crew checks sent: ${sent}`);
+        // Calendar reminders (src/services/calendar.js) whose time has come: by text, e-mail and onto Home. A count only.
+        const reminded = await runCalendarReminders({ db, texter: createTexter(env), mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }), origin: env.APP_ORIGIN ?? '' });
+        if (reminded) console.log(`Calendar reminders sent: ${reminded}`);
       } finally {
         ctx.waitUntil(db.end());
       }

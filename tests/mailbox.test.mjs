@@ -59,6 +59,8 @@ function fakeGmail() {
       return json(t);
     }
     if (u.includes('userinfo')) return json({ email: 'alice@example.com' });
+    // g.revoked: Google refuses the refresh, as when a mailbox's sign-in was revoked or expired.
+    if (g.revoked && u.includes('oauth2.googleapis.com/token') && String(init?.body ?? '').includes('grant_type=refresh_token')) return json({ error: 'invalid_grant' }, 400);
     return json({ access_token: 'a', refresh_token: 'r', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify' });
   };
   return g;
@@ -268,6 +270,22 @@ test('Metivo’s own e-mails go from the company’s chosen mailbox, and only ow
   await call('alice', 'DELETE', '/api/connections/gmail');
   assert.equal((await invite('new5@example.com')).emailed, false);
   assert.equal(sent.length, 1);
+});
+
+test('a lent mailbox Google stops accepting is flagged on Settings → Gmail until a send works again', async () => {
+  const { g, call, connect } = await setup();
+  await connect('alice');
+  await call('alice', 'PUT', '/api/connections/gmail', { sendForCompany: true });
+  const invite = async (email) => (await call('alice', 'POST', '/api/invitations', { mobile: '5035550100', email, role: 'crew' })).body;
+  const flag = async () => (await call('alice', 'GET', '/api/connections')).body.find((c) => c.provider === 'gmail').sendFailedAt;
+  g.revoked = true;
+  assert.equal((await invite('a1@example.com')).emailed, false);
+  assert.ok(await flag(), 'noted');
+  await call('alice', 'PUT', '/api/connections/gmail', { sendForCompany: true });
+  assert.ok(await flag(), 'saving the screen keeps the note');
+  g.revoked = false;
+  assert.equal((await invite('a2@example.com')).emailed, true);
+  assert.equal(await flag(), null, 'cleared once it sends');
 });
 
 test('the full text finds the job, and files that came with it go into the job once', async () => {

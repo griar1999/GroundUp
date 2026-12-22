@@ -8,8 +8,9 @@
 //                         (?remember=1 keeps this device signed in for 30 days)
 //   GET  /auth/signup     same page, opened on "create account" (reached from an invitation)
 //   POST /auth/forgot     asks WorkOS to e-mail a password-reset link
-//   GET/POST /auth/text   the code texted after a password when there is no authenticator app (./text-codes.js)
+//   GET/POST /auth/text   the code texted (./text-codes.js) or e-mailed (0078) after a password when there is no authenticator app
 //   POST /auth/text/resend  a new code
+//   POST /auth/text/switch  send the code by e-mail instead of text, or the other way round (0078)
 //   GET  /auth/callback   WorkOS sends the browser back here with a one-time code
 //   POST /auth/logout     end our session and the WorkOS session (JSON
 //                         { redirect } when the caller asks for JSON)
@@ -38,7 +39,7 @@
 
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { HttpError } from '../errors.js';
-import { createSession, findSession, revokeSession, revokeAllSessions, recentSignIn, randomToken, sha256Hex, createPendingSession, findPendingSession, confirmPendingSession } from './sessions.js';
+import { createSession, findSession, revokeSession, revokeAllSessions, recentSignIn, randomToken, sha256Hex, createPendingSession, findPendingSession, confirmPendingSession, newSignInCode, setPendingCode, checkPendingCode } from './sessions.js';
 import { recordAudit } from '../services/audit.js';
 import { withSystem } from '../db/tenant.js';
 import { e164 } from '../services/sms.js';
@@ -90,7 +91,7 @@ const PAGE_FOOT = '<p><a href="/">Try again</a></p></body></html>';
 // Fixed text only. Nothing from the request or from WorkOS is placed in these
 // pages, so they cannot be used to inject markup.
 const FAILURE_PAGES = {
-  no_second_factor: ['Two-factor sign-in is required', 'Your account has no second step yet. Ask your company owner to put your mobile number on your Team profile so a code can be texted to you, or set up an authenticator app or a passkey when you sign in.'],
+  no_second_factor: ['Two-factor sign-in is required', 'Your account has no second step yet, and no sign-in code could be texted or e-mailed to you. Ask your company owner to put your mobile number on your Team profile, or set up an authenticator app or a passkey when you sign in.'],
   code_not_sent: ['The code could not be sent', 'The text with your sign-in code did not go out. Wait a minute and sign in again.'],
   code_expired: ['That code can no longer be used', 'The code is too old or was tried too many times. Sign in again for a new one.'],
   sign_in_method_not_allowed: ['That sign-in method is not available', 'Please sign in with a passkey, or with your email and password plus your authenticator app code.'],
@@ -192,20 +193,38 @@ async function rememberSignInMobile(db, { subject, email, name }, mobile) {
 }
 
 /** The page that asks for the texted code. Only fixed words and the last two digits of the number are shown. */
-function codePage(lastDigits, problem = '') {
+// The sign-in code page. `w.channel` is how this code went out: 'text' (the mobile on the person's profile, Twilio
+// Verify) or 'email' (their confirmed sign-in e-mail, 0078). `other` is the channel the person may switch to, if any.
+// Only the last two digits of the number, or a masked address, are shown.
+function codePage(w, other, problem = '') {
+  const where = w.channel === 'email'
+    ? `We e-mailed a 6-digit code to ${maskEmail(w.row.email)}.`
+    : `We texted a 6-digit code to your mobile ending in ${w.mobile.slice(-2)}.`;
+  const button = 'min-height:40px;border:1px solid #dbe1d1;border-radius:10px;background:#fff;padding:0 14px';
   return `${PAGE_HEAD}<h1 style="font-size:1.25rem">Enter your sign-in code</h1>`
-    + `<p>We texted a 6-digit code to your mobile ending in ${lastDigits}.</p>`
+    + `<p>${where}</p>`
     + (problem ? `<p role="alert" style="color:#b42318">${problem}</p>` : '')
     + '<form method="post" action="/auth/text"><label style="display:grid;gap:6px;font-weight:600">Code'
     + '<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="10" required autofocus style="font-size:1.5rem;letter-spacing:.2em;padding:10px;min-height:40px;border:1px solid #dbe1d1;border-radius:10px"></label>'
     + '<button type="submit" style="margin-top:12px;min-height:44px;width:100%;border:0;border-radius:10px;background:#f47722;color:#fff;font-size:1rem;font-weight:700">Sign in</button></form>'
-    + '<form method="post" action="/auth/text/resend" style="margin-top:12px"><button type="submit" style="min-height:40px;border:1px solid #dbe1d1;border-radius:10px;background:#fff;padding:0 14px">Text me a new code</button></form>'
+    + '<div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px">'
+    + `<form method="post" action="/auth/text/resend"><button type="submit" style="${button}">${w.channel === 'email' ? 'E-mail me a new code' : 'Text me a new code'}</button></form>`
+    + (other ? `<form method="post" action="/auth/text/switch"><button type="submit" style="${button}">${other === 'email' ? 'E-mail me a code instead' : 'Text me a code instead'}</button></form>` : '')
+    + '</div>'
     + PAGE_FOOT;
+}
+
+// "b•••@tecturainc.com": enough for the person to recognise their address, not enough to read it off a screen.
+function maskEmail(email) {
+  const [name, domain] = String(email ?? '').split('@');
+  return domain ? `${name.slice(0, 1)}•••@${domain}` : 'your e-mail';
 }
 
 // mobileFor(subject, email, inviteHash): where a sign-in code is texted (signInMobile above). `email` is always one
 // the sign-in service has confirmed (callback refuses unverified addresses), which the invitation matches rely on.
-export function createAuth({ db, workos, textCodes = null, mobileFor = (subject, email, inviteHash) => signInMobile(db, subject, email, inviteHash) }) {
+// mailer: sends e-mailed sign-in codes; in production companyMailer (src/services/companymail.js): the company's Gmail
+// sending mailbox, else Resend. send(message, companyId). Without it only texted codes are offered.
+export function createAuth({ db, workos, textCodes = null, mailer = null, mobileFor = (subject, email, inviteHash) => signInMobile(db, subject, email, inviteHash) }) {
   // `note` is a fixed sentence chosen here (never anything from the request), shown under the reason.
   const fail = (c, reason, status = 403, note = '') => {
     const [title, text] = FAILURE_PAGES[reason] ?? FAILURE_PAGES.sign_in_failed;
@@ -219,6 +238,25 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     if (code === 21608) return `This number cannot get texts from your company's texting account yet: that account may only text numbers it has verified. Ask your company owner. (Twilio reference: ${code})`;
     if (code === 60605 || code === 60410) return `Texts to this number are blocked by your company's texting settings. Ask your company owner. (Twilio reference: ${code})`;
     return `Twilio reference: ${code}.`;
+  };
+
+  // E-mails a fresh code for a waiting sign-in to the person's confirmed sign-in address. False if it did not go out.
+  const sendEmailCode = async (token, email) => {
+    if (!mailer?.configured) return false;
+    const code = newSignInCode();
+    if (!(await setPendingCode(db, token, code))) return false;
+    // From the company's own sending mailbox when it has one (src/services/companymail.js), as its other e-mails are:
+    // the person's first company still active. Someone with no company yet gets it from the fallback sender.
+    const company = (await withSystem(db, (tx) => tx.query(
+      `SELECT m.company_id FROM memberships m JOIN users u ON u.id = m.user_id
+        WHERE lower(u.email) = lower($1) AND m.status = 'active' ORDER BY m.created_at LIMIT 1`,
+      [email],
+    ))).rows[0]?.company_id ?? null;
+    return mailer.send({
+      to: email,
+      subject: `Your Tectura sign-in code: ${code}`,
+      text: `Your Tectura sign-in code is ${code}.\n\nIt works for 10 minutes. If you did not just try to sign in to Tectura, change your password.`,
+    }, company);
   };
 
   const start = (screenHint) => async (c) => {
@@ -300,10 +338,12 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     // (who run the money and settings) still need the second step from their very first sign-in.
     let firstIn = false;
     if (!twoFactor.ok && twoFactor.reason === 'no_second_factor') firstIn = !(await secondStepRequired(db, user.id, user.email));
-    if (!firstIn && !twoFactor.ok && twoFactor.reason === 'no_second_factor' && textCodes?.configured) {
-      const mobile = await mobileFor(user.id, user.email, inviteHash);
-      if (mobile) {
-        if (!(await textCodes.start(mobile))) return refuse('code_not_sent', notSentNote());
+    // The second step without an authenticator app (owner, 2026-12-22: the app is an option, not a requirement): a code
+    // texted to the mobile on the person's profile, or e-mailed to their confirmed sign-in address when there is no
+    // mobile or the text cannot go out. The person can switch between the two on the code page.
+    if (!firstIn && !twoFactor.ok && twoFactor.reason === 'no_second_factor') {
+      const mobile = textCodes?.configured ? await mobileFor(user.id, user.email, inviteHash) : null;
+      if (mobile || mailer?.configured) {
         const pendingToken = await createPendingSession(db, {
           subject: user.id,
           email: user.email,
@@ -312,10 +352,22 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
           providerSessionId: sid,
           remember: remember === '1',
         });
-        // The invitation's hash rides with the waiting sign-in, so the code page and a resend text the same number.
-        setCookie(c, pendingCookieName(c.req.url), `${pendingToken}.${inviteHash}`, cookieOptions(c.req.url, 10 * 60));
+        let channel = mobile ? 'text' : 'email';
+        let fellBack = false;
+        if (channel === 'text' && !(await textCodes.start(mobile))) {
+          if (!mailer?.configured) { await revokeSession(db, pendingToken); return refuse('code_not_sent', notSentNote()); }
+          channel = 'email';
+          fellBack = true;
+        }
+        if (channel === 'email' && !(await sendEmailCode(pendingToken, user.email))) {
+          await revokeSession(db, pendingToken);
+          return refuse('code_not_sent');
+        }
+        // The invitation's hash and the channel ride with the waiting sign-in, so the code page and a resend use the
+        // same number or address.
+        setCookie(c, pendingCookieName(c.req.url), `${pendingToken}.${inviteHash}.${channel}`, cookieOptions(c.req.url, 10 * 60));
         c.header('Cache-Control', 'no-store');
-        return c.redirect('/auth/text', 302);
+        return c.redirect(fellBack ? '/auth/text?fallback=1' : '/auth/text', 302);
       }
     }
     if (!twoFactor.ok && !firstIn) return refuse(twoFactor.reason);
@@ -337,24 +389,30 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
   // back to the start. POSTs refuse other sites, like sign-out does.
   const sameSite = (c) => { const origin = c.req.header('origin'); return !origin || new URL(origin).host === new URL(c.req.url).host; };
   const waiting = async (c) => {
-    const [token, inviteHash = ''] = (getCookie(c, pendingCookieName(c.req.url)) ?? '').split('.');
+    const [token, inviteHash = '', saved = 'text'] = (getCookie(c, pendingCookieName(c.req.url)) ?? '').split('.');
     const row = await findPendingSession(db, token);
     if (!row) return null;
-    const mobile = await mobileFor(row.subject, row.email, inviteHash);
-    return mobile ? { token, row, mobile } : null;
+    const channel = saved === 'email' ? 'email' : 'text';
+    const mobile = textCodes?.configured ? await mobileFor(row.subject, row.email, inviteHash) : null;
+    if (channel === 'text' && !mobile) return null;
+    return { token, row, mobile, channel, inviteHash };
   };
+  // The channel this waiting sign-in may switch to: e-mail from a text when e-mail can be sent, a text from e-mail
+  // when the person has a mobile on their profile.
+  const otherChannel = (w) => (w.channel === 'text' ? (mailer?.configured ? 'email' : null) : (w.mobile ? 'text' : null));
   const endWaiting = async (c, w, reason) => {
     await revokeSession(db, w.token);
     if (w.row.providerSessionId) await workos.revokeSession(w.row.providerSessionId).catch(() => {});
     deleteCookie(c, pendingCookieName(c.req.url), { path: '/', secure: isHttps(c.req.url) });
     return fail(c, reason);
   };
-  const codeScreen = (c, w, problem, status = 200) => { c.header('Cache-Control', 'no-store'); return c.html(codePage(w.mobile.slice(-2), problem), status); };
+  const codeScreen = (c, w, problem, status = 200) => { c.header('Cache-Control', 'no-store'); return c.html(codePage(w, otherChannel(w), problem), status); };
 
   async function textPage(c) {
     const w = await waiting(c);
     if (!w) return c.redirect('/auth/login', 302);
-    return codeScreen(c, w);
+    // A fixed sentence, never text from the request: the callback set ?fallback=1 when the text did not go out.
+    return codeScreen(c, w, c.req.query('fallback') === '1' && w.channel === 'email' ? 'The text could not be sent, so we e-mailed your code instead.' : '');
   }
 
   async function textCheck(c) {
@@ -363,12 +421,12 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     if (!w) return c.redirect('/auth/login', 303);
     const form = await c.req.parseBody().catch(() => ({}));
     const code = String(form.code ?? '').replace(/\s/g, '');
-    const answer = await textCodes.check(w.mobile, code);
+    const answer = w.channel === 'email' ? await checkPendingCode(db, w.token, code) : await textCodes.check(w.mobile, code);
     if (answer === 'expired') return endWaiting(c, w, 'code_expired');
-    if (answer !== 'approved') return codeScreen(c, w, 'That code is not right. Check the text and try again.', 400);
-    const session = await confirmPendingSession(db, w.token);
-    // The number has now been proved: it becomes the person's own sign-in number (0062), if they had none.
-    if (session) await rememberSignInMobile(db, w.row, w.mobile);
+    if (answer !== 'approved') return codeScreen(c, w, `That code is not right. Check the ${w.channel === 'email' ? 'e-mail' : 'text'} and try again.`, 400);
+    const session = await confirmPendingSession(db, w.token, w.channel);
+    // A texted code proves the number: it becomes the person's own sign-in number (0062), if they had none.
+    if (session && w.channel === 'text') await rememberSignInMobile(db, w.row, w.mobile);
     if (!session) return c.redirect('/auth/login', 303);
     deleteCookie(c, pendingCookieName(c.req.url), { path: '/', secure: isHttps(c.req.url) });
     setCookie(c, sessionCookieName(c.req.url), session.token, cookieOptions(c.req.url, session.maxAgeSeconds));
@@ -381,8 +439,23 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     const w = await waiting(c);
     if (!w) return c.redirect('/auth/login', 303);
     // Twilio limits how often one number gets codes; a refusal there is shown, not hidden.
-    if (!(await textCodes.start(w.mobile))) return codeScreen(c, w, 'A new code could not be sent just now. Wait a minute and try again.', 429);
+    const sent = w.channel === 'email' ? await sendEmailCode(w.token, w.row.email) : await textCodes.start(w.mobile);
+    if (!sent) return codeScreen(c, w, 'A new code could not be sent just now. Wait a minute and try again.', 429);
     return codeScreen(c, w, 'A new code is on its way.');
+  }
+
+  // "E-mail me a code instead" / "Text me a code instead": sends a code on the other channel and remembers it.
+  async function textSwitch(c) {
+    if (!sameSite(c)) throw new HttpError(403, 'cross_site_request');
+    const w = await waiting(c);
+    if (!w) return c.redirect('/auth/login', 303);
+    const other = otherChannel(w);
+    if (!other) return codeScreen(c, w);
+    const next = { ...w, channel: other };
+    const sent = other === 'email' ? await sendEmailCode(w.token, w.row.email) : await textCodes.start(w.mobile);
+    if (!sent) return codeScreen(c, w, 'That code could not be sent just now. Wait a minute and try again.', 429);
+    setCookie(c, pendingCookieName(c.req.url), `${w.token}.${w.inviteHash}.${other}`, cookieOptions(c.req.url, 10 * 60));
+    return codeScreen(c, next);
   }
 
   async function logout(c) {
@@ -454,7 +527,7 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     const [first, second] = String(session.authMethod ?? '').split('+');
     return c.json({
       // How this session signed in: Passkey, Password with an authenticator app, or Password with a texted code.
-      signedInWith: first === 'Passkey' ? 'passkey' : second === 'Text' ? 'text' : 'authenticator',
+      signedInWith: first === 'Passkey' ? 'passkey' : second === 'Text' ? 'text' : second === 'Email' ? 'email' : 'authenticator',
       recent: recentSignIn(session),
       // Only the last 4 digits of the number codes are texted to.
       textNumberEnd: user?.signin_mobile ? user.signin_mobile.slice(-4) : '',
@@ -505,8 +578,9 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
     const factors = (await workos.listAuthFactors(session.subject)).filter((f) => f?.type === 'totp');
     // Only one of this person's own apps.
     if (!factors.some((f) => f.id === id)) throw new HttpError(404, 'not_found');
-    // Owners and office people must keep a second step: without an app they need a number codes can be texted to.
-    if (factors.length === 1 && (await secondStepRequired(db, session.subject, session.email))) {
+    // Owners and office people must keep a second step: without an app they need a number codes can be texted to, or
+    // e-mailed codes (always available when e-mail is set up, since everyone has a confirmed sign-in address).
+    if (factors.length === 1 && !mailer?.configured && (await secondStepRequired(db, session.subject, session.email))) {
       const mobile = textCodes?.configured ? await mobileFor(session.subject, session.email, '') : null;
       if (!mobile) throw new HttpError(409, 'last_second_step', 'This is your only second step. Set up texted codes first, or add another app.');
     }
@@ -549,6 +623,7 @@ export function createAuth({ db, workos, textCodes = null, mobileFor = (subject,
       app.get('/auth/text', textPage);
       app.post('/auth/text', textCheck);
       app.post('/auth/text/resend', textResend);
+      app.post('/auth/text/switch', textSwitch);
       app.post('/auth/logout', logout);
       app.post('/auth/logout-everywhere', logoutEverywhere);
       app.get('/auth/security', securityStatus);

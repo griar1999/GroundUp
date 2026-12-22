@@ -13,15 +13,16 @@
 //     and cannot be phished. The build plan makes passkeys the default.
 //   * Password or emailed code: accepted only if the person has an
 //     authenticator app set up with WorkOS. WorkOS challenges an enrolled
-//     person for their code before it completes the sign-in, and "Require MFA"
-//     in the WorkOS dashboard forces everyone else to enrol first. WorkOS
+//     person for their code before it completes the sign-in. The app is optional
+//     (owner, 2026-12-22): "Require MFA" is off in the WorkOS dashboard, and people
+//     without an app get a texted or e-mailed code instead (below). WorkOS
 //     lists a factor only after the person has proved it with a first code
 //     (checked against the live API on 2026-12-04: a factor that was started
 //     but never confirmed is not listed), so a half-finished setup does not
 //     count.
 //   * Password with no authenticator app: refused here, but src/auth/routes.js may then finish the sign-in
-//     with a code texted to the mobile number on the person's Team profile (Twilio Verify). Only a session
-//     whose code was confirmed is ever given two_factor = true.
+//     with a code texted to the mobile number on the person's Team profile (Twilio Verify) or e-mailed to their
+//     confirmed sign-in address (0078). Only a session whose code was confirmed is ever given two_factor = true.
 //   * Everything else (Google and other social sign-in, company SSO, support
 //     impersonation, migrated sessions): refused until someone has confirmed
 //     how WorkOS applies two-factor to that method and added it here on

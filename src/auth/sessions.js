@@ -1,7 +1,7 @@
 // src/auth/sessions.js
 // Creates, looks up and ends sign-in sessions. Serves the sign-in routes
 // (src/auth/routes.js) and the API's resolveSession hook (src/app.js).
-// Reads/writes: sessions (db/migrations/0003_sessions.sql).
+// Reads/writes: sessions (db/migrations/0003_sessions.sql; e-mailed sign-in codes: 0078_email_codes.sql).
 //
 // The browser holds a random 256-bit value in an HttpOnly cookie; the database
 // holds only its SHA-256. Every call here uses withSystem because a session is
@@ -93,7 +93,7 @@ export async function findPendingSession(db, token) {
  * Turns a waiting sign-in into a full session once its code was right: a new token (the waiting one stops
  * working), two_factor on, and the usual lifetime. Returns the cookie value, or null if it was no longer waiting.
  */
-export async function confirmPendingSession(db, token) {
+export async function confirmPendingSession(db, token, channel = 'text') {
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null;
   const fresh = randomToken();
   return withSystem(db, async (tx) => {
@@ -109,7 +109,7 @@ export async function confirmPendingSession(db, token) {
     await tx.query(
       `UPDATE sessions SET token_hash = $2, two_factor = true, auth_method = $3, last_seen_at = now(),
               expires_at = now() + make_interval(secs => $4), idle_timeout_seconds = $5 WHERE id = $1`,
-      [row.id, await sha256Hex(fresh), `${first}+Text`, maxAgeSeconds, idleSeconds],
+      [row.id, await sha256Hex(fresh), `${first}+${channel === 'email' ? 'Email' : 'Text'}`, maxAgeSeconds, idleSeconds],
     );
     return { token: fresh, maxAgeSeconds };
   });
@@ -189,5 +189,50 @@ export async function revokeSession(db, token) {
       [tokenHash],
     );
     return rows[0]?.provider_session_id || null;
+  });
+}
+
+// E-mailed sign-in codes (0078). Wrong answers are counted on the row; after MAX_CODE_TRIES the code is spent.
+const MAX_CODE_TRIES = 5;
+
+/** A fresh 6-digit code, every value equally likely. */
+export function newSignInCode() {
+  const limit = 4294000000; // a multiple of 1,000,000 below 2^32, so the remainder carries no bias
+  for (;;) {
+    const [n] = crypto.getRandomValues(new Uint32Array(1));
+    if (n < limit) return String(n % 1000000).padStart(6, '0');
+  }
+}
+
+/**
+ * Stores the code e-mailed for this waiting sign-in (its hash only); a resend replaces the code. Wrong answers are
+ * not reset by a resend: they count for the whole waiting sign-in, so asking for new codes does not buy more guesses.
+ */
+export async function setPendingCode(db, token, code) {
+  if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return false;
+  return withSystem(db, async (tx) => (await tx.query(
+    `UPDATE sessions SET code_hash = $2
+      WHERE token_hash = $1 AND two_factor = false AND revoked_at IS NULL AND expires_at > now() RETURNING id`,
+    [await sha256Hex(token), await sha256Hex(`${token}:${code}`)],
+  )).rows.length === 1);
+}
+
+/** 'approved', 'wrong' or 'expired' (no code, too many wrong answers, or the waiting sign-in is over). */
+export async function checkPendingCode(db, token, code) {
+  if (typeof token !== 'string' || !TOKEN_PATTERN.test(token) || !/^\d{6}$/.test(String(code))) return 'wrong';
+  const want = await sha256Hex(`${token}:${code}`);
+  return withSystem(db, async (tx) => {
+    const row = (await tx.query(
+      `SELECT id, code_hash, code_tries FROM sessions
+        WHERE token_hash = $1 AND two_factor = false AND revoked_at IS NULL AND expires_at > now() FOR UPDATE`,
+      [await sha256Hex(token)],
+    )).rows[0];
+    if (!row || !row.code_hash || row.code_tries >= MAX_CODE_TRIES) return 'expired';
+    if (row.code_hash === want) {
+      await tx.query("UPDATE sessions SET code_hash = '' WHERE id = $1", [row.id]);
+      return 'approved';
+    }
+    await tx.query('UPDATE sessions SET code_tries = code_tries + 1 WHERE id = $1', [row.id]);
+    return row.code_tries + 1 >= MAX_CODE_TRIES ? 'expired' : 'wrong';
   });
 }

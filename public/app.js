@@ -11831,9 +11831,9 @@ async function connectionScreen(me, provider) {
   if (!c) return show(header('Connections', me, back), nav('settings'), el('main', { class: 'main' }, provider === 'failed' && notice('That sign-in could not be completed. Try again.', 'error'), connectionsPanel(linked)));
   if (provider === 'plaid') return plaidScreen(me, c, back);
   const problem = el('div', {});
-  // The company's automatic e-mails (invitations, sign-in codes) could not go from this mailbox: Google no longer
-  // accepts its sign-in, so it has to be connected again (src/services/companymail.js notes the failure).
-  if (c.sendFailedAt && c.connected) problem.append(notice('Tectura could not send e-mail from this mailbox: Google no longer accepts its sign-in. Tap Disconnect, then Connect Gmail again. Invitations and sign-in codes will be e-mailed again after that.', 'error'));
+  // The company's automatic e-mails (invitations, sign-in codes) could not go from this mailbox: Google refused its
+  // sign-in, or sending was not allowed when it was connected; either way it has to be connected again (src/services/companymail.js notes the failure).
+  if (c.sendFailedAt && c.connected) problem.append(notice('Tectura could not send e-mail from this mailbox. Tap Disconnect, then connect Gmail again and tick every box on Google’s screen, including “Send email on your behalf”. Invitations and sign-in codes are e-mailed again after that.', 'error'));
   // Formatted options (the signature) are written in a rich text box, kept here by key.
   const rich = {};
   const read = () => Object.fromEntries(c.options.map((o) => [o.key, o.kind === 'switch' ? form.elements[o.key].checked : o.kind === 'rich' ? (rich[o.key].text() ? rich[o.key].html() : '') : form.elements[o.key].value]));

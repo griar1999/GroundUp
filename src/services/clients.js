@@ -151,6 +151,7 @@ export async function createClient(tx, ctx, input) {
       [ctx.companyId, ...Object.values(clean)],
     );
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'client.created', target: clean.name });
+    await saveMainContact(tx, ctx, rows[0].id, input.contactName);
     return getClient(tx, ctx, rows[0].id);
   } catch (err) {
     throw taken(err);
@@ -178,7 +179,22 @@ export async function updateClient(tx, ctx, id, input) {
       throw taken(err);
     }
   }
+  await saveMainContact(tx, ctx, id, input.contactName);
   return getClient(tx, ctx, id);
+}
+
+/**
+ * Contact name on the client form (owner, 2026-12-22: "Add the contact name here as well"): the client's first
+ * contact, the one the Clients list shows and a new job's Client PM starts from. A name renames that contact, or adds
+ * it when the client has none; an empty box leaves contacts alone (they are removed on the profile, not here).
+ */
+async function saveMainContact(tx, ctx, clientId, contactName) {
+  if (contactName === undefined || contactName === null) return;
+  const name = text(contactName, 120, 'The contact name');
+  if (!name) return;
+  const first = (await tx.query('SELECT id FROM client_contacts WHERE client_id = $1 ORDER BY created_at LIMIT 1', [clientId])).rows[0];
+  if (first) await tx.query('UPDATE client_contacts SET name = $2 WHERE id = $1', [first.id, name]);
+  else await tx.query('INSERT INTO client_contacts (company_id, client_id, name) VALUES ($1, $2, $3)', [ctx.companyId, clientId, name]);
 }
 
 /** Only a client with no jobs can be removed, so no job loses its history. */

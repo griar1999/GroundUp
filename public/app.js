@@ -5930,7 +5930,10 @@ function jobRail(job, statuses, tabKey) {
     };
     search.addEventListener('input', draw);
     loaded.then((rows) => {
-      all = rows;
+      // Only jobs still under way (owner, 2026-12-22): a finished status or phase (marked closed in Settings, or named
+      // Completed, Archived, Done...) or an archived client leaves the list. The job being looked at always stays.
+      const over = new Set(statuses.filter((g) => g.isClosed || /^(complete|completed|done|closed|archived?|cancel+ed|lost)$/i.test(String(g.label ?? '').trim())).map((g) => g.id));
+      all = stage === 'job' ? rows.filter((j) => j.id === job.id || (!over.has(j.groupId) && !over.has(j.phaseId) && !j.clientArchived)) : rows;
       draw();
       // The open job is brought into view in a long list.
       ul.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
@@ -8846,6 +8849,8 @@ function filesCard(o) {
 
 // Per job: the label being shown ('' all) and the search words.
 const fileView = {};
+// Per job: its linked Dropbox folder read live, by sub-folder ('' the top): null while reading, then the browse answer.
+const dropboxLive = {};
 
 /** A small coloured tag. Its colour is set through the style object: the live site allows no style attributes. */
 function labelTag(label, attrs = {}) {
@@ -9133,6 +9138,32 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     return parts.slice(0, -1).join('/');
   };
   const all = [...files.filter((f) => !isPlanSet(f)), ...extra].map((f) => ({ ...f, dir: dirOf(f) }));
+  // The linked folder read live from Dropbox (owner, 2026-12-22, a Finder screenshot: "showing the folder like this
+  // within Files"), so its folders show at once, before every file has come in. People who run jobs only: the listing
+  // goes through GET /api/dropbox/browse. A Dropbox file not yet in Tectura is listed too; a tap brings it in
+  // (POST /api/projects/:id/dropbox/import) and opens it. Kept per job and folder for this visit.
+  const live = (dropboxLive[job.id] ??= new Map());
+  const liveRead = (dir) => {
+    if (!job.dropboxFolder || !can('projects.edit') || live.has(dir)) return;
+    live.set(dir, null);
+    api('GET', `/api/dropbox/browse?path=${encodeURIComponent(dir ? `${job.dropboxFolder}/${dir}` : job.dropboxFolder)}`)
+      .then((out) => { live.set(dir, out); draw(); }, () => live.set(dir, { folders: [], files: [] }));
+  };
+  const known = new Set(files.map((f) => (f.dropboxPath ?? '').toLowerCase()).filter(Boolean));
+  const bringIn = async (d) => {
+    try {
+      toast(`Bringing in ${d.name}…`);
+      const out = await api('POST', `/api/projects/${job.id}/dropbox/import`, { files: [{ id: d.id, name: d.name, path: d.path }], labelIds: [] });
+      if (!out.added && out.skipped?.[0]) return toast(`${d.name}: ${out.skipped[0].why}`);
+      const fresh = await api('GET', `/api/projects/${job.id}/files`, undefined, { fresh: true });
+      const made = fresh.find((f) => (f.dropboxPath ?? '').toLowerCase() === d.path.toLowerCase());
+      if (made) openFile(`/api/files/${made.id}/file`, made.fileName).catch(() => {});
+      await reload();
+    } catch (err) { problem.replaceChildren(notice(err.message, 'error')); }
+  };
+  const waitingRow = (d) => el('li', {}, el('button', { type: 'button', class: 'line fl-folder', onclick: () => (d.addable ? bringIn(d) : toast(`${d.name} is not a PDF, photo, Excel, Word or CSV file under 25 MB.`)) },
+    el('span', { class: 'file-icon' }, icon('file')),
+    el('div', { class: 'what' }, el('b', { class: 'wrap' }, d.name), el('span', {}, d.addable ? 'In Dropbox · tap to bring in' : 'In Dropbox only'))));
   const problem = el('div', {});
   const list = el('ul', { class: 'fl-days', 'aria-label': 'Files' });
   // Who may relabel: people who run jobs; money files need money rights too (the server checks again).
@@ -9230,20 +9261,25 @@ function jobFilesCard(me, job, files, documents, labels, reload) {
     // Every label with its count behind the filter icon; Settings people also get "Edit labels".
     slot.replaceChildren(filterIcon('Filter by label', [['', `All (${all.length})`], ...labels.map((l) => [l.id, `${l.name} (${count(l.id)})`]), ...(can('settings.manage') ? [['__edit', 'Edit labels…']] : [])], view.label, (v) => { if (v === '__edit') return go('#/settings/file-labels'); view.label = v; draw(); }));
     // Searching or filtering by label looks through every folder at once; otherwise the list shows one folder.
-    const browsing = !q && !view.label && all.some((f) => f.dir);
+    const browsing = !q && !view.label && (Boolean(job.dropboxFolder && can('projects.edit')) || all.some((f) => f.dir));
     if (!browsing) {
       list.replaceChildren(...(shown.length ? groups(shown) : [el('li', { class: 'meta' }, q ? 'No files match.' : 'No files yet.')]));
       return;
     }
-    if (view.dir && !all.some((f) => f.dir === view.dir || f.dir.startsWith(`${view.dir}/`))) view.dir = '';
+    liveRead(view.dir);
+    const now = live.get(view.dir);
     const depth = view.dir ? view.dir.split('/').length : 0;
     const inside = (f) => (view.dir ? f.dir.startsWith(`${view.dir}/`) : f.dir !== '');
-    const subs = [...new Set(all.filter(inside).map((f) => f.dir.split('/').slice(0, depth + 1).join('/')))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+    const fromDropbox = (now?.folders ?? []).map((d) => (view.dir ? `${view.dir}/${d.name}` : d.name));
+    const subs = [...new Set([...all.filter(inside).map((f) => f.dir.split('/').slice(0, depth + 1).join('/')), ...fromDropbox])].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
     const here = all.filter((f) => f.dir === view.dir);
+    const waiting = (now?.files ?? []).filter((d) => !known.has(d.path.toLowerCase()));
     list.replaceChildren(...[
       view.dir && el('li', {}, crumbs()),
       subs.length > 0 && el('li', {}, el('ul', { class: 'lines', 'aria-label': 'Folders' }, subs.map(folderRow))),
-      ...(here.length ? groups(here) : subs.length ? [] : [el('li', { class: 'meta' }, 'This folder is empty.')]),
+      ...groups(here),
+      waiting.length > 0 && el('li', { class: 'fl-day' }, el('small', { class: 'jc-lab' }, 'In Dropbox, not brought in yet'), el('ul', { class: 'lines' }, waiting.map(waitingRow))),
+      !subs.length && !here.length && !waiting.length && el('li', { class: 'meta' }, now === null ? 'Reading Dropbox…' : 'This folder is empty.'),
     ].filter(Boolean));
   };
   draw();

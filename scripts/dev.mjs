@@ -213,6 +213,8 @@ const DEV_DROPBOX = [
   { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita' },
   { tag: 'file', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permit.pdf', size: 9000 },
   { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permits' },
+  { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Site photos' },
+  { tag: 'file', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Model.skp', size: 9000 },
   { tag: 'file', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permits/Electrical permit.pdf', size: 9000 },
   { tag: 'folder', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permits/Inspections' },
   { tag: 'file', path: '/Ventures/Tectura/UPS Stores/Approved/UPS 2318 - Santa Clarita/Permits/Inspections/Final.pdf', size: 9000 },

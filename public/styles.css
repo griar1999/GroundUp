@@ -3066,3 +3066,8 @@ input.readonly { background: var(--soft); color: var(--muted); }
   .idoc .idoc-kind { flex: 1 1 0; width: 0; min-width: 0; }
 }
 .to-head { justify-content: space-between; }
+/* Settings → Connections → Dropbox → Job folders: one card per job (the internal-documents card style). */
+.dbx-match { cursor: pointer; }
+.dbx-match .idoc-top input[type=checkbox] { width: 22px; height: 22px; flex: none; }
+.dbx-job-name { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.dbx-match select { min-height: 40px; width: 100%; }

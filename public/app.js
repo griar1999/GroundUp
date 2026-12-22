@@ -1316,6 +1316,7 @@ async function route() {
     if (section === 'settings' && id === 'file-labels') return await fileLabelsScreen(me);
     if (section === 'settings' && id === 'internal-docs') return await internalDocsScreen(me);
     if (section === 'settings' && id === 'price-book') return await priceBookScreen(me);
+    if (section === 'settings' && id === 'connections' && action === 'dropbox' && sub === 'folders') return await dropboxFoldersScreen(me);
     if (section === 'settings' && id === 'connections' && action) return await connectionScreen(me, action);
     if (section === 'settings') return await settingsScreen(me, message, id);
     if (section === 'money') return await moneyScreen(me);
@@ -11897,15 +11898,88 @@ async function mondayBoards() {
   return [el('section', { class: 'card', 'aria-label': 'Boards' }, el('div', { class: 'row' }, el('h2', {}, 'Boards'), el('span', { class: 'spacer' }), chips), problem, boards.length === 0 ? el('span', { class: 'meta' }, 'None') : el('ul', { class: 'lines' }, boards.map(line)))];
 }
 
-/** The Dropbox connection's status: job files copied, still waiting, and the last problem (GET /api/dropbox). */
+/**
+ * The Dropbox connection's job folders: how many jobs are linked, their files copied and still waiting, the last
+ * problem (GET /api/dropbox), and Find job folders, which links every job to its folder at once.
+ */
 async function dropboxCopies() {
   const s = await api('GET', '/api/dropbox');
   return [el(
-    'section',
-    { class: 'card', 'aria-label': 'Job files' },
-    el('div', { class: 'row' }, el('h2', {}, 'Job files'), el('span', { class: 'spacer' }), el('span', { class: 'chip ok' }, `${s.copied} copied`), s.waiting > 0 && el('span', { class: 'chip' }, `${s.waiting} waiting`)),
+    'a',
+    { class: 'card set-card', href: '#/settings/connections/dropbox/folders', 'aria-label': 'Job folders' },
+    el('h2', {}, 'Job folders'),
+    el('p', {}, [`${s.linked} ${s.linked === 1 ? 'job' : 'jobs'} linked`, `${s.copied} files copied`, s.waiting > 0 && `${s.waiting} waiting`].filter(Boolean).join(' · ')),
     s.error && notice(s.error, 'error'),
+    el('span', { class: 'set-go', 'aria-hidden': 'true' }, icon('chevRight')),
   )];
+}
+
+/**
+ * Settings > Connections > Dropbox > Job folders (owner, 2026-12-22): every folder under the company's jobs folder
+ * (Ventures/Tectura/<client>/Approved|Completed) matched to its job by store number (GET /api/dropbox/job-folders).
+ * New matches come ticked; Link links them all (POST), then each job brings in its files, a job at a time, with the
+ * progress shown (POST /api/projects/:id/dropbox/sync, asked again while a job has more).
+ */
+async function dropboxFoldersScreen(me) {
+  const back = { href: '#/settings/connections/dropbox', label: 'Dropbox' };
+  if (!me.current.permissions.includes('settings.manage')) return go('#/settings/connections/dropbox');
+  const problem = el('div', {});
+  show(header('Job folders', me, back), nav('settings'), el('main', { class: 'main narrow' }, el('p', { class: 'meta' }, 'Looking through Dropbox…')));
+  let found;
+  try { found = await api('GET', '/api/dropbox/job-folders', undefined, { fresh: true }); } catch (err) {
+    show(header('Job folders', me, back), nav('settings'), el('main', { class: 'main narrow' }, notice(err.message, 'error')));
+    return;
+  }
+  // Each job: a tick and, when several folders share its store number, which one.
+  const rows = found.jobs.map((j) => {
+    const already = j.folders.find((f) => f.path.toLowerCase() === (j.linked ?? '').toLowerCase());
+    const pick = j.folders.length > 1
+      ? el('select', { 'aria-label': `${j.name}: folder` }, j.folders.map((f) => el('option', { value: f.path, selected: f === (already ?? j.folders[0]) }, `${f.name} · ${f.where}`)))
+      : null;
+    const tick = el('input', { type: 'checkbox', checked: !already, 'aria-label': `Link ${j.name}` });
+    const one = j.folders[0];
+    return { j, tick, pick, already, node: el('label', { class: 'idoc dbx-match' },
+      el('div', { class: 'idoc-top' }, tick, el('b', { class: 'dbx-job-name' }, j.name), already ? el('span', { class: 'chip ok' }, 'Linked') : j.linked ? el('span', { class: 'chip' }, 'Linked elsewhere') : null),
+      pick ?? el('div', { class: 'idoc-meta' }, el('span', {}, one.name), el('span', {}, one.where))) };
+  });
+  const chosen = () => rows.filter((r) => r.tick.checked);
+  const progress = el('p', { class: 'meta', 'aria-live': 'polite' });
+  const linkButton = el('button', { type: 'button', class: 'primary', onclick: async () => {
+    const picked = chosen();
+    if (picked.length === 0) return;
+    linkButton.disabled = true;
+    problem.replaceChildren();
+    try {
+      await api('POST', '/api/dropbox/job-folders', { links: picked.map((r) => ({ jobId: r.j.id, path: r.pick ? r.pick.value : r.j.folders[0].path })) });
+      // Files come in a job at a time, 25 a request, so a long list never runs into the server's limits.
+      let added = 0;
+      for (const [i, r] of picked.entries()) {
+        progress.textContent = `Bringing in files · ${r.j.name} (${i + 1} of ${picked.length})`;
+        for (let more = true; more;) {
+          const out = await api('POST', `/api/projects/${r.j.id}/dropbox/sync`);
+          added += out.added;
+          more = out.more && out.added > 0;
+        }
+      }
+      toast(`${picked.length} ${picked.length === 1 ? 'job' : 'jobs'} linked · ${added} ${added === 1 ? 'file' : 'files'} brought in`);
+      return dropboxFoldersScreen(me);
+    } catch (err) {
+      problem.replaceChildren(notice(err.message, 'error'));
+      progress.textContent = '';
+      linkButton.disabled = false;
+    }
+  } }, 'Link');
+  const count = () => { const n = chosen().length; linkButton.textContent = n ? `Link ${n} ${n === 1 ? 'job' : 'jobs'}` : 'Link'; linkButton.disabled = n === 0; };
+  rows.forEach((r) => r.tick.addEventListener('change', count));
+  count();
+  show(header('Job folders', me, back), nav('settings'), el('main', { class: 'main narrow' },
+    el('section', { class: 'card' },
+      el('div', { class: 'row rt-head' }, el('h2', {}, found.root.split('/').filter(Boolean).join(' / ')), iconButton('refresh', 'Look again', { onclick: () => dropboxFoldersScreen(me) })),
+      el('p', { class: 'meta' }, `${found.jobs.length} ${found.jobs.length === 1 ? 'job has' : 'jobs have'} a folder${found.unmatched ? ` · ${found.unmatched} ${found.unmatched === 1 ? 'folder matches' : 'folders match'} no job` : ''}`),
+      problem,
+      rows.length ? el('div', { class: 'idocs' }, rows.map((r) => r.node)) : el('p', { class: 'meta' }, 'No folder names start with a job’s store number, such as “UPS 6626”.'),
+      rows.length > 0 && el('div', { class: 'row' }, linkButton),
+      progress)));
 }
 
 async function quickbooksLinks(redraw) {

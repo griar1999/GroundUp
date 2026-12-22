@@ -135,7 +135,7 @@ export async function autoMatch(tx, companyId) {
 }
 
 // A line is settled when the books or the register have it, or a person has said what it was.
-const SETTLED = `(l.check_id IS NOT NULL OR l.qb_payment_id IS NOT NULL OR l.project_id IS NOT NULL OR l.category <> '' OR l.note <> '' OR EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id))`;
+export const SETTLED = `(l.check_id IS NOT NULL OR l.qb_payment_id IS NOT NULL OR l.project_id IS NOT NULL OR l.category <> '' OR l.note <> '' OR EXISTS (SELECT 1 FROM recon_line_splits sp WHERE sp.line_id = l.id))`;
 
 const monthStart = (month) => {
   if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw invalid('Choose a month.');

@@ -11866,14 +11866,95 @@ async function plaidScreen(me, c, back) {
 // register, QuickBooks, a job. For people who may see money only.
 
 /** What the Reconcile screens remember while the app is open. */
-// view: 'statements' (the list), 'deposits' (every dollar in) or 'month-end' (the checklist), owner 2026-12-12.
-const reconView = { month: null, adding: false, filter: 'open', editing: null, view: 'statements' };
+// view: 'accounts' (balances and every line, owner 2026-12-22; the first view), 'statements' (the list), 'deposits'
+// (every dollar in) or 'month-end' (the checklist), owner 2026-12-12. account: the account open in Accounts.
+const reconView = { month: null, adding: false, filter: 'open', editing: null, view: 'accounts', account: null, accountQuery: '' };
 
-/** The three views of Money > Statement, as chips at the top: the statements, every deposit, and the month-end checklist. */
+/** The views of Money > Statement, as chips at the top: the accounts, the statements, every deposit, and the month-end checklist. */
 function statementViews(me) {
-  return el('div', { class: 'chips', role: 'group', 'aria-label': 'Statement view' }, [['statements', 'Statements'], ['deposits', 'Deposits'], ['month-end', 'Month-end']].map(([k, label]) =>
-    el('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(reconView.view === k), onclick: () => { reconView.view = k; reconCache = null; reconcileScreen(me); } }, label)));
+  return el('div', { class: 'chips', role: 'group', 'aria-label': 'Statement view' }, [['accounts', 'Accounts'], ['statements', 'Statements'], ['deposits', 'Deposits'], ['month-end', 'Month-end']].map(([k, label]) =>
+    el('button', { type: 'button', class: 'chip-btn', 'aria-pressed': String(reconView.view === k), onclick: () => { reconView.view = k; reconView.account = null; reconCache = null; reconcileScreen(me); } }, label)));
 }
+/**
+ * Money > Statement > Accounts (owner, 2026-12-22): each bank and card account with its balance from the bank, and,
+ * tapped, every one of its lines (uploaded statements and the bank feed alike), newest first by month, with search.
+ * GET /api/bank-accounts and /api/bank-accounts/:id/lines (src/services/bankaccounts.js). A line opens its month's
+ * statement, where it is explained. Amounts are cents; money out is negative, as in Reconcile.
+ */
+async function statementAccounts(me) {
+  const list = await api('GET', '/api/bank-accounts');
+  const monthOf = (d) => new Date(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  const synced = (t) => t && new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const account = list.find((a) => a.id === reconView.account);
+  if (!account) {
+    reconView.account = null;
+    // A card says what is owed on it; a bank account what is in it.
+    const card = (a) => el('button', { type: 'button', class: 'ac-card', onclick: () => { reconView.account = a.id; reconView.accountQuery = ''; statementAccounts(me); } },
+      el('div', { class: 'ac-top' }, el('b', {}, a.name), el('span', { class: 'ac-pill' }, [a.kind === 'card' ? 'Card' : 'Bank', a.mask && `••${a.mask}`].filter(Boolean).join(' '))),
+      a.balance?.currentCents != null
+        ? el('div', { class: 'ac-bal' }, el('small', {}, a.kind === 'card' ? 'Owed' : 'Balance'), el('strong', {}, dollars(a.balance.currentCents)),
+          a.balance.availableCents != null && el('span', { class: 'meta' }, `${a.kind === 'card' ? 'Available credit' : 'Available'} ${dollars(a.balance.availableCents)}`))
+        : el('div', { class: 'ac-bal' }, el('span', { class: 'meta' }, 'No balance: not connected to the bank')),
+      el('span', { class: 'meta' }, [`${a.lines} ${a.lines === 1 ? 'transaction' : 'transactions'}`, a.firstDate && `${monthOf(a.firstDate)} – ${monthOf(a.lastDate)}`, a.open > 0 && `${a.open} to explain`].filter(Boolean).join(' · ')),
+      a.lastSynced && el('span', { class: 'meta' }, `Bank feed synced ${synced(a.lastSynced)}`));
+    show(
+      header('Statement', me), nav('money'), moneyTabs('reconcile'),
+      el('main', { class: 'main' }, statementViews(me),
+        list.length ? el('div', { class: 'ac-grid' }, list.map(card)) : el('p', { class: 'card meta center' }, 'No bank or card accounts yet. Connect one under Settings > Connections > Plaid, or upload a statement.')),
+    );
+    return;
+  }
+  // One account: search, then its lines by month, 200 at a time.
+  const lines = [];
+  let more = false;
+  const body = el('div', { class: 'ac-lines' });
+  const load = async (fresh) => {
+    if (fresh) lines.length = 0;
+    const last = lines[lines.length - 1];
+    const q = encodeURIComponent(reconView.accountQuery ?? '');
+    const page = await api('GET', `/api/bank-accounts/${account.id}/lines?q=${q}${last ? `&before=${last.date}|${last.id}` : ''}`);
+    lines.push(...page.lines);
+    more = page.more;
+    paint();
+  };
+  const paint = () => {
+    const months = [];
+    for (const l of lines) {
+      const key = l.date.slice(0, 7);
+      if (months[months.length - 1]?.key !== key) months.push({ key, rows: [] });
+      months[months.length - 1].rows.push(l);
+    }
+    body.replaceChildren(
+      ...months.map((m) => el('section', { class: 'card', 'aria-label': monthOf(m.key) },
+        el('div', { class: 'row' }, el('h2', {}, new Date(Number(m.key.slice(0, 4)), Number(m.key.slice(5)) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })), el('span', { class: 'spacer' }),
+          el('span', { class: 'meta' }, `In ${dollars(m.rows.filter((l) => l.amountCents > 0).reduce((s, l) => s + l.amountCents, 0))} · Out ${dollars(-m.rows.filter((l) => l.amountCents < 0).reduce((s, l) => s + l.amountCents, 0))}`)),
+        el('ul', { class: 'lines' }, m.rows.map((l) => el('li', {}, el('a', { class: 'line', href: `#/reconcile/${l.statementId}` },
+          tick(l.explained ? 'done' : '', l.explained ? 'Explained' : 'Not explained yet', null),
+          el('div', { class: 'what' }, el('b', {}, l.description), el('span', {}, [day(l.date), l.checkNumber && `Check ${l.checkNumber}`, l.fromFeed ? 'Bank feed' : 'Statement'].filter(Boolean).join(' · '))),
+          el('span', { class: `when amount${l.amountCents > 0 ? ' in' : ''}` }, dollars(l.amountCents)))))))),
+      ...[!lines.length && el('p', { class: 'card meta center' }, reconView.accountQuery ? 'Nothing matches.' : 'No transactions yet.'),
+        more && el('button', { type: 'button', class: 'button', onclick: () => load(false) }, 'Show more')].filter(Boolean),
+    );
+  };
+  let wait = null;
+  const search = el('input', { type: 'search', 'aria-label': `Search ${account.name}`, placeholder: 'Search description, check # or amount', value: reconView.accountQuery ?? '', oninput: (e) => {
+    reconView.accountQuery = e.target.value;
+    clearTimeout(wait);
+    wait = setTimeout(() => load(true).catch((err) => toast(err.message)), 250);
+  } });
+  show(
+    header('Statement', me), nav('money'), moneyTabs('reconcile'),
+    el('main', { class: 'main' }, statementViews(me),
+      el('div', { class: 'ac-head' },
+        iconButton('left', 'All accounts', { onclick: () => { reconView.account = null; statementAccounts(me); } }),
+        el('div', { class: 'ac-title' }, el('b', {}, account.name),
+          el('span', { class: 'meta' }, account.balance?.currentCents != null ? `${account.kind === 'card' ? 'Owed' : 'Balance'} ${dollars(account.balance.currentCents)}${account.balance.availableCents != null ? ` · Available ${dollars(account.balance.availableCents)}` : ''}` : `${account.lines} transactions`))),
+      el('span', { class: 'search-wrap' }, search),
+      body),
+  );
+  await load(true);
+}
+
 let reconCache = null;
 
 /**
@@ -12049,6 +12130,7 @@ async function reconcileScreen(me) {
   const now = new Date();
   const months = Array.from({ length: 18 }, (_, i) => { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; });
   if (!reconView.month) [, reconView.month] = months;
+  if (reconView.view === 'accounts') return statementAccounts(me);
   if (reconView.view === 'deposits') return statementDeposits(me);
   if (reconView.view === 'month-end') return statementMonthEnd(me, months);
   const data = await api('GET', `/api/reconcile?month=${reconView.month}`);

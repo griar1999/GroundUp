@@ -23,7 +23,7 @@ function fakePlaid() {
     const ok = (data) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
     if (path === '/link/token/create') return ok({ link_token: 'link-sandbox-1' });
     if (path === '/item/public_token/exchange') return ok({ access_token: 'access-sandbox-secret', item_id: 'item-1' });
-    if (path === '/accounts/get') return ok({ item: { institution_id: 'ins_1' }, accounts: [{ account_id: 'acc-chk', name: 'Checking', mask: '4784', type: 'depository' }] });
+    if (path === '/accounts/get') return ok({ item: { institution_id: 'ins_1' }, accounts: [{ account_id: 'acc-chk', name: 'Checking', mask: '4784', type: 'depository', balances: { current: 15234.56, available: 15000, limit: null, iso_currency_code: 'USD' } }] });
     if (path === '/institutions/get_by_id') return ok({ institution: { name: 'Bank of the Sierra' } });
     if (path === '/transactions/sync') {
       const page = state.pages.shift() ?? { added: [], modified: [], removed: [], next_cursor: body.cursor ?? 'c0', has_more: false };
@@ -208,4 +208,30 @@ test('card feed: lines take their job or category from the card ledger, nearest 
   assert.equal((await call('alice', 'GET', '/api/money/deposits')).body.rows.length, 0, 'a card payment is not a deposit');
   const tiles = (await call('alice', 'GET', '/api/money/overview')).body.tiles;
   assert.equal(tiles.bankToExplain.count, 0, 'open card charges are not bank withdrawals');
+});
+
+test('Accounts: each account with its balance from the bank and every line, newest first, with search; money people only', async () => {
+  const { call, fake } = await setup();
+  const account = (await call('alice', 'POST', '/api/reconcile/accounts', { name: 'Bank of the Sierra', kind: 'bank' })).body;
+  await call('alice', 'POST', '/api/reconcile/statements', { accountId: account.id, month: '2026-11', fileName: 'nov.pdf', rows: [{ date: '2026-11-20', description: 'HOME DEPOT', amountCents: -12000 }, { date: '2026-11-25', description: 'CHECK 3301', amountCents: -50000 }] });
+  fake.state.pages.push({ added: [{ transaction_id: 't-dep', account_id: 'acc-chk', amount: -13275.5, date: '2026-12-02', name: 'Mobile Deposit', pending: false }], modified: [], removed: [], next_cursor: 'c1', has_more: false });
+  await call('alice', 'POST', '/api/plaid/items', { publicToken: 'public-sandbox-1234567' });
+
+  const list = (await call('alice', 'GET', '/api/bank-accounts')).body;
+  assert.equal(list.length, 1);
+  assert.deepEqual([list[0].name, list[0].lines, list[0].firstDate, list[0].lastDate, list[0].mask], ['Bank of the Sierra', 3, '2026-11-20', '2026-12-02', '4784']);
+  assert.deepEqual(list[0].balance, { currentCents: 1523456, availableCents: 1500000, limitCents: null, currency: 'USD' });
+  assert.equal(JSON.stringify(list).includes('access-sandbox'), false, 'no token leaves');
+
+  const all = (await call('alice', 'GET', `/api/bank-accounts/${account.id}/lines`)).body;
+  assert.deepEqual(all.lines.map((l) => [l.date, l.description, l.amountCents, l.fromFeed]), [['2026-12-02', 'Mobile Deposit', 1327550, true], ['2026-11-25', 'CHECK 3301', -50000, false], ['2026-11-20', 'HOME DEPOT', -12000, false]]);
+  assert.equal(all.more, false);
+  assert.deepEqual((await call('alice', 'GET', `/api/bank-accounts/${account.id}/lines?q=depot`)).body.lines.map((l) => l.description), ['HOME DEPOT']);
+  assert.deepEqual((await call('alice', 'GET', `/api/bank-accounts/${account.id}/lines?q=500`)).body.lines.map((l) => l.description), ['CHECK 3301'], 'by amount');
+  const last = all.lines[0];
+  assert.deepEqual((await call('alice', 'GET', `/api/bank-accounts/${account.id}/lines?before=${last.date}|${last.id}`)).body.lines.length, 2, 'the next page starts after the last line');
+
+  assert.equal((await call('pam', 'GET', '/api/bank-accounts')).status, 403, 'office without money access');
+  assert.deepEqual((await call('bob', 'GET', '/api/bank-accounts')).body, [], 'another company sees none');
+  assert.deepEqual((await call('bob', 'GET', `/api/bank-accounts/${account.id}/lines`)).body.lines, []);
 });

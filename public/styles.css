@@ -2960,3 +2960,22 @@ a.mr-chip { text-decoration: none; }
 @media (max-width: 420px) { .sp-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .sp-list .bud-row, .sp-head .bud-row { justify-content: flex-start; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .sp-list .what { display: grid; gap: var(--sp-1); }
+
+/* Money > Statement > Accounts (statementAccounts in app.js): one card per bank or card account with its balance from
+   the bank; an account's lines below a back button and search. Compact Staff card style. */
+.ac-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.ac-card { display: grid; gap: 4px; align-content: start; justify-items: start; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ac-card:hover { border-color: var(--green); }
+.ac-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.ac-card .meta { font-size: 14px; }
+.ac-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); width: 100%; }
+.ac-top b { font-size: 16px; }
+.ac-pill { padding: 2px 10px; border-radius: 999px; background: var(--soft); color: var(--green); font-size: 13px; font-weight: 600; }
+.ac-bal { display: grid; gap: 0; margin: var(--sp-1) 0; }
+.ac-bal small { color: var(--muted); font-size: 13px; }
+.ac-bal strong { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ac-head { display: flex; align-items: center; gap: var(--sp-2); }
+.ac-title { display: grid; min-width: 0; }
+.ac-title b { font-size: 18px; }
+.ac-lines { display: grid; gap: 10px; }
+.when.amount.in { color: var(--green); font-weight: 700; }

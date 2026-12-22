@@ -1105,25 +1105,26 @@ async function moneyScreen(me) {
  * office, GET /api/connections) lists each outside service with whether it is connected; Account (open) holds
  * Settings, which company, the Tectura admin for its one user, Install app and Sign out.
  */
+// Account & connections (#/more). The More pop-up (morePopup) holds the sections, Settings, Security, Tectura admin and
+// Sign out, so this page keeps only what does not fit there (owner, 2026-12-22: the page repeated the whole menu):
+// the company, with a switcher for people in more than one, and the connections, shown open without an extra tap.
 function moreScreen(me) {
   const many = me.memberships.length > 1;
   const row = (href, label, extra = null) => el('li', {}, el('a', { class: 'line', href }, el('div', { class: 'what' }, el('b', {}, label)), extra, icon('chevRight')));
-  const sections = moreSections().filter(([key]) => key !== 'settings');
   const managesSettings = me.current.permissions.includes('settings.manage');
   const services = el('ul', { class: 'lines' }, el('li', { class: 'meta' }, 'Loading…'));
   if (managesSettings) {
-    api('GET', '/api/connections').then((linked) => services.replaceChildren(...linked.map((c) => row(`#/settings/connections/${c.provider}`, c.label, serviceState(c)))), () => services.replaceChildren(el('li', { class: 'meta' }, 'Could not load.')));
+    api('GET', '/api/connections').then((linked) => services.replaceChildren(...linked.map((c) => row(`#/settings/connections/${c.provider}`, c.label, serviceState(c)))), () => services.replaceChildren(el('li', { class: 'meta' }, 'Could not load connections.')));
   }
-  const group = (title, open, body) => el('details', { class: 'card mo-group', open }, el('summary', {}, el('b', {}, title), icon('chevDown')), body);
+  // People without Settings link their own Gmail and Google Calendar here (the same links moreSections gives them).
+  const own = moreSections().filter(([key]) => key.startsWith('settings/connections/'));
   show(
-    header('More', me),
+    header('Account & connections', me),
     nav('more'),
     el(
       'main',
       { class: 'main' },
-      sections.length > 0 && el('section', { class: 'card', 'aria-label': 'Sections' }, el('ul', { class: 'lines' }, sections.map(([key, label]) => row(`#/${key}`, label)))),
-      managesSettings && group('Connections', false, services),
-      group('Account', true, [
+      el('section', { class: 'card', 'aria-label': 'Company' },
         many
           ? el('label', {}, 'Company', el('select', {
             onchange: (e) => {
@@ -1131,14 +1132,11 @@ function moreScreen(me) {
               start();
             },
           }, me.memberships.map((m) => el('option', { value: m.companyId, selected: m.companyId === me.current.companyId }, m.companyName))))
-          : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, me.current.companyName))),
-        el('ul', { class: 'lines' },
-          managesSettings && row('#/settings', 'Settings'),
-          row('#/security', 'Security'),
-          me.admin && row('#/admin', 'Tectura admin'),
-          el('li', { class: 'install-app', hidden: !installOffer }, el('button', { type: 'button', class: 'line as-row', onclick: installApp }, el('div', { class: 'what' }, el('b', {}, 'Install app')), icon('down'))),
-          el('li', {}, el('button', { type: 'button', class: 'line as-row', onclick: signOut }, el('div', { class: 'what' }, el('b', {}, 'Sign out')), icon('signout')))),
-      ]),
+          : el('div', { class: 'line' }, el('div', { class: 'what' }, el('b', {}, me.current.companyName)))),
+      managesSettings && el('section', { class: 'card', 'aria-label': 'Connections' }, el('h2', {}, 'Connections'), services),
+      !managesSettings && own.length > 0 && el('section', { class: 'card', 'aria-label': 'Connections' }, el('h2', {}, 'Connections'),
+        el('ul', { class: 'lines' }, own.map(([key, label]) => row(`#/${key}`, label)))),
+      el('section', { class: 'card install-app', hidden: !installOffer }, el('button', { type: 'button', class: 'line as-row', onclick: installApp }, el('div', { class: 'what' }, el('b', {}, 'Install app')), icon('down'))),
     ),
   );
 }

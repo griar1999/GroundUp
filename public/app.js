@@ -2365,11 +2365,34 @@ function jobDetail(job, may, redraw, into) {
     api('GET', `/api/projects/${job.id}`),
     api('GET', `/api/projects/${job.id}/attachments`),
     may.money ? api('GET', `/api/projects/${job.id}/payments`) : [],
-  ]).then(([full, files, payments]) => {
-    jobsView.detail.set(job.id, { tasks: full.tasks, files, payments });
+    may.money && may.wide && has('payments') ? jobMoneyBundle(job.id, may.moneyEdit) : null,
+  ]).then(([full, files, payments, bundle]) => {
+    jobsView.detail.set(job.id, { tasks: full.tasks, files, payments, full, bundle });
     redraw();
   }).catch((err) => into.replaceChildren(notice(err.message, 'error')));
   return null;
+}
+
+/**
+ * What the job page's Money section (paymentsCard) reads, for the same section inside an opened job on Jobs > List
+ * (owner, 2026-12-22: "This section needs to match the Jobs Money section on the job detail page"). The same calls as
+ * jobScreen makes, so the two always agree; the data layer's GET cache shares them between the two screens.
+ */
+async function jobMoneyBundle(id, mayEdit) {
+  const call = (path, module) => (has(module) ? api('GET', `/api/projects/${id}/${path}`) : null);
+  const [money, milestones, receipts, invoices, documents, templates, books, jobRx, jobCost] = await Promise.all([
+    call('money', 'payments'),
+    api('GET', '/api/settings/milestones'),
+    call('receipts', 'payments'),
+    call('invoices', 'invoicing'),
+    call('documents', 'documents'),
+    mayEdit && has('documents') ? api('GET', '/api/templates') : [],
+    api('GET', `/api/projects/${id}/quickbooks`).catch(() => null),
+    api('GET', `/api/projects/${id}/receipt-items`).catch(() => ({ receipts: [], lines: [] })),
+    // Costs so far, as the job page counts them (Money > Job costs), for the section's profit line.
+    api('GET', '/api/reports/job-costs').then((r) => r.jobs.find((j) => j.id === id)?.costs.total ?? 0, () => 0),
+  ]);
+  return { money, milestones, receipts, invoices, documents, templates, booksReceived: books ? books.invoices.reduce((sum, i) => sum + i.totalCents - i.balanceCents, 0) : 0, jobRx, spentCents: jobCost };
 }
 
 /**
@@ -2801,8 +2824,16 @@ function jobGrid(job, money, may, redraw, estimate) {
   const clips = (n) => n > 0 && el('span', { class: 'jc-clip', title: `${n} ${n === 1 ? 'file' : 'files'}` }, icon('clip'), String(n));
   const rows = [];
   const contract = money?.contractAmountCents ?? null;
-  if (may.money && (contract !== null || estimate || may.moneyEdit)) rows.push(el('tr', {}, el('td', {}), el('td', {}, el('b', {}, 'Amount')), el('td', {}), el('td', {}), el('td', { class: 'num big' }, bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)), el('td', {}), el('td', {})));
-  if (may.money) {
+  // Money people on a computer get the job page's own Money section here (jobMoneyBundle); the table below then
+  // holds the steps only. Without the bundle (Payments module off) the older amount and payment rows stay.
+  const b = held.bundle;
+  if (b?.money) {
+    const again = () => { jobsView.detail.delete(job.id); redraw(); };
+    box.append(el('div', { class: 'jb-money' }, paymentsCard({ ...held.full, ...job }, b.money, held.payments, may.moneyEdit, again, held.files, b.milestones, b.receipts, b.invoices, b.booksReceived, b.jobRx,
+      { documents: b.documents ?? [], spentCents: b.spentCents, docTemplates: (b.templates ?? []).filter((t) => t.kind === 'document') })));
+  }
+  if (!b?.money && may.money && (contract !== null || estimate || may.moneyEdit)) rows.push(el('tr', {}, el('td', {}), el('td', {}, el('b', {}, 'Amount')), el('td', {}), el('td', {}), el('td', { class: 'num big' }, bidEdit(job, money, contract ?? estimate?.totalCents ?? null, may.moneyEdit)), el('td', {}), el('td', {})));
+  if (may.money && !b?.money) {
     const billed = held.payments.filter((p) => p.billedOn || p.receivedOn || p.isChangeOrder);
     // Change orders only add to the total, so they are not queued as next or later (same rule as the card).
     const [next, ...later] = held.payments.filter((p) => !p.billedOn && !p.receivedOn && !p.isChangeOrder);
@@ -2954,7 +2985,7 @@ function jobGrid(job, money, may, redraw, estimate) {
       setTimeout(() => input.focus(), 0);
     }
   }
-  box.append(el('table', { class: 'jb' }, el('thead', {}, el('tr', {}, el('th', {}), el('th', { class: 'left' }, 'Step'), el('th', { class: 'left' }, 'Date'), el('th', { class: 'left' }, may.money ? 'Payment' : ''), el('th', { class: 'right' }, may.money ? 'Amount' : ''), el('th', { class: 'left' }, 'Files'), el('th', {}))), el('tbody', {}, rows)));
+  box.append(el('table', { class: 'jb' }, el('thead', {}, el('tr', {}, el('th', {}), el('th', { class: 'left' }, 'Step'), el('th', { class: 'left' }, 'Date'), el('th', { class: 'left' }, may.money && !b?.money ? 'Payment' : ''), el('th', { class: 'right' }, may.money && !b?.money ? 'Amount' : ''), el('th', { class: 'left' }, 'Files'), el('th', {}))), el('tbody', {}, rows)));
   return box;
 }
 
@@ -2990,6 +3021,8 @@ async function jobsScreen(me, message) {
   const board = el('div', { class: 'groups' });
   // The grid needs room for its columns; below this width the board is cards.
   const wide = window.matchMedia('(min-width: 1100px)');
+  // The computer list's opened job shows the job page's Money section (jobGrid); phone cards keep their short list.
+  may.wide = wide.matches;
   /**
    * Gives a job another status (PATCH /api/projects/:id groupId): a job dropped on another status's column (Board) or
    * section (List), or picked from its status chip. Shown at once; put back if the server refuses.

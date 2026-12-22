@@ -305,7 +305,7 @@ export function createConnectors(env = {}, fetchFn = fetch) {
     // refresh token every time.
     gdrive: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && {
       authorize: (state, redirect) =>
-        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.file', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.file', access_type: 'offline', prompt: GOOGLE_PROMPT, redirect_uri: redirect, state })}`,
       async exchange(code, redirect) {
         const res = await fetchFn('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -362,7 +362,7 @@ export function createConnectors(env = {}, fetchFn = fetch) {
       const failed = () => new HttpError(502, 'calendar_failed', 'Google Calendar did not answer. Try again in a minute.');
       return {
         authorize: (state, redirect) =>
-          `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/calendar', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+          `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/calendar', access_type: 'offline', prompt: GOOGLE_PROMPT, redirect_uri: redirect, state })}`,
         async exchange(code, redirect) {
           const res = await fetchFn('https://oauth2.googleapis.com/token', {
             method: 'POST',
@@ -437,7 +437,7 @@ export function createConnectors(env = {}, fetchFn = fetch) {
     // coordinators and clients) and src/services/mailbox.js (the Mail section and its index).
     gmail: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && {
       authorize: (state, redirect) =>
-        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify', access_type: 'offline', prompt: 'consent', redirect_uri: redirect, state })}`,
+        `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, response_type: 'code', scope: 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.modify', access_type: 'offline', prompt: GOOGLE_PROMPT, redirect_uri: redirect, state })}`,
       async exchange(code, redirect) {
         const res = await fetchFn('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -825,6 +825,11 @@ export async function saveSettings(tx, ctx, provider, input) {
 }
 
 /** Starts the sign-in with a service. @returns the address to send the browser to */
+// Google sign-ins (Drive, Calendar, Gmail) always show the account picker, so someone signed in to several Google
+// accounts chooses which one to connect (owner, 2026-12-21), and always ask for consent, so Google hands back the
+// refresh token Tectura needs to stay connected.
+const GOOGLE_PROMPT = 'select_account consent';
+
 export async function startConnect(sys, ctx, provider, connectors, origin) {
   const p = PROVIDERS[provider];
   if (!p) throw unknown();

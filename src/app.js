@@ -52,6 +52,7 @@ import * as emailtrack from './services/emailtrack.js';
 import * as sms from './services/sms.js';
 import * as crewcheck from './services/crewcheck.js';
 import * as subpay from './services/subpay.js';
+import * as calendar from './services/calendar.js';
 import * as companyInvites from './services/company-invites.js';
 import * as folders from './services/files.js';
 import * as connections from './services/connections.js';
@@ -678,6 +679,16 @@ export function createApp({ db, resolveSession, auth, textCodes = null, mailer: 
     if (out.connected) await afterAnswer(c, gcal.syncSteps({ db, connectors }, ctx, originOf(c)).catch((err) => console.error(`Google Calendar sync failed: ${err?.code ?? err?.name ?? 'error'}`)));
     return noStore(c, out);
   });
+
+  // The calendar (src/services/calendar.js): every dated thing in Tectura the person may see, their own events and
+  // their reminders. Changes to events copy to everyone's Google calendar afterwards (calendarsAfter, below).
+  app.get('/api/calendar', tenant('projects.view', (c, tx, ctx) => calendar.calendarItems(tx, ctx, c.req.query('from'), c.req.query('to'), { today: sms.pacificDay(new Date()) })));
+  app.post('/api/calendar/events', tenant('projects.view', async (c, tx, ctx) => { const out = await calendar.addEvent(tx, ctx, await jsonBody(c)); calendarsAfter(c, ctx.companyId); return out; }));
+  app.patch('/api/calendar/events/:id', tenant('projects.view', async (c, tx, ctx) => { const out = await calendar.updateEvent(tx, ctx, c.req.param('id'), await jsonBody(c)); calendarsAfter(c, ctx.companyId); return out; }));
+  app.delete('/api/calendar/events/:id', tenant('projects.view', async (c, tx, ctx) => { await calendar.deleteEvent(tx, c.req.param('id')); calendarsAfter(c, ctx.companyId); }));
+  app.put('/api/calendar/reminders', tenant('projects.view', async (c, tx, ctx) => { const body = await jsonBody(c); const out = await calendar.setReminders(tx, ctx, body.key, body.reminders); calendarsAfter(c, ctx.companyId); return out; }));
+  app.get('/api/reminders', tenant('projects.view', (c, tx) => calendar.dueReminders(tx)));
+  app.post('/api/reminders/:id/dismiss', tenant('projects.view', (c, tx) => calendar.dismissReminder(tx, c.req.param('id'))));
 
   // The Dashboard and Reports screens add these rows up themselves. Money is a
   // separate call so people without financials.view never receive it.

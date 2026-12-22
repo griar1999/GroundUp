@@ -2,15 +2,16 @@
 // Google Calendar, both ways (owner, 2026-12-21: "Connect google calendar", then "Both ways"). Personal, like Gmail:
 // each person connects their own Google Calendar under Settings > Connections (src/services/connections.js, provider
 // 'gcal'; migration 0072).
-//   * Tectura to Google: the person's dated job steps (the same open, dated steps Jobs > Calendar shows them, read
-//     with their own access) are written to a calendar named "Tectura" that Tectura makes in their Google account.
+//   * Tectura to Google: everything on the person's Tectura calendar (job steps, job starts and ends, their events,
+//     and the money and paperwork dates they may see: src/services/calendar.js, read with their own access) is
+//     written to a calendar named "Tectura" that Tectura makes in their Google account, with their Google alerts.
 //     Nothing is written to any other calendar of theirs (Tectura has full calendar access, scope .../auth/calendar,
-//     but writes only here). Each event carries the step's id (event id "tc" + the step's uuid), so a
-//     step is never written twice; a step that is done, undated or moved out of the window leaves the calendar.
+//     but writes only here). Each event carries the item's id (event id "tc" + kind letters + uuid), so an
+//     item is never written twice; one that is done, undated or moved out of the window leaves the calendar.
 //     Changes made to these events in Google are overwritten at the next sync: Tectura is where dates are changed.
 //   * Google to Tectura: the person's own events from their main (primary) calendar are read for the week shown on
 //     Jobs > Calendar and shown only to them. Nothing of them is stored.
-// When it syncs: when the person opens Jobs > Calendar, after a step's date changes (every connected person in the
+// When it syncs: when the person opens Jobs > Calendar, after a step's date or a calendar event changes (every connected person in the
 // company, after the answer has gone back), and once a day for everyone (src/worker.js scheduled).
 // The Tectura calendar's id is kept inside the sealed token blob (connections.token_cipher), never in settings: the
 // person's own settings saves replace settings whole.
@@ -19,7 +20,7 @@
 import { withSystem, withTenant } from '../db/tenant.js';
 import { HttpError } from '../errors.js';
 import { effectivePermissions } from '../permissions.js';
-import { listSchedule } from './projects.js';
+import { calendarItems, KINDS } from './calendar.js';
 import { pacificToday } from './invoices.js';
 
 const ZONE = 'America/Los_Angeles';
@@ -62,32 +63,43 @@ async function calendarOf({ db, connectors }, ctx, { fresh = false } = {}) {
   return { app, tokens };
 }
 
-/** One job step as a Google event: all day, or an hour from its time. The link opens the job in Tectura. */
-export function eventFor(step, origin) {
-  const where = [step.address, step.city, [step.state, step.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
-  const when = step.dueTime
-    ? (() => {
-      const [h, m] = step.dueTime.split(':').map(Number);
-      // An hour long, never past midnight.
-      const end = h >= 23 ? '23:59' : `${String(h + 1).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-      return { start: { dateTime: `${step.dueDate}T${step.dueTime}:00`, timeZone: ZONE }, end: { dateTime: `${step.dueDate}T${end}:00`, timeZone: ZONE } };
-    })()
-    : { start: { date: step.dueDate }, end: { date: addDays(step.dueDate, 1) } };
+/** A calendar item's Google event id: "tc", the kind's two letters (none for a job step), then its uuid's hex. */
+export const itemEventId = (item) => `tc${KINDS[item.kind].code}${String(item.id).replace(/-/g, '').toLowerCase()}`;
+
+/**
+ * One calendar item (src/services/calendar.js) as a Google event: all day, or from its time to its end time (an hour
+ * when it has none, never past midnight). The link opens it in Tectura. The person's reminders with the google
+ * channel become the event's own alerts, which their phone shows.
+ */
+export function eventFor(item, origin) {
+  const last = item.endDate && item.endDate > item.date ? item.endDate : item.date;
+  let when;
+  if (item.time) {
+    const [h, m] = item.time.split(':').map(Number);
+    const end = item.endTime ?? (h >= 23 ? '23:59' : `${String(h + 1).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
+    when = { start: { dateTime: `${item.date}T${item.time}:00`, timeZone: ZONE }, end: { dateTime: `${item.endTime ? last : item.date}T${end}:00`, timeZone: ZONE } };
+  } else {
+    when = { start: { date: item.date }, end: { date: addDays(last, 1) } };
+  }
+  const link = origin ? `${origin}/${item.href ?? '#/jobs/calendar'}` : '';
+  const alerts = (item.reminders ?? []).filter((r) => r.channels.includes('google')).map((r) => r.minutesBefore).slice(0, 5);
   const event = {
-    id: eventId(step.id),
-    summary: `${step.title} · ${step.projectName}`.slice(0, 300),
-    location: where.slice(0, 300) || undefined,
-    description: origin ? `${origin}/#/jobs/${step.projectId}` : undefined,
+    id: itemEventId(item),
+    summary: (item.sub ? `${item.title} · ${item.sub}` : item.title).slice(0, 300),
+    location: (item.location ?? '').slice(0, 300) || undefined,
+    description: [item.notes, link].filter(Boolean).join('\n\n').slice(0, 4000) || undefined,
+    reminders: { useDefault: false, overrides: alerts.map((minutes) => ({ method: 'popup', minutes })) },
     ...when,
   };
-  // A fingerprint of what is shown, kept on the event, so an unchanged step is not written again.
-  const mark = JSON.stringify([event.summary, event.location ?? '', event.description ?? '', step.dueDate, step.dueTime ?? '']);
+  // A fingerprint of what is shown, kept on the event, so an unchanged item is not written again.
+  const mark = JSON.stringify([event.summary, event.location ?? '', event.description ?? '', item.date, last, item.time ?? '', item.endTime ?? '', alerts]);
   return { ...event, extendedProperties: { private: { tectura: mark } } };
 }
 
 /**
- * Brings the person's Tectura calendar in line with their dated steps. ctx: { companyId, userId, role,
- * permissions, jobScope } from the server's own membership lookup.
+ * Brings the person's Tectura calendar in line with every calendar item they can see (job steps, job starts and ends,
+ * events, money and paperwork dates: src/services/calendar.js). ctx: { companyId, userId, role, permissions,
+ * jobScope } from the server's own membership lookup. Each run writes up to MAX_WRITES changes; the rest follow.
  * @returns {{ connected: boolean, written?: number, removed?: number }}
  */
 export async function syncSteps(deps, ctx, origin, today = pacificToday()) {
@@ -95,7 +107,12 @@ export async function syncSteps(deps, ctx, origin, today = pacificToday()) {
   if (!cal) return { connected: false };
   const from = addDays(today, -BACK_DAYS);
   const to = addDays(today, AHEAD_DAYS);
-  const steps = (await withTenant(deps.db, ctx, (tx) => listSchedule(tx))).filter((t) => DAY.test(t.dueDate) && t.dueDate >= from && t.dueDate <= to);
+  // calendarItems reads up to a year at a time.
+  const middle = addDays(from, 365);
+  const items = await withTenant(deps.db, ctx, async (tx) => [
+    ...(await calendarItems(tx, ctx, from, middle, { today })),
+    ...(await calendarItems(tx, ctx, addDays(middle, 1), to, { today })),
+  ]);
   const range = [`${addDays(from, -1)}T00:00:00Z`, `${addDays(to, 2)}T00:00:00Z`];
   let have = await cal.app.listEvents(cal.tokens, cal.tokens.calendarId, ...range);
   if (have === null) {
@@ -107,8 +124,11 @@ export async function syncSteps(deps, ctx, origin, today = pacificToday()) {
   const wanted = new Set();
   let written = 0;
   let removed = 0;
-  for (const step of steps) {
-    const event = eventFor(step, origin);
+  for (const item of items) {
+    if (!DAY.test(item.date ?? '')) continue;
+    const event = eventFor(item, origin);
+    // A long event reaching into the second year comes back from both reads: written once.
+    if (wanted.has(event.id)) continue;
     wanted.add(event.id);
     if (byId.get(event.id)?.extendedProperties?.private?.tectura === event.extendedProperties.private.tectura) continue;
     if (written + removed >= MAX_WRITES) continue;

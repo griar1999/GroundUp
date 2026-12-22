@@ -1668,47 +1668,82 @@ button.link, a.link { color: var(--green); }
 .bd-next { font-size: 14px; font-weight: 600; }
 .bd-next.late { color: var(--wash-text); }
 @media (min-width: 1100px) { .bd { flex-wrap: nowrap; } .bd-col { flex: 1 0 260px; } }
-/* Calendar: a bar with the week (its dates open the picker), then one row per day. */
-.cl-bar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+/* Calendar (Jobs > Calendar, drawCalendar in app.js), after the owner's samples (2026-12-22): "Coming up" cards, the
+   year and month chips, the period row, Day/Week rows, the Month grid with colored labels, the Year overview, and the
+   bar at the bottom with Day / Week / Month / Year and the plus. Colors by kind: k-ev event (blue), k-st job step
+   (green), k-jb job start/end (purple), k-mo money (amber), k-bd bids and estimates (indigo), k-pp RFIs and
+   submittals (teal), k-co insurance (red), k-gg Google (gray); .late is orange. */
+.k-ev { --k: #1d5fd6; --kb: #e4edfd; }
+.k-st { --k: #2f6b2a; --kb: #e3f1de; }
+.k-jb { --k: #7a3fb8; --kb: #f1e7fb; }
+.k-mo { --k: #9a5b00; --kb: #fdf0d6; }
+.k-bd { --k: #4146b5; --kb: #e8e9fb; }
+.k-pp { --k: #0f6f74; --kb: #dff3f3; }
+.k-co { --k: #b42318; --kb: #fde7e4; }
+.k-gg { --k: #5f6670; --kb: #eef0f2; }
+.k-ev.late, .k-st.late, .k-mo.late, .k-bd.late, .k-pp.late { --k: var(--action-ink); --kb: var(--wash); }
+/* Coming up: a row of cards that scrolls sideways. */
+.cu { display: grid; gap: var(--sp-2); min-width: 0; }
+.cu-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
+.cu-head b { font-size: 18px; }
+.cu-row { display: flex; gap: var(--sp-2); overflow-x: auto; scroll-snap-type: x proximity; padding: 2px 2px var(--sp-1); scrollbar-width: none; }
+.cu-row::-webkit-scrollbar { display: none; }
+.cu-card { position: relative; flex: 0 0 min(240px, 72vw); scroll-snap-align: start; display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; justify-items: start; gap: var(--sp-1); align-content: start; padding: 14px 16px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.cu-card:hover { border-color: var(--k); }
+.cu-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.cu-card > b, .cu-card .meta { max-width: 100%; }
+.cu-card > b { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cu-card .meta { display: flex; align-items: center; gap: var(--sp-1); font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cu-card .meta svg { width: 16px; height: 16px; flex: none; }
+.cu-day { justify-self: start; padding: 2px 10px; border-radius: 999px; background: var(--kb); color: var(--k); font-size: 14px; font-weight: 700; }
+.cu-bell { position: absolute; top: 12px; right: 12px; color: var(--muted); }
+.cu-bell svg, .cl-bell svg { width: 16px; height: 16px; }
+/* The year (opens the picker) and the months. */
+.cl-months { display: flex; gap: var(--sp-2); overflow-x: auto; padding: 2px; scrollbar-width: none; }
+.cl-months::-webkit-scrollbar { display: none; }
+.cl-chip { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 44px; padding: 0 18px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.cl-chip[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: #fff; }
+.cl-chip.year { font-weight: 800; }
+.cl-chip svg { width: 16px; height: 16px; }
+.cl-nav { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
 .cl-week { min-height: 44px; display: inline-flex; align-items: center; padding: 0 var(--sp-2); font-weight: 700; font-size: 17px; border-radius: 10px; cursor: pointer; }
+/* Day and Week: one row per day; the day's number adds an event on it. */
 .cl { display: grid; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.cl-day { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--border); }
+.cl-day { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--border); }
 .cl-day:first-child { border-top: 0; }
+.cl-when { display: grid; justify-items: center; align-content: start; gap: 2px; min-height: 44px; padding: 0; border: 0; border-radius: 10px; background: none; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; }
+.cl-when:hover b { background: var(--soft); }
+.cl-when:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.cl-when b { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-size: 16px; color: var(--text); }
 .cl-day.today .cl-when b { background: var(--action); color: #fff; }
 .cl-day.empty .cl-when { grid-auto-flow: column; gap: var(--sp-2); align-items: center; white-space: nowrap; }
 .cl-day.empty .cl-when b { width: 28px; height: 28px; font-size: 15px; }
-.cl-when { display: grid; justify-items: center; align-content: start; font-size: 13px; color: var(--muted); }
-.cl-when b { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-size: 16px; color: var(--text); }
 .cl-list { display: grid; gap: var(--sp-2); align-content: center; min-width: 0; }
-.cl-step { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3); border-left: 4px solid var(--green); background: var(--bg); border-radius: 8px; }
-.cl-step.late { border-left-color: var(--action); background: var(--wash); }
-.cl-step > a { flex: 1 1 auto; min-width: 0; display: grid; color: var(--text); text-decoration: none; padding: var(--sp-1) 0; }
-.cl-step > a .meta { font-size: 13px; }
+.cl-step { display: flex; align-items: center; gap: var(--sp-1); padding-left: var(--sp-1); border-left: 4px solid var(--k, var(--green)); background: var(--kb, var(--bg)); border-radius: 8px; }
+.cl-open { flex: 1 1 auto; min-width: 0; min-height: 44px; display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; align-content: center; padding: var(--sp-1) var(--sp-2); border: 0; background: none; font: inherit; color: var(--text); text-align: left; cursor: pointer; border-radius: 8px; }
+.cl-open:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.cl-open .meta { font-size: 13px; }
+.cl-bell { flex: none; display: grid; color: var(--k); }
 .cl-step .icon-btn { flex: none; border: 0; background: none; box-shadow: none; }
-/* Calendar Day / Week / Month / Year switch and the period row beside it (Jobs > Calendar). */
-.cl-spans { grid-template-columns: repeat(4, minmax(0, 1fr)); flex: 1 1 280px; max-width: 360px; }
-.cl-nav { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
-/* Month: seven columns of days; each day opens its Day view. On a phone the titles give way to a count. */
-.cm { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.cm-head { padding: var(--sp-1); font-size: 13px; color: var(--muted); text-align: center; border-bottom: 1px solid var(--border); }
-.cm-day { display: grid; align-content: start; gap: 2px; border-radius: 0; min-height: 96px; min-width: 0; padding: var(--sp-1); border: 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); background: none; font: inherit; color: var(--text); text-align: left; cursor: pointer; position: relative; }
-.cm-day:nth-child(7n + 7) { border-right: 0; }
+/* Month: seven columns of days with up to three labels; each day opens its Day view. */
+.cm { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; padding: 0 var(--sp-1); }
+.cm-head { padding: var(--sp-2) var(--sp-1); font-size: 13px; color: var(--muted); text-align: center; border-bottom: 1px solid var(--border); }
+.cm-day { display: grid; align-content: start; justify-items: stretch; gap: 3px; min-height: 104px; min-width: 0; padding: var(--sp-1) 2px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; font: inherit; color: var(--text); text-align: center; cursor: pointer; }
+.cm-day:nth-last-child(-n + 7) { border-bottom: 0; }
 .cm-day:hover { background: var(--bg); }
-.cm-day:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
-.cm-day.out { color: var(--muted); background: var(--bg); }
-.cm-day > b { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font-size: 14px; }
+.cm-day:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.cm-day > b { justify-self: center; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; font-size: 15px; font-weight: 600; }
+.cm-day.out > b { color: var(--muted); font-weight: 400; }
+.cm-day.out .cm-item { opacity: .6; }
 .cm-day.today > b { background: var(--action); color: #fff; }
-.cm-items { display: grid; gap: 2px; min-width: 0; }
-.cm-item { font-size: 12px; line-height: 1.3; padding: 1px var(--sp-1); border-left: 3px solid var(--green); background: var(--bg); border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cm-item.late { border-left-color: var(--action); background: var(--wash); }
-.cm-item.google { border-left: 3px dashed #1a73e8; background: #f1f6fe; }
+.cm-items { display: grid; gap: 3px; min-width: 0; }
+.cm-item { padding: 2px 4px; border-radius: 6px; background: var(--kb); color: var(--k); font-size: 12px; font-weight: 600; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cm-more { font-size: 12px; color: var(--muted); }
-.cm-count { display: none; }
 @media (max-width: 640px) {
-  .cm-day { min-height: 56px; justify-items: center; text-align: center; }
-  .cm-items { display: none; }
-  .cm-count { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 10px; background: var(--soft); color: var(--green); font-size: 12px; font-weight: 700; }
-  .cm-day.late .cm-count { background: var(--wash); color: var(--action-ink); }
+  .cm { padding: 0; }
+  .cm-day { min-height: 84px; padding: 2px 1px; }
+  .cm-day > b { width: 26px; height: 26px; font-size: 14px; }
+  .cm-item { font-size: 10px; padding: 1px 2px; border-radius: 4px; }
 }
 /* Year: twelve small months; a month's name opens it, a marked day opens its Day. */
 .cy { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--sp-2); }
@@ -1729,6 +1764,63 @@ button.link, a.link { color: var(--green); }
   .cy-day { font-size: 10px; }
   .cy-head { font-size: 9px; }
 }
+/* The bar at the bottom: a dark pill with the four views and the round plus. It takes the place of the Jobs plus
+   while the calendar is shown, and the page gets room at its foot so the last row scrolls clear of it. */
+.cl-dock { position: fixed; z-index: 15; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: var(--sp-2); width: min(480px, calc(100vw - 24px)); }
+@media (min-width: 900px) { .cl-dock { bottom: 24px; } body:has(.menu) .cl-dock { left: calc(50% + 120px); } }
+.cl-views { flex: 1 1 auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 4px; border-radius: 999px; background: #1f2620; box-shadow: 0 8px 24px rgba(10, 18, 8, .3); }
+.cl-views button { min-height: 44px; min-width: 0; padding: 0 2px; white-space: nowrap; font-size: 15px; border: 0; border-radius: 999px; background: none; color: #e9eee1; font: inherit; font-weight: 600; cursor: pointer; }
+.cl-views button[aria-pressed="true"] { background: #fff; color: var(--text); }
+.cl-views button:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+.icon-btn.cl-add { flex: none; width: 56px; height: 56px; border: 0; border-radius: 50%; background: var(--action); color: var(--action-text); box-shadow: 0 6px 16px rgba(249, 115, 22, .45); }
+.icon-btn.cl-add svg { width: 26px; height: 26px; }
+.main:has(.cl-dock) .toolbar .fab { display: none; }
+.main:has(.cl-dock) { padding-bottom: 160px; }
+/* An item's sheet and the event form: a card from the bottom on a phone, in the middle on a computer. */
+.ev-sheet { width: min(520px, 100vw); max-width: 100vw; max-height: 92vh; margin: auto; padding: 0; border: 0; border-radius: 20px; background: var(--bg); color: var(--text); box-shadow: 0 10px 40px rgba(10, 18, 48, .3); overflow: auto; }
+.ev-sheet::backdrop { background: rgba(10, 18, 48, .45); }
+@media (max-width: 640px) { .ev-sheet { margin: auto 0 0; width: 100vw; border-radius: 20px 20px 0 0; max-height: 94vh; } }
+.ev-top { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: 48px 1fr auto; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); background: var(--bg); }
+.ev-top > b { text-align: center; font-size: 16px; }
+.ev-top .icon-btn { border-radius: 50%; background: var(--surface); }
+.ev-save { min-height: 44px; padding: 0 24px; border-radius: 999px; }
+.ev-body { display: grid; gap: 12px; padding: 0 var(--sp-3) var(--sp-4); }
+.ev-title { width: 100%; min-height: 56px; padding: 0 var(--sp-1); border: 0; border-bottom: 2px solid var(--border); background: none; font: inherit; font-size: 28px; font-weight: 700; color: var(--text); }
+.ev-title:focus { outline: none; border-bottom-color: var(--action); }
+.ev-heading { margin: 0; font-size: 24px; }
+.ev-card { display: grid; padding: 4px 16px; border-radius: 16px; background: var(--surface); border: 1px solid var(--border); }
+.ev-card > * + * { border-top: 1px solid var(--border); }
+.ev-times { display: grid; grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr); align-items: center; gap: var(--sp-2); padding: 12px 0; border-top: 0; }
+.ev-tile { display: grid; gap: 2px; padding: 10px 12px; border-radius: 14px; background: var(--bg); min-width: 0; }
+.ev-tile small { color: var(--muted); font-size: 13px; }
+.ev-time { width: 100%; min-height: 40px; padding: 0; border: 0; background: none; font: inherit; font-size: 24px; font-weight: 700; color: var(--text); }
+.ev-date { width: 100%; min-height: 32px; padding: 0; border: 0; background: none; font: inherit; font-size: 14px; color: var(--muted); }
+.ev-times.all-day .ev-time { display: none; }
+.ev-times.all-day .ev-date { font-size: 18px; font-weight: 700; color: var(--text); }
+.ev-arrow { display: grid; place-items: center; color: var(--muted); }
+.ev-line { display: flex; align-items: center; gap: 12px; min-height: 52px; color: var(--text); text-decoration: none; }
+.ev-line.top { align-items: flex-start; padding: 14px 0; }
+.ev-line > svg { flex: none; width: 22px; height: 22px; color: var(--muted); }
+.ev-line > span { flex: 1 1 auto; min-width: 0; }
+.ev-line select, .ev-line input, .ev-line textarea { flex: 1 1 auto; min-width: 0; min-height: 44px; border: 0; background: none; font: inherit; color: var(--text); padding: 0; }
+.ev-line textarea { resize: vertical; min-height: 44px; }
+.ev-line.late b { color: var(--action-ink); }
+.ev-link { color: var(--green); font-weight: 700; }
+.ev-notes { white-space: pre-wrap; }
+.ev-who { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.ev-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.ev-chip.big { min-height: 44px; padding: 0 18px; font-size: 15px; }
+.ev-chip[aria-pressed="true"] { background: #e4edfd; border-color: #b9cdf6; color: #1d4fb0; }
+.ev-chip:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.ev-chip .dot { width: 10px; height: 10px; border-radius: 50%; background: #1d5fd6; }
+.ev-chip .dot.company { background: var(--action); }
+.ev-rems { display: grid; }
+.ev-rems > * + * { border-top: 1px solid var(--border); }
+.ev-rem { display: grid; gap: var(--sp-1); padding-bottom: 12px; }
+.ev-rem .icon-btn { border: 0; background: none; box-shadow: none; }
+.ev-ways { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 34px; }
+.ev-add { width: 100%; border: 0; background: none; font: inherit; color: var(--muted); cursor: pointer; text-align: left; padding: 0; }
+.ev-delete { justify-self: start; display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding: 0 var(--sp-3); border: 0; border-radius: 10px; background: none; color: var(--danger); font: inherit; font-weight: 600; cursor: pointer; }
 /* Job To Do: the heading with "4 of 9", the person on each step (a picker for people who may edit), the visible
    bin, the tags that show what the one-line entry understood, and the Undo toast. Served by schedule() in app.js. */
 .td-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-1); }
@@ -2814,9 +2906,11 @@ a.mr-chip { text-decoration: none; }
 }
 /* Sort jobs by construction date (statusMenu): a full-width row under the statuses, a one-tap reset of the job order. */
 .status-menu .sm-sort { min-height: 44px; display: flex; align-items: center; justify-content: center; gap: var(--sp-1); width: 100%; }
-/* Jobs > Calendar: the person's own Google events (src/services/gcal.js), read only, in Google blue with a dashed
-   edge so they are not taken for job steps. */
-.cl-step.cl-google { border-left: 4px dashed #1a73e8; background: #f1f6fe; flex-wrap: wrap; gap: 0 var(--sp-2); padding-block: var(--sp-2); }
+/* Jobs > Calendar: the person's own Google events, read only, with a dashed edge so they are not taken for Tectura items. */
+.cl-step.k-gg { border-left-style: dashed; }
+/* Home: a calendar reminder that has gone off (dashboardScreen in app.js). */
+.hm-bell { display: grid; place-items: center; width: 40px; flex: none; color: var(--action-ink); }
+.hm-bell svg { width: 20px; height: 20px; }
 
 /* Morning crew check (Settings > Morning crew check; crewCheckCard in public/app.js). The routine card follows the
    approved ProBlu-style layout: name and switch on the first row, day circles with the time, then the question, who

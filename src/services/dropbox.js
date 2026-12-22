@@ -332,7 +332,7 @@ export async function findJobFolders({ db, connectors }, ctx) {
     for (const at of level.slice(0, 60)) {
       let entries;
       try { entries = await listAll(app, tokens, at.path); } catch (err) {
-        if (depth === 0 && err instanceof HttpError && err.code === 'dropbox_not_found') throw new HttpError(404, 'dropbox_not_found', `There is no ${root} folder in Dropbox. Set "Folder with the job folders" above.`);
+        if (depth === 0 && err instanceof HttpError && err.code === 'dropbox_not_found') throw new HttpError(404, 'dropbox_not_found', `There is no ${root} folder in Dropbox. Set "Folder with the job folders" on the Dropbox page.`);
         throw err;
       }
       for (const e of entries.filter((x) => x.tag === 'folder')) {

@@ -198,7 +198,9 @@ export async function listProjects(tx, { archived = false, stage = 'job' } = {})
                 AND t.due_date < (now() AT TIME ZONE 'America/Los_Angeles')::date) AS "lateCount",
             n.title AS "nextTitle", to_char(n.due_date, 'YYYY-MM-DD') AS "nextDue", to_char(n.due_time, 'HH24:MI') AS "nextTime",
             -- The person asking is on this job's crew: the Jobs screen's "Mine" chip.
-            EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine
+            EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine,
+            -- The job's client is archived: the job page's side list leaves it out with finished jobs.
+            EXISTS (SELECT 1 FROM clients c WHERE c.id = p.client_id AND c.archived_at IS NOT NULL) AS "clientArchived"
        FROM projects p
        -- The earliest dated step not yet done: the card's "Next" line, or its
        -- "Late" line when that day has passed (the screen compares with today).
@@ -236,7 +238,9 @@ export async function listSchedule(tx) {
     `SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", to_char(t.due_time, 'HH24:MI') AS "dueTime",
             p.id AS "projectId", p.name AS "projectName", p.address, p.city, p.state, p.zip, p.phase_id AS "phaseId",
             p.client_pm AS "clientPm", p.client_pm_phone AS "clientPmPhone",
-            EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine
+            EXISTS (SELECT 1 FROM project_assignments a WHERE a.project_id = p.id AND a.user_id = app_user_id()) AS mine,
+            -- The job's client is archived: the job page's side list leaves it out with finished jobs.
+            EXISTS (SELECT 1 FROM clients c WHERE c.id = p.client_id AND c.archived_at IS NOT NULL) AS "clientArchived"
        FROM project_tasks t JOIN projects p ON p.id = t.project_id
       WHERE NOT t.is_done AND t.due_date IS NOT NULL AND t.date_kind = 'due' AND p.archived_at IS NULL
       ORDER BY t.due_date, t.due_time NULLS LAST, lower(p.name), t.sort_order`,

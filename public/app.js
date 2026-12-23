@@ -10780,13 +10780,27 @@ async function reportsScreen(me, key, jobId = null) {
       return r.href ? el('a', { class: 'js-row rp-row', href: r.href }, inside, icon('chevDown')) : el('div', { class: 'js-row rp-row' }, inside);
     };
     if (one) {
+      const printable = one.key === 'profit-job';
       return show(
         header(one.title, me, { href: '#/reports', label: 'All reports' }),
         nav('reports'),
         el(
           'main',
-          { class: 'main' },
-          el('div', { class: 'rp-top' }, reportFilters(data.labels, draw, one.key === 'profit-job'), iconButton('down', `Download ${one.title}`, { onclick: () => downloadCsv(one.title, one.csv) })),
+          { class: printable ? 'main pl-doc' : 'main' },
+          // Profit by job prints on US Letter too (owner, 2026-12-23), with the same print styles as a job's P&L
+          // (styles.css, "Job P&L on paper"): a heading naming the period and status, no filters or app around it.
+          printable && el('div', { class: 'pl-paper-head' },
+            el('b', {}, session.current.companyName),
+            el('h1', {}, one.title),
+            el('small', {}, `${reportsView.profitStatus === 'done' ? `Completed in ${periodWords()}` : `${periodWords()} · ${labelById(data.labels, reportsView.profitStatus)?.label ?? 'All statuses'}`} · printed ${day(today())}`)),
+          el('div', { class: 'rp-top no-print' }, reportFilters(data.labels, draw, printable),
+            printable && el('button', { type: 'button', class: 'button pl-print', onclick: () => {
+              const before = document.title;
+              document.title = `${one.title} ${periodWords()}`;
+              window.addEventListener('afterprint', () => { document.title = before; }, { once: true });
+              window.print();
+            } }, icon('down'), ' Print / PDF'),
+            iconButton('down', `Download ${one.title}`, { onclick: () => downloadCsv(one.title, one.csv) })),
           el('section', { class: 'card job-sum', 'aria-label': one.title }, el('div', { class: 'js-row rp-total' }, el('small', { class: 'jc-lab' }, 'Total'), el('b', { class: 'rp-amt' }, one.value)), one.rows.length === 0 ? el('p', { class: 'meta' }, 'Nothing for this period.') : one.rows.map(row)),
         ),
       );

@@ -10726,10 +10726,23 @@ function jobPnl(me, data, id) {
   show(
     header(`${job.name} P&L`, me, back),
     nav('reports'),
-    el('main', { class: 'main' },
+    el('main', { class: 'main pl-doc' },
+      // Print / PDF (owner, 2026-12-23: "printable 8.5x11 pdf"): the browser's print dialog, Save as PDF being one of its
+      // printers; the print styles (styles.css, "Job P&L on paper") lay it on US Letter without the app around it, under
+      // a heading that only shows on paper. The saved PDF is named after the page title, so it is set while printing.
+      el('div', { class: 'pl-paper-head' },
+        el('b', {}, session.current.companyName),
+        el('h1', {}, `${job.name}: profit and loss`),
+        el('small', {}, `Printed ${day(today())}`)),
       el('div', { class: 'rp-top' },
         el('p', { class: 'meta pl-meta' }, [done.date && isOver(job) ? `${status ?? 'Completed'} ${day(done.date)}${done.guessed ? ' (date of last payment)' : ''}` : status, 'to date'].filter(Boolean).join(' · ')),
-        iconButton('down', `Download ${job.name} P&L`, { onclick: () => downloadCsv(`${job.name} P&L`, csv) })),
+        el('button', { type: 'button', class: 'button no-print pl-print', onclick: () => {
+          const before = document.title;
+          document.title = `${job.name} P&L`;
+          window.addEventListener('afterprint', () => { document.title = before; }, { once: true });
+          window.print();
+        } }, icon('down'), ' Print / PDF'),
+        iconButton('down', `Download ${job.name} P&L for Excel`, { class: 'no-print', onclick: () => downloadCsv(`${job.name} P&L`, csv) })),
       el('section', { class: 'card job-sum', 'aria-label': 'Income' },
         el('h2', { class: 'jc-lab pl-head' }, 'Income'),
         line('Signed contract', signed, { sub: true }),
@@ -10751,7 +10764,7 @@ function jobPnl(me, data, id) {
           el('small', { class: 'jc-lab pl-cat' }, `${k} · ${cash(v.total)}`),
           ...[...v.rows].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '')).map((r) => line(r.title || k, r.amountCents, { sub: true, note: [r.date && day(r.date), r.paidBy].filter(Boolean).join(' · ') })),
         ])),
-      el('p', { class: 'meta' }, el('a', { class: 'link', href: `#/jobs/${id}` }, `Open ${job.name}`)),
+      el('p', { class: 'meta no-print' }, el('a', { class: 'link', href: `#/jobs/${id}` }, `Open ${job.name}`)),
     ),
   );
 }

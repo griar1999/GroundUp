@@ -1579,6 +1579,7 @@ const ICONS = {
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
   up: 'M12 19V5M6 11l6-6 6 6',
   down: 'M12 5v14M6 13l6 6 6-6',
+  print: 'M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2M7 14h10v6H7z',
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   archive: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4',
   restore: 'M4 12a8 8 0 1 0 3-6.2M4 4v5h5',
@@ -10736,12 +10737,12 @@ function jobPnl(me, data, id) {
         el('small', {}, `Printed ${day(today())}`)),
       el('div', { class: 'rp-top' },
         el('p', { class: 'meta pl-meta' }, [done.date && isOver(job) ? `${status ?? 'Completed'} ${day(done.date)}${done.guessed ? ' (date of last payment)' : ''}` : status, 'to date'].filter(Boolean).join(' · ')),
-        el('button', { type: 'button', class: 'button no-print pl-print', onclick: () => {
+        iconButton('print', 'Print / PDF', { class: 'no-print', onclick: () => {
           const before = document.title;
           document.title = `${job.name} P&L`;
           window.addEventListener('afterprint', () => { document.title = before; }, { once: true });
           window.print();
-        } }, icon('down'), ' Print / PDF'),
+        } }),
         iconButton('down', `Download ${job.name} P&L for Excel`, { class: 'no-print', onclick: () => downloadCsv(`${job.name} P&L`, csv) })),
       el('section', { class: 'card job-sum', 'aria-label': 'Income' },
         el('h2', { class: 'jc-lab pl-head' }, 'Income'),
@@ -10794,13 +10795,15 @@ async function reportsScreen(me, key, jobId = null) {
             el('h1', {}, one.title),
             el('small', {}, `${reportsView.profitStatus === 'done' ? `Completed in ${periodWords()}` : `${periodWords()} · ${labelById(data.labels, reportsView.profitStatus)?.label ?? 'All statuses'}`} · printed ${day(today())}`)),
           el('div', { class: 'rp-top no-print' }, reportFilters(data.labels, draw, printable),
-            printable && el('button', { type: 'button', class: 'button pl-print', onclick: () => {
-              const before = document.title;
-              document.title = `${one.title} ${periodWords()}`;
-              window.addEventListener('afterprint', () => { document.title = before; }, { once: true });
-              window.print();
-            } }, icon('down'), ' Print / PDF'),
-            iconButton('down', `Download ${one.title}`, { onclick: () => downloadCsv(one.title, one.csv) })),
+            // Print and Download are stacked icons so the period picker keeps the row's width on a phone (owner, 2026-12-23).
+            el('div', { class: 'rp-acts' },
+              printable && iconButton('print', 'Print / PDF', { onclick: () => {
+                const before = document.title;
+                document.title = `${one.title} ${periodWords()}`;
+                window.addEventListener('afterprint', () => { document.title = before; }, { once: true });
+                window.print();
+              } }),
+              iconButton('down', `Download ${one.title} for Excel`, { onclick: () => downloadCsv(one.title, one.csv) }))),
           el('section', { class: 'card job-sum', 'aria-label': one.title }, el('div', { class: 'js-row rp-total' }, el('small', { class: 'jc-lab' }, 'Total'), el('b', { class: 'rp-amt' }, one.value)), one.rows.length === 0 ? el('p', { class: 'meta' }, 'Nothing for this period.') : one.rows.map(row)),
         ),
       );

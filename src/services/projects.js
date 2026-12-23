@@ -365,6 +365,17 @@ export async function updateProject(tx, ctx, id, input) {
     );
     if (rows.length === 0) throw new HttpError(404, 'project_not_found');
     if ('client_name' in clean) await linkJobClient(tx, ctx, id);
+    // A job set to a finished status (Completed, Done, Closed, or one marked closed) gets today's date, Pacific time, as
+    // its end date if it has none (owner, 2026-12-23): Reports > Profit by job lists the jobs completed in a period by it.
+    // A date typed on the job is never replaced.
+    if (('group_id' in clean || 'phase_id' in clean) && !('end_date' in clean)) {
+      await tx.query(
+        `UPDATE projects p SET end_date = (now() AT TIME ZONE 'America/Los_Angeles')::date
+          WHERE p.id = $1 AND p.end_date IS NULL AND EXISTS (SELECT 1 FROM status_options s WHERE s.company_id = p.company_id
+            AND s.id IN (p.group_id, p.phase_id) AND (s.is_closed OR s.label ~* '^\\s*(complete|completed|done|closed)\\s*$'))`,
+        [id],
+      );
+    }
     await saveJobClientAddress(tx, ctx, id, input.mailingAddress);
     const action = archived === true ? 'project.archived' : archived === false ? 'project.restored' : 'project.updated';
     await recordAudit(tx, { companyId: ctx.companyId, actorUserId: ctx.userId, action, target: rows[0].name, detail: { fields: Object.keys(clean) } });

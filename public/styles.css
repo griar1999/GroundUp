@@ -1093,6 +1093,14 @@ a.rp-row { color: inherit; text-decoration: none; }
 .rp-row > svg { flex: none; width: 18px; height: 18px; transform: rotate(-90deg); color: var(--muted); }
 .rp-amt { flex: none; max-width: 46%; font-size: 14.5px; text-align: right; overflow-wrap: anywhere; }
 .rp-total { justify-content: space-between; }
+/* A job's P&L (Reports > Profit by job > a job): section heads, indented lines, ruled totals (owner, 2026-12-23). */
+.pl-head { margin: 0 0 var(--sp-1); }
+.pl-line { justify-content: space-between; }
+.pl-sub > .js-words { padding-left: var(--sp-2); font-weight: 400; }
+.pl-total { border-top: 1px solid var(--border); font-weight: 700; }
+.pl-total .rp-amt { font-size: 16px; }
+.pl-cat { display: block; margin-top: var(--sp-2); }
+.pl-meta { margin: 0; flex: 1 1 auto; min-width: 0; }
 .js-row > .jc-tick { flex: none; }
 @media (min-width: 900px) { .db-tiles { grid-template-columns: repeat(4, 1fr); } }
 

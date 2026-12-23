@@ -1311,7 +1311,7 @@ async function route() {
     if (!section && ['crew', 'guest'].includes(me.current.role)) return await dashboardScreen(me, message);
     // Calendar in the menu (owner, 2026-12-22): the Jobs screen opened on its Calendar view.
     if (section === 'calendar') return await jobsScreen(me, message, { calendar: true });
-    if (section === 'reports' || section === 'schedule') return await reportsScreen(me, section === 'reports' ? id : null);
+    if (section === 'reports' || section === 'schedule') return await reportsScreen(me, section === 'reports' ? id : null, section === 'reports' ? action : null);
     if (section === 'settings' && id === 'templates') return await templatesScreen(me, action, message);
     if (section === 'settings' && id === 'file-labels') return await fileLabelsScreen(me);
     if (section === 'settings' && id === 'internal-docs') return await internalDocsScreen(me);
@@ -10383,7 +10383,9 @@ const OVER_LABEL = /^(complete|completed|done|closed|cancel+ed|lost)$/i;
 
 // What the Reports screen is filtered to, kept while moving between reports.
 // period: { unit, offset, from, to } for the period bar; see periodSpan. Offset counts units back from now (0 = current).
-const reportsView = { period: { unit: 'month', offset: 0, from: '', to: '' }, status: '' };
+// profitStatus: Profit by job's own status filter (owner, 2026-12-23): 'done' (the default) lists the jobs completed in
+// the chosen period, '' every job whatever its status, or one status's id.
+const reportsView = { period: { unit: 'month', offset: 0, from: '', to: '' }, status: '', profitStatus: 'done' };
 
 /** The first and last day of a period, or nulls for "all time". Days are the reader's own calendar days. */
 function periodRange(key) {
@@ -10491,6 +10493,24 @@ async function reportData(me) {
   return { work, money, labels, jobs, isOver, costById };
 }
 
+/**
+ * When a job was completed: its end date (set by itself when the job is moved to a finished status, or typed on the
+ * job), else the day of its last payment received, marked guessed. Jobs finished before end dates filled in by
+ * themselves (2026-12-23) mostly have none. { date: 'YYYY-MM-DD' | null, guessed }.
+ */
+function doneOn(data, id) {
+  const j = data.jobs.get(id);
+  if (j?.endDate) return { date: j.endDate, guessed: false };
+  const last = (data.money?.income ?? []).filter((r) => r.projectId === id && r.date).map((r) => r.date).sort().pop();
+  return { date: last ?? null, guessed: Boolean(last) };
+}
+
+/** A job's costs to date in cents, counted once as Money > Job costs counts them (the cost rows if that cannot be read). */
+function jobCost(data, id) {
+  if (data.costById) return data.costById.get(id) ?? 0;
+  return (data.money?.costs ?? []).filter((r) => r.projectId === id).reduce((t, r) => t + r.amountCents, 0);
+}
+
 /** Adds rows up by a key: Map of key -> { total, count, rows }, largest total first. */
 function sumBy(rows, keyOf, amountOf = (r) => r.amountCents) {
   const out = new Map();
@@ -10557,9 +10577,28 @@ function buildReports(data, view) {
     // Costs come from Money > Job costs, which counts each dollar once across the labor sheet, the AMEX ledger, checks and
     // QuickBooks (owner, 2026-12-18: UPS 8157 showed $287,788 here against $187,500 on the job, because adding the cost
     // rows below counts a check twice when QuickBooks holds it under another number or amount). The rows are the fallback. (a job's profit is not a monthly figure); the month view is cash in less cash out.
-    const allCosts = sumBy(money.costs.filter((r) => r.projectId && jobOk(r.projectId)), (r) => r.projectId);
-    const jobProfit = money.contracts.filter((c) => jobOk(c.projectId) && jobs.has(c.projectId)).map((c) => ({ id: c.projectId, contract: c.contractCents, cost: costById ? costById.get(c.projectId) ?? 0 : allCosts.get(c.projectId)?.total ?? 0 })).sort((a, b) => (b.contract - b.cost) - (a.contract - a.cost));
-    add('profit-job', 'Profit', 'Profit by job', cash(jobProfit.reduce((s, j) => s + j.contract - j.cost, 0)), jobProfit.map((j) => ({ label: name(j.id), sub: `${j.contract ? `${Math.round(((j.contract - j.cost) / j.contract) * 100)}% margin · ` : ''}${cash(j.contract)} contract · ${cash(j.cost)} costs`, amount: cash(j.contract - j.cost), href: href(j.id), cells: [name(j.id), cash(j.contract), cash(j.cost), cash(j.contract - j.cost), j.contract ? `${Math.round(((j.contract - j.cost) / j.contract) * 100)}%` : ''] })), ['Job', 'Contract', 'Costs', 'Profit', 'Margin']);
+    // Profit by job has its own status (reportsView.profitStatus): by default only the jobs completed in the period
+    // (owner, 2026-12-23: "should only show jobs that were completed in December unless I change the status to all").
+    // A job's numbers stay to date either way; the period only picks which completed jobs are listed. A row opens the
+    // job's P&L (jobPnl), not the job.
+    const profitOk = (id) => {
+      const j = jobs.get(id);
+      if (!j) return false;
+      if (view.profitStatus === 'done') { const d = doneOn(data, id); return isOver(j) && Boolean(d.date) && inPeriod(d.date); }
+      return !view.profitStatus || j.groupId === view.profitStatus;
+    };
+    const jobProfit = money.contracts.filter((c) => profitOk(c.projectId)).map((c) => ({ id: c.projectId, contract: c.contractCents, cost: jobCost(data, c.projectId) })).sort((a, b) => (b.contract - b.cost) - (a.contract - a.cost));
+    const margin = (j) => (j.contract ? `${Math.round(((j.contract - j.cost) / j.contract) * 100)}%` : '');
+    add('profit-job', 'Profit', 'Profit by job', cash(jobProfit.reduce((s, j) => s + j.contract - j.cost, 0)), jobProfit.map((j) => {
+      const d = doneOn(data, j.id);
+      return {
+        label: name(j.id),
+        sub: [margin(j) && `${margin(j)} margin`, `${cash(j.contract)} contract`, `${cash(j.cost)} costs`, view.profitStatus === 'done' && d.date && `completed ${day(d.date)}${d.guessed ? ' (last payment)' : ''}`].filter(Boolean).join(' · '),
+        amount: cash(j.contract - j.cost),
+        href: `#/reports/profit-job/${j.id}`,
+        cells: [name(j.id), cash(j.contract), cash(j.cost), cash(j.contract - j.cost), margin(j), d.date ?? ''],
+      };
+    }), ['Job', 'Contract', 'Costs', 'Profit', 'Margin', 'Completed']);
     const months = [...new Set([...income, ...costs].map((r) => (r.date ?? '').slice(0, 7)))].sort().reverse();
     const inMonth = (rows, k) => rows.filter((r) => (r.date ?? '').slice(0, 7) === k).reduce((s, r) => s + r.amountCents, 0);
     add('profit-month', 'Profit', 'Profit by month (received less costs)', cash(revenue - spent), months.map((k) => ({ label: k ? monthName(k) : 'No date', sub: `${cash(inMonth(income, k))} in · ${cash(inMonth(costs, k))} out`, amount: cash(inMonth(income, k) - inMonth(costs, k)), cells: [k || 'No date', cash(inMonth(income, k)), cash(inMonth(costs, k)), cash(inMonth(income, k) - inMonth(costs, k))] })), ['Month', 'Received', 'Costs', 'Profit']);
@@ -10621,7 +10660,7 @@ function buildReports(data, view) {
 }
 
 /** The period and status pickers, shared by the list of reports and an opened report. */
-function reportFilters(labels, redraw) {
+function reportFilters(labels, redraw, profit = false) {
   const pick = (label, value, options, onPick) => {
     const select = el('select', { 'aria-label': label, onchange: () => { onPick(select.value); redraw(); } }, options.map(([v, words]) => el('option', { value: v, selected: v === value }, words)));
     return el('span', { class: 'pill pick-over' }, el('span', {}, options.find(([v]) => v === value)?.[1] ?? label), select);
@@ -10630,7 +10669,10 @@ function reportFilters(labels, redraw) {
     'div',
     { class: 'rp-filters' },
     periodBar(reportsView.period, redraw),
-    pick('Status', reportsView.status, [['', 'All statuses'], ...byLabel(ofKind(labels, 'group')).map((g) => [g.id, g.label])], (v) => { reportsView.status = v; }),
+    // Profit by job and a job's P&L use their own status, "Completed in <period>" first (reportsView.profitStatus).
+    profit
+      ? pick('Status', reportsView.profitStatus, [['done', `Completed in ${periodWords()}`], ['', 'All statuses'], ...byLabel(ofKind(labels, 'group')).map((g) => [g.id, g.label])], (v) => { reportsView.profitStatus = v; })
+      : pick('Status', reportsView.status, [['', 'All statuses'], ...byLabel(ofKind(labels, 'group')).map((g) => [g.id, g.label])], (v) => { reportsView.status = v; }),
   );
 }
 
@@ -10643,8 +10685,80 @@ function downloadCsv(title, lines) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-async function reportsScreen(me, key) {
+/**
+ * One job's profit and loss (Reports > Profit by job > a job; owner, 2026-12-23: "give me a P&L type of report" instead
+ * of the job page). Income: the contract as signed, its change orders, what was received and what is left to collect.
+ * Costs: to date, by category, from the rows that count each dollar once (labor sheet, AMEX ledger, checks, QuickBooks
+ * bills, costs typed on the job); if Money > Job costs counts a different total, the difference shows as its own line
+ * so the total always matches the job's Money tab. Then gross profit and margin, and every cost line by category.
+ * Amounts are cents. Reads only what reportData loaded; nothing is changed.
+ */
+function jobPnl(me, data, id) {
+  const { money, jobs, labels, isOver } = data;
+  const job = jobs.get(id);
+  const back = { href: '#/reports/profit-job', label: 'Profit by job' };
+  if (!job || !money) {
+    return show(header('Job P&L', me, back), nav('reports'), el('main', { class: 'main' }, notice(money ? 'That job is not there any more.' : 'Your role does not show money.', 'error')));
+  }
+  const cash = (cents) => dollars(cents);
+  const contract = money.contracts.find((c) => c.projectId === id)?.contractCents ?? 0;
+  const changes = money.lines.filter((l) => l.projectId === id && l.isChangeOrder);
+  const changeTotal = changes.reduce((t, l) => t + l.amountCents, 0);
+  // The contract amount already includes its change orders, so the signed contract is what is left without them.
+  const signed = changeTotal && contract - changeTotal >= 0 ? contract - changeTotal : contract;
+  const received = money.income.filter((r) => r.projectId === id).reduce((t, r) => t + r.amountCents, 0);
+  const SOURCE = { labor: 'Labor', card: 'Card purchases', check: 'Checks', sub: 'Subcontractors', books: 'QuickBooks bills', cost: 'Typed on the job' };
+  const rows = money.costs.filter((r) => r.projectId === id);
+  const byCategory = sumBy(rows, (r) => r.category || SOURCE[r.source] || 'Other');
+  const listed = rows.reduce((t, r) => t + r.amountCents, 0);
+  const total = jobCost(data, id);
+  const gap = total - listed;
+  const profit = contract - total;
+  const pct = (part) => (contract ? `${Math.round((part / contract) * 100)}%` : '');
+  const status = labelById(labels, job.groupId)?.label;
+  const done = doneOn(data, id);
+  const line = (label, cents, opts = {}) => el('div', { class: `js-row rp-row pl-line${opts.sub ? ' pl-sub' : ''}${opts.total ? ' pl-total' : ''}` },
+    el('span', { class: 'js-words' }, label, opts.note && el('small', {}, opts.note)),
+    el('b', { class: `rp-amt${opts.bad ? ' bad' : ''}` }, cents === null ? '' : cash(cents)));
+  const csv = [['Line', 'Amount'], ['Signed contract', cash(signed)], ['Change orders', cash(changeTotal)], ['Contract total', cash(contract)],
+    ...[...byCategory].map(([k, v]) => [`Cost: ${k}`, cash(v.total)]), ...(Math.abs(gap) >= 100 ? [['Cost: counted once across sources', cash(gap)]] : []),
+    ['Total costs', cash(total)], ['Gross profit', cash(profit)], ['Margin', pct(profit)], ['Received to date', cash(received)], ['Left to collect', cash(Math.max(contract - received, 0))]];
+  show(
+    header(`${job.name} P&L`, me, back),
+    nav('reports'),
+    el('main', { class: 'main' },
+      el('div', { class: 'rp-top' },
+        el('p', { class: 'meta pl-meta' }, [done.date && isOver(job) ? `${status ?? 'Completed'} ${day(done.date)}${done.guessed ? ' (date of last payment)' : ''}` : status, 'to date'].filter(Boolean).join(' · ')),
+        iconButton('down', `Download ${job.name} P&L`, { onclick: () => downloadCsv(`${job.name} P&L`, csv) })),
+      el('section', { class: 'card job-sum', 'aria-label': 'Income' },
+        el('h2', { class: 'jc-lab pl-head' }, 'Income'),
+        line('Signed contract', signed, { sub: true }),
+        line('Change orders', changeTotal, { sub: true, note: changes.length ? `${changes.length} ${changes.length === 1 ? 'change order' : 'change orders'}` : '' }),
+        line('Contract total', contract, { total: true })),
+      el('section', { class: 'card job-sum', 'aria-label': 'Costs' },
+        el('h2', { class: 'jc-lab pl-head' }, 'Costs'),
+        [...byCategory].map(([k, v]) => line(k, v.total, { sub: true, note: `${v.count} ${v.count === 1 ? 'entry' : 'entries'} · ${pct(v.total)}` })),
+        Math.abs(gap) >= 100 && line('Counted once across sources', gap, { sub: true, note: 'so the total matches the job’s Money tab' }),
+        rows.length === 0 && !gap && el('p', { class: 'meta' }, 'No costs yet.'),
+        line('Total costs', total, { total: true, note: pct(total) })),
+      el('section', { class: 'card job-sum', 'aria-label': 'Profit' },
+        line('Gross profit', profit, { total: true, bad: profit < 0, note: contract ? `${pct(profit)} margin` : '' }),
+        line('Received to date', received, { sub: true }),
+        line('Left to collect', Math.max(contract - received, 0), { sub: true })),
+      rows.length > 0 && el('h2', { class: 'jc-sec' }, el('span', {}, 'Every cost'), el('span', {}, String(rows.length))),
+      rows.length > 0 && el('section', { class: 'card job-sum', 'aria-label': 'Every cost' },
+        [...byCategory].flatMap(([k, v]) => [
+          el('small', { class: 'jc-lab pl-cat' }, `${k} · ${cash(v.total)}`),
+          ...[...v.rows].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '')).map((r) => line(r.title || k, r.amountCents, { sub: true, note: [r.date && day(r.date), r.paidBy].filter(Boolean).join(' · ') })),
+        ])),
+      el('p', { class: 'meta' }, el('a', { class: 'link', href: `#/jobs/${id}` }, `Open ${job.name}`)),
+    ),
+  );
+}
+
+async function reportsScreen(me, key, jobId = null) {
   const data = await reportData(me);
+  if (key === 'profit-job' && jobId) return jobPnl(me, data, jobId);
   const draw = () => {
     const all = buildReports(data, reportsView);
     const one = key && all.find((r) => r.key === key);
@@ -10659,7 +10773,7 @@ async function reportsScreen(me, key) {
         el(
           'main',
           { class: 'main' },
-          el('div', { class: 'rp-top' }, reportFilters(data.labels, draw), iconButton('down', `Download ${one.title}`, { onclick: () => downloadCsv(one.title, one.csv) })),
+          el('div', { class: 'rp-top' }, reportFilters(data.labels, draw, one.key === 'profit-job'), iconButton('down', `Download ${one.title}`, { onclick: () => downloadCsv(one.title, one.csv) })),
           el('section', { class: 'card job-sum', 'aria-label': one.title }, el('div', { class: 'js-row rp-total' }, el('small', { class: 'jc-lab' }, 'Total'), el('b', { class: 'rp-amt' }, one.value)), one.rows.length === 0 ? el('p', { class: 'meta' }, 'Nothing for this period.') : one.rows.map(row)),
         ),
       );

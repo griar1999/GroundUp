@@ -3308,3 +3308,13 @@ p.meta.hm-words { font-size: 15px; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .is-pressed { filter: brightness(1.35); } }
 @media (prefers-reduced-motion: reduce) { .is-pressed { scale: none; } }
 .haptic { position: fixed; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; left: -10px; top: 0; }
+
+/* Phase chips in the phase's own colour: a light tint with dark text on light, a stronger tint with light text and a
+   coloured edge on dark, where the fixed dark-blue text could not be read (owner, 2026-12-24). */
+.jc-chip.tinted { background: color-mix(in srgb, var(--chip) 20%, transparent); }
+:root[data-theme="dark"] .jc-chip:not(.none) { background: var(--soft); color: var(--text); }
+:root[data-theme="dark"] .jc-chip.tinted { background: color-mix(in srgb, var(--chip) 30%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chip) 70%, transparent); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .jc-chip:not(.none) { background: var(--soft); color: var(--text); }
+  :root:not([data-theme="light"]) .jc-chip.tinted { background: color-mix(in srgb, var(--chip) 30%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chip) 70%, transparent); }
+}

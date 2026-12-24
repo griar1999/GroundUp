@@ -87,10 +87,10 @@ async function scopeOf(db, ctx, kind, id) {
       [id],
     )).rows[0];
     if (!job) throw new HttpError(404, 'project_not_found');
-    // A job's E-mail tab shows all the conversation with its client, across every job of that client (owner,
-    // 2026-12-18: "All communication ... between all the jobs ... based on the client's email, PM's and PC's email
-    // related to all jobs for this client"): mail to or from the client's own addresses (profile, billing, contacts)
-    // and each of its jobs' client e-mail, client PM and coordinator, plus mail whose subject names this job. A job
+    // A job's E-mail tab searches all the conversation with its client, across every job of that client (owner,
+    // 2026-12-18): mail to or from the client's own addresses (profile, billing, contacts) and each of its jobs' client
+    // e-mail, client PM and coordinator, plus mail whose subject names this job. Since 2026-12-24 listMail then keeps
+    // only this job's own mail and the client's general mail (ownThread). A job
     // with no client record uses its own people. Each conversation is tied to the job its subject names.
     const jobs = job.clientId ? (await tx.query(
       `SELECT p.id, p.name, p.client_email AS "clientEmail", p.client_pm_email AS "pmEmail",
@@ -106,7 +106,7 @@ async function scopeOf(db, ctx, kind, id) {
       ...jobs.flatMap((j) => [j.clientEmail, j.pmEmail, j.coordinatorEmail]),
     ]).slice(0, MAX_SEARCH_ADDRESSES);
     // A new message from a job goes to its coordinator first, else its client.
-    return { jobName: job.name, addresses, to: plainAddresses([job.coordinatorEmail || job.clientEmail]), jobs: jobs.map((j) => ({ id: j.id, name: j.name })) };
+    return { selfId: job.id, jobName: job.name, addresses, to: plainAddresses([job.coordinatorEmail || job.clientEmail]), jobs: jobs.map((j) => ({ id: j.id, name: j.name })) };
   });
 }
 
@@ -288,7 +288,22 @@ export async function listMail(deps, ctx, kind, id) {
     const subject = String(t.subject ?? '').slice(0, 300);
     return { id: t.id, subject, from: fromName(t.from), sent: t.sent, on: t.on, count: t.count, ...jobIn(scope, subject) };
   });
-  return { connected: true, to: scope.to, threads };
+  return { connected: true, to: scope.to, threads: scope.selfId ? threads.filter((t) => ownThread(scope, t)) : threads };
+}
+
+/**
+ * On a job's E-mail tab, the job's own mail only (owner, 2026-12-24, replacing the 2026-12-18 "all the client's jobs"):
+ * a conversation whose subject names this job, or the client's general mail, whose subject names none of the client's
+ * other jobs. "Names" includes a job's own number, so "0005 CO1" belongs to Little Caesars - 0005, not 0003.
+ */
+function ownThread(scope, t) {
+  const self = scope.jobs.find((j) => j.id === scope.selfId);
+  // Two jobs at one store share a name (UPS 1450 in 2026 and 2027): mail naming that store shows on both.
+  if (t.projectId) return t.projectId === scope.selfId || t.jobName === self?.name;
+  const numbers = (text) => String(text).match(/\d{3,}/g) ?? [];
+  const mine = new Set(numbers(self?.name ?? ''));
+  const others = new Set(scope.jobs.filter((j) => j.id !== scope.selfId).flatMap((j) => numbers(j.name)).filter((n) => !mine.has(n)));
+  return !numbers(t.subject).some((n) => others.has(n));
 }
 
 /** One conversation of that screen, oldest message first; 404 when it is not one of its conversations. */

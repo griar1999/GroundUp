@@ -3279,3 +3279,12 @@ input.readonly { background: var(--soft); color: var(--muted); }
 .jr-when .jc-date { margin-left: 0; font-weight: 600; color: var(--text); }
 .jr-list > .card.job.jc.jr { position: relative; padding-left: 22px; }
 .jr .jr-dot { position: absolute; left: 0; top: 27px; }
+/* Money > Needs you in the Home layout (moneyScreen, moneyOverview, owner 2026-12-24). */
+.hm-tile.warn b, .hm-amt.bad { color: var(--danger); }
+p.hm-note:hover { text-decoration: none; }
+.hm-words { margin: 0 0 var(--sp-1); }
+.hm-chips { margin-bottom: var(--sp-1); }
+.hm-acts { gap: var(--sp-2); }
+.hm-card > .js-row.hm-row:last-child { border-bottom: 0; }
+small.flag { color: var(--wash-text); }
+p.meta.hm-words { font-size: 15px; }

@@ -992,33 +992,38 @@ const glanceOpen = new Set();
 const asDay = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? day(v) : v);
 function moneyOverview(g, canEdit) {
   const whole = (cents) => USD.format(Math.round(cents / 100)).replace(/\.00$/, '');
-  // One-word labels (owner, 2026-12-12): Outstanding, Not in QB, Explain, Identify; the line under each says what it counts.
-  const tile = (t, label, words, href, onclick, bad) => el('a', { class: bad && t.count > 0 ? 'db-tile bad' : 'db-tile', href, onclick },
-    el('small', {}, label), el('b', {}, whole(t.cents)), el('span', { class: 'db-words' }, words(t.count)));
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  // Home layout (owner, 2026-12-24): each part is an uppercase heading with its count and one card of rows.
+  const row = (href, words, under, amount, onclick, bad) => el('div', { class: 'js-row hm-row' },
+    el('a', { class: 'js-words', href, onclick }, words, el('small', {}, under)), el('b', { class: bad ? 'hm-amt bad' : 'hm-amt' }, amount));
   const exception = (e) => {
     const all = glanceOpen.has(e.key);
-    const list = el('ul', { class: 'lines' }, (all ? e.rows : e.rows.slice(0, 5)).map((r) => el('li', {}, el('a', { class: 'line', href: r.href },
-      el('div', { class: 'what' }, el('b', {}, r.title), el('span', {}, [...r.sub.map(asDay), r.days && `${r.days} days`].filter(Boolean).join(' · '))),
-      r.cents != null && el('span', { class: 'when amount' }, dollars(Math.abs(r.cents)))))));
-    return el('section', { class: 'card', 'aria-label': e.label },
-      el('div', { class: 'td-head' }, el('b', {}, e.label), el('span', { class: 'jb-chip static late' }, `${e.rows.length} · ${whole(e.cents)}`)),
-      el('span', { class: 'meta' }, e.words),
-      list,
-      e.rows.length > 5 && el('button', { type: 'button', class: 'link', onclick: (ev) => { if (all) glanceOpen.delete(e.key); else glanceOpen.add(e.key); ev.currentTarget.closest('section').replaceWith(exception(e)); } }, all ? 'Show fewer' : `See all ${e.rows.length}`));
+    return el('section', { class: 'hm-sec', 'aria-label': e.label },
+      el('h2', { class: 'hm-head' }, `${e.label} · ${e.rows.length} · ${whole(e.cents)}`),
+      el('div', { class: 'card hm-card' },
+        el('p', { class: 'meta hm-words' }, e.words),
+        (all ? e.rows : e.rows.slice(0, 5)).map((r) => row(r.href, r.title, [...r.sub.map(asDay), r.days && `${r.days} days`].filter(Boolean).join(' · '), r.cents != null ? dollars(Math.abs(r.cents)) : '')),
+        e.rows.length > 5 && el('button', { type: 'button', class: 'link hm-more', onclick: (ev) => { if (all) glanceOpen.delete(e.key); else glanceOpen.add(e.key); ev.currentTarget.closest('section').replaceWith(exception(e)); } }, all ? 'Show fewer' : `See all ${e.rows.length} ›`)));
   };
   const synced = [g.synced.quickbooks && `QuickBooks synced ${g.synced.quickbooks}`, g.synced.bankFeed && `Bank feed ${g.synced.bankFeed}`, g.bankThrough && `Statements through ${day(g.bankThrough)}`].filter(Boolean).join(' · ');
-  return el('div', { class: 'stack' },
-    el('div', { class: 'db-tiles', role: 'group', 'aria-label': 'At a glance' },
-      tile(g.tiles.outstanding, 'Outstanding', (n) => `${plural(n, 'check', 'checks')} not cleared`, '#/checks', () => { checksView.status = 'outstanding'; }),
-      tile(g.tiles.notInQuickBooks, 'Not in QB', (n) => plural(n, 'check', 'checks'), '#/checks', () => { checksView.status = 'noqb'; }, true),
-      tile(g.tiles.bankToExplain, 'Explain', (n) => `${plural(n, 'bank line', 'bank lines')} out`, '#/reconcile', () => { reconView.view = 'month-end'; }, true),
-      tile(g.tiles.unidentifiedDeposits, 'Identify', (n) => `${plural(n, 'deposit', 'deposits')} unknown`, '#/reconcile', () => { reconView.view = 'deposits'; }, true)),
-    el('div', { class: 'row wrap' },
+  // One-word labels (owner, 2026-12-12): Outstanding, Not in QB, Explain, Identify; the line under each says what it
+  // counts, and each opens the list behind it. The last three are things to fix, so a count over zero shows in red.
+  const t = g.tiles;
+  const reconcile = [
+    row('#/checks', 'Outstanding', `${plural(t.outstanding.count, 'check', 'checks')} not cleared`, whole(t.outstanding.cents), () => { checksView.status = 'outstanding'; }),
+    row('#/checks', 'Not in QB', plural(t.notInQuickBooks.count, 'check', 'checks'), whole(t.notInQuickBooks.cents), () => { checksView.status = 'noqb'; }, t.notInQuickBooks.count > 0),
+    row('#/reconcile', 'Explain', `${plural(t.bankToExplain.count, 'bank line', 'bank lines')} out`, whole(t.bankToExplain.cents), () => { reconView.view = 'month-end'; }, t.bankToExplain.count > 0),
+    row('#/reconcile', 'Identify', `${plural(t.unidentifiedDeposits.count, 'deposit', 'deposits')} unknown`, whole(t.unidentifiedDeposits.cents), () => { reconView.view = 'deposits'; }, t.unidentifiedDeposits.count > 0),
+  ];
+  const toFix = [t.notInQuickBooks, t.bankToExplain, t.unidentifiedDeposits].filter((x) => x.count > 0).length;
+  return {
+    actions: el('div', { class: 'row wrap hm-acts' },
       canEdit && has('checks') && el('a', { class: 'button primary', href: '#/checks', onclick: () => { checksView.adding = true; checksView.status = ''; } }, 'Write check'),
-      canEdit && el('a', { class: 'button', href: '#/reconcile', onclick: () => { reconView.view = 'statements'; reconView.adding = true; } }, 'Upload statement'),
-      el('span', { class: 'meta' }, synced)),
-    ...g.exceptions.map(exception));
+      canEdit && el('a', { class: 'button', href: '#/reconcile', onclick: () => { reconView.view = 'statements'; reconView.adding = true; } }, 'Upload statement')),
+    synced: synced && el('p', { class: 'hm-note' }, synced),
+    reconcile: el('section', { class: 'hm-sec', 'aria-label': 'Books' }, el('h2', { class: 'hm-head' }, `Books · ${toFix} to fix`), el('div', { class: 'card hm-card' }, reconcile)),
+    exceptions: g.exceptions.map(exception),
+  };
 }
 
 // Which group of receipts Needs you shows: all, reimburse, nojob or crew.
@@ -1044,11 +1049,10 @@ async function moneyScreen(me) {
     const groups = [['all', 'All', () => true], ['reimburse', 'Reimburse', (r) => r.reimbursement], ['nojob', 'No job', (r) => !r.projectId], ['crew', 'From crew', (r) => !r.reimbursement && r.projectId]];
     const [, , keep] = groups.find(([k]) => k === needsView.receipts) ?? groups[0];
     const shown = toReview.filter(keep);
-    const receipt = (r) => el('li', { class: 'line' },
-      el('a', { class: 'what', href: r.projectId ? `#/jobs/${r.projectId}` : '#/money-out' },
-        el('div', { class: 'title' }, el('b', {}, r.supplier), r.reimbursement && el('span', { class: 'db-tag' }, 'Reimburse')),
-        el('span', {}, [r.jobName ?? 'No job', r.sentBy, day(r.date)].filter(Boolean).join(' · '))),
-      el('span', { class: 'when' }, dollars(r.totalCents)),
+    const receipt = (r) => el('div', { class: 'js-row hm-row' },
+      el('a', { class: 'js-words', href: r.projectId ? `#/jobs/${r.projectId}` : '#/money-out' }, r.reimbursement ? [r.supplier, ' ', el('span', { class: 'db-tag' }, 'Reimburse')] : r.supplier,
+        el('small', {}, [r.jobName ?? 'No job', r.sentBy, day(r.date)].filter(Boolean).join(' · '))),
+      el('b', { class: 'hm-amt' }, dollars(r.totalCents)),
       canMark && iconButton('check', `Mark ${r.supplier} checked`, { onclick: async () => {
         try {
           await api('POST', `/api/supplier-receipts/${r.id}/reviewed`);
@@ -1070,32 +1074,42 @@ async function moneyScreen(me) {
     const sum = (list) => list.reduce((t, w) => t + w.cents, 0);
     const bill = (w) => {
       const days = w.billedOn ? daysBetween(w.billedOn, today()) : 0;
-      return el('a', { class: 'line', href: `#/jobs/${w.projectId}`, onclick: () => { pageTab[`job:${w.projectId}`] = 'money'; } },
-        el('div', { class: 'what' }, el('b', {}, w.title), el('span', { class: days > WAITING_DAYS ? 'flag' : '' }, [jobs.get(w.projectId)?.name, w.billedOn && `billed ${day(w.billedOn)}`, days > WAITING_DAYS && `${days} days`].filter(Boolean).join(' · '))),
-        el('span', { class: 'when' }, whole(w.cents)));
+      return el('div', { class: 'js-row hm-row' },
+        el('a', { class: 'js-words', href: `#/jobs/${w.projectId}`, onclick: () => { pageTab[`job:${w.projectId}`] = 'money'; } }, w.title,
+          el('small', { class: days > WAITING_DAYS ? 'flag' : '' }, [jobs.get(w.projectId)?.name, w.billedOn && `billed ${day(w.billedOn)}`, days > WAITING_DAYS && `${days} days`].filter(Boolean).join(' · '))),
+        el('b', { class: 'hm-amt' }, whole(w.cents)));
     };
+    const parts = glance && moneyOverview(glance, canMark);
 
     show(
       header('Money', me),
       nav('money'),
       moneyTabs('money'),
-      el('main', { class: 'main' },
-        glance && moneyOverview(glance, canMark),
-        el('section', { class: 'card', 'aria-label': 'Receipts to check' },
-          el('div', { class: 'td-head' }, el('b', {}, 'Receipts to check'), el('span', { class: `jb-chip static${toReview.length ? ' late' : ''}` }, String(toReview.length))),
-          toReview.length > 0 && el('div', { class: 'jb-chips', role: 'group', 'aria-label': 'Why' }, groups.map(([k, label, f]) => {
-            const n = toReview.filter(f).length;
-            return (k === 'all' || n > 0) && el('button', { type: 'button', class: 'jb-chip', 'aria-pressed': String(needsView.receipts === k), onclick: () => { needsView.receipts = k; draw(); } }, label, el('span', { class: 'n' }, String(n)));
-          })),
-          shown.length > 0 ? el('ul', { class: 'lines' }, shown.map(receipt)) : el('p', { class: 'meta' }, 'No receipts waiting.')),
-        el('section', { class: 'card', 'aria-label': 'Waiting on payment' },
-          el('div', { class: 'td-head' }, el('b', {}, 'Waiting on payment'), el('a', { class: 'link', href: '#/reports/revenue-list' }, 'All ›')),
-          el('div', { class: 'ms-grid three' },
-            el('div', { class: 'ms-fig' }, el('small', {}, 'Waiting'), el('b', {}, whole(sum(waiting)))),
-            el('div', { class: `ms-fig${old.length ? ' peach' : ''}` }, el('small', {}, `Over ${WAITING_DAYS} days`), el('b', {}, whole(sum(old)))),
-            el('div', { class: 'ms-fig' }, el('small', {}, 'Received this month'), el('b', {}, whole(inThisMonth)))),
-          waiting.length > 0 ? el('div', { class: 'lines' }, waiting.slice(0, 12).map(bill)) : el('p', { class: 'meta' }, 'Everything billed is paid.'),
-          waiting.length > 12 && el('a', { class: 'link', href: '#/reports/revenue-list' }, `See all ${waiting.length} ›`)),
+      // Home layout (owner, 2026-12-24): what came in and what is waiting in three tiles (Waiting highlighted), the two
+      // main actions, then each list under its own heading: receipts to check, waiting on payment, the books (the four
+      // reconciling counts) and the exceptions from the overview.
+      el('main', { class: 'main hm' },
+        el('div', { class: 'hm-money', role: 'group', 'aria-label': 'Money in' },
+          el('a', { class: 'hm-tile hm-hi', href: '#/reports/revenue-list' }, el('small', {}, 'Waiting'), el('b', {}, whole(sum(waiting)))),
+          el('a', { class: `hm-tile${old.length ? ' warn' : ''}`, href: '#/reports/waiting' }, el('small', {}, `Over ${WAITING_DAYS} days`), el('b', {}, whole(sum(old)))),
+          el('a', { class: 'hm-tile', href: '#/reports/revenue-list' }, el('small', {}, 'In this month'), el('b', {}, whole(inThisMonth)))),
+        parts?.actions,
+        parts?.synced,
+        el('section', { class: 'hm-sec', 'aria-label': 'Receipts to check' },
+          el('h2', { class: 'hm-head' }, `Receipts to check · ${toReview.length}`),
+          el('div', { class: 'card hm-card' },
+            toReview.length > 0 && el('div', { class: 'jb-chips hm-chips', role: 'group', 'aria-label': 'Why' }, groups.map(([k, label, f]) => {
+              const n = toReview.filter(f).length;
+              return (k === 'all' || n > 0) && el('button', { type: 'button', class: 'jb-chip', 'aria-pressed': String(needsView.receipts === k), onclick: () => { needsView.receipts = k; draw(); } }, label, el('span', { class: 'n' }, String(n)));
+            })),
+            shown.length > 0 ? shown.map(receipt) : el('p', { class: 'meta hm-words' }, 'No receipts waiting.'))),
+        el('section', { class: 'hm-sec', 'aria-label': 'Waiting on payment' },
+          el('h2', { class: 'hm-head' }, `Waiting on payment · ${waiting.length}`),
+          el('div', { class: 'card hm-card' },
+            waiting.length > 0 ? waiting.slice(0, 12).map(bill) : el('p', { class: 'meta hm-words' }, 'Everything billed is paid.'),
+            waiting.length > 12 && el('a', { class: 'link hm-more', href: '#/reports/revenue-list' }, `See all ${waiting.length} ›`))),
+        parts?.reconcile,
+        ...(parts?.exceptions ?? []),
       ),
     );
   };

@@ -3288,3 +3288,23 @@ p.hm-note:hover { text-decoration: none; }
 .hm-card > .js-row.hm-row:last-child { border-bottom: 0; }
 small.flag { color: var(--wash-text); }
 p.meta.hm-words { font-size: 15px; }
+/* Tabs on this job (jobTabsSheet, owner 2026-12-24): fits on the phone's screen. Compact rows (the global 44px
+   input height made each row 67px), the sheet capped at the visible height, and Save / Cancel kept in view at the
+   bottom while the list scrolls. The tick boxes are drawn here so they are not black in the dark look. */
+.tabs-sheet { max-height: calc(100dvh - 32px); overflow: auto; }
+.tabs-sheet .who-row { min-height: 44px; padding: 0; }
+.tabs-sheet .who-row input { appearance: none; -webkit-appearance: none; min-height: 0; width: 22px; height: 22px; margin: 0; padding: 0; border: 2px solid var(--muted); border-radius: 6px; background: var(--surface) center / 16px no-repeat; cursor: pointer; }
+.tabs-sheet .who-row input:checked { border-color: var(--green); background-color: var(--green); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E"); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tabs-sheet .who-row input:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2317251f' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E"); } }
+:root[data-theme="dark"] .tabs-sheet .who-row input:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2317251f' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E"); }
+.tabs-sheet .row { position: sticky; bottom: calc(-1 * var(--sp-3)); margin: var(--sp-1) 0 calc(-1 * var(--sp-3)); padding: var(--sp-2) 0 var(--sp-3); background: var(--surface); }
+.tabs-sheet .who-row b { font-size: 15px; }
+/* The pressed look on every tap (the 'is-pressed' listener near the top of app.js). Small controls dip a little
+   more than big rows and cards so both read as pressed; the colour change shows even where nothing moves. */
+.is-pressed { scale: 0.95; filter: brightness(0.88); transition: scale 70ms ease, filter 70ms ease; }
+:is(a.card, a.line, .card.job, .js-row, .hm-row, a.js-words, a.hm-tile, a.set-card, .member-row, a.mail-row, label.who-row).is-pressed,
+.js-row:has(.is-pressed), .hm-row:has(.is-pressed) { scale: 0.985; }
+:root[data-theme="dark"] .is-pressed { filter: brightness(1.35); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .is-pressed { filter: brightness(1.35); } }
+@media (prefers-reduced-motion: reduce) { .is-pressed { scale: none; } }
+.haptic { position: fixed; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; left: -10px; top: 0; }

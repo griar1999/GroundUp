@@ -365,14 +365,15 @@ export async function updateProject(tx, ctx, id, input) {
     );
     if (rows.length === 0) throw new HttpError(404, 'project_not_found');
     if ('client_name' in clean) await linkJobClient(tx, ctx, id);
-    // A job set to a finished status (Completed, Done, Closed, or one marked closed) gets today's date, Pacific time, as
-    // its end date if it has none (owner, 2026-12-23): Reports > Profit by job lists the jobs completed in a period by it.
-    // A date typed on the job is never replaced.
-    if (('group_id' in clean || 'phase_id' in clean) && !('end_date' in clean)) {
+    // The end date follows the status (owner, 2026-12-24; nobody types it): a job moved to a finished status (Complete,
+    // Completed, Done, Closed, or one marked closed) gets today's date, Pacific time, if it has none; a job moved back to
+    // an open status loses it. Reports > Profit by job lists the jobs completed in a period by this date.
+    if ('group_id' in clean || 'phase_id' in clean) {
       await tx.query(
-        `UPDATE projects p SET end_date = (now() AT TIME ZONE 'America/Los_Angeles')::date
-          WHERE p.id = $1 AND p.end_date IS NULL AND EXISTS (SELECT 1 FROM status_options s WHERE s.company_id = p.company_id
-            AND s.id IN (p.group_id, p.phase_id) AND (s.is_closed OR s.label ~* '^\\s*(complete|completed|done|closed)\\s*$'))`,
+        `UPDATE projects p SET end_date = CASE WHEN done THEN COALESCE(p.end_date, (now() AT TIME ZONE 'America/Los_Angeles')::date) END
+           FROM (SELECT EXISTS (SELECT 1 FROM status_options s JOIN projects q ON q.id = $1 WHERE s.company_id = q.company_id
+             AND s.id IN (q.group_id, q.phase_id) AND (s.is_closed OR s.label ~* '^\\s*(complete|completed|done|closed)\\s*$')) AS done) f
+          WHERE p.id = $1`,
         [id],
       );
     }

@@ -1,7 +1,7 @@
 // tests/job-end-date.test.mjs
 // A job moved to a finished status gets today's date (Pacific) as its end date when it has none
 // (src/services/projects.js updateProject), so Reports > Profit by job can list the jobs completed in a period.
-// A typed end date is never replaced, and other status changes leave it empty. Run with `npm test`.
+// A date already there is kept, and moving the job back to an open status clears it. Run with `npm test`.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,9 +22,11 @@ test('a finished status fills in the end date once; a typed one stays', async ()
   assert.equal((await call('alice', 'GET', `/api/projects/${a.id}`)).body.endDate ?? null, null, 'not finished: no date');
   await call('alice', 'PATCH', `/api/projects/${a.id}`, { groupId: finished.id });
   assert.equal((await call('alice', 'GET', `/api/projects/${a.id}`)).body.endDate, today);
+  await call('alice', 'PATCH', `/api/projects/${a.id}`, { groupId: open.id });
+  assert.equal((await call('alice', 'GET', `/api/projects/${a.id}`)).body.endDate ?? null, null, 'reopened: the end date is cleared');
 
   const b = (await call('alice', 'POST', '/api/projects', { name: 'UPS 2' })).body;
   await call('alice', 'PATCH', `/api/projects/${b.id}`, { endDate: '2026-11-30' });
   await call('alice', 'PATCH', `/api/projects/${b.id}`, { groupId: finished.id });
-  assert.equal((await call('alice', 'GET', `/api/projects/${b.id}`)).body.endDate, '2026-11-30', 'a typed date stays');
+  assert.equal((await call('alice', 'GET', `/api/projects/${b.id}`)).body.endDate, '2026-11-30', 'a date already there stays');
 });

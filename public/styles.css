@@ -3264,3 +3264,18 @@ input.readonly { background: var(--soft); color: var(--muted); }
 .set-look { display: grid; gap: var(--sp-2); }
 .set-look h2 { margin: 0; font-size: 17px; }
 .hm-card > .js-row:last-child { border-bottom: 0; }
+/* Jobs on a phone (jobCard, owner 2026-12-24): laid out like Home's job list. Each status is a heading with its count
+   and one card; each job is a row in it, divided by a line, with the phase colour as its dot. */
+.jr-list { gap: 0; padding: 0 var(--sp-3); }
+.jr-list > .card.job.jc.jr { gap: 6px; padding: 12px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.jr-list > .card.job.jc.jr + .card.job.jc.jr { border-top: 1px solid var(--border); }
+.card.job.jc.jr::before { display: none; }
+.card.job.jc.jr.pressing, .card.job.jc.jr.opening { transform: none; box-shadow: none; background: var(--soft); }
+.jr .jc-head { padding-right: 0; }
+.jr-dot { background: var(--rail, var(--hero-dot)); }
+.jr-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--sp-3); font-size: 14px; color: var(--muted); }
+.jr-meta b { color: var(--text); }
+.jr-when { display: inline-flex; align-items: center; gap: 4px; }
+.jr-when .jc-date { margin-left: 0; font-weight: 600; color: var(--text); }
+.jr-list > .card.job.jc.jr { position: relative; padding-left: 22px; }
+.jr .jr-dot { position: absolute; left: 0; top: 27px; }

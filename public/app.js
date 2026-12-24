@@ -1690,7 +1690,6 @@ function attention(job) {
 function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   const late = job.nextDue && job.nextDue < today();
   const contract = money?.contractAmountCents ?? null;
-  const opened = jobsView.open.has(job.id);
   const phase = labelById(labels, job.phaseId);
 
   // Contract, payment and phase sit close together at the left of one row in
@@ -1724,28 +1723,8 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
     face.append(pick);
     return face;
   };
-  // Fourth in the row: the job's status (which part of the board it sits in), as a white outlined button at the right edge.
-  const groups = ofKind(labels, 'group');
+  // The job's status names the phase chip when no phase is set.
   const status = labelById(labels, job.groupId);
-  const statusPick = may.edit && groups.length > 0 && el(
-    'select',
-    {
-      'aria-label': `Status of ${job.name}`,
-      onchange: async () => {
-        try {
-          await api('PATCH', `/api/projects/${job.id}`, { groupId: statusPick.value || null });
-          job.groupId = statusPick.value || null;
-          toast(`Status: ${labelById(labels, job.groupId)?.label ?? 'No status'}`);
-        } catch (err) {
-          toast(err.message);
-        }
-        redraw();
-      },
-    },
-    el('option', { value: '' }, 'No status'),
-    byLabel(groups).map((g) => el('option', { value: g.id, selected: g.id === job.groupId }, g.label)),
-  );
-  const statusFace = (statusPick || status) && el('span', { class: `jc-chip small${status ? '' : ' none'}${statusPick ? ' pick-over' : ''}`, title: `Status: ${status?.label ?? 'not set'}` }, el('span', {}, `Status: ${status?.label ?? 'not set'}`), statusPick);
   const saveJob = (field) => async (value) => {
     await api('PATCH', `/api/projects/${job.id}`, { [field]: value });
     job[field] = value;
@@ -1760,10 +1739,6 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
       ? lines.map((l) => { const seg = el('i', { class: l.received ? 'on' : l.billed ? 'bill' : '' }); seg.style.flexGrow = String(Math.max(l.amountCents, 1)); return seg; })
       : [[money.receivedCents, 'on'], [money.waitingCents, 'bill'], [Math.max(contract - money.receivedCents - money.waitingCents, 0), '']].filter(([n]) => n > 0).map(([n, c]) => { const seg = el('i', { class: c }); seg.style.flexGrow = String(n); return seg; }),
   );
-  const toggle = () => {
-    if (opened) jobsView.open.delete(job.id); else jobsView.open.add(job.id);
-    redraw();
-  };
   const place = [job.city, job.state].filter(Boolean).join(', ');
   // The client's name, as designed; the client's PM is on the job's own screen.
   const who = job.clientName ? [job.clientName] : job.clientPm ? [job.clientPm] : [];
@@ -1776,18 +1751,6 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   const round = (cents) => dollars(Math.round(cents / 100) * 100).replace(/\.00$/, '');
   // The amount that matters: the contract, or the bid until there is one.
   const amount = may.money ? (contract !== null ? ['Contract', contract] : estimate ? [estimate.kind === 'firm' ? 'Firm bid' : 'Budget bid', estimate.totalCents] : null) : null;
-  // To Do (the job's steps; called Schedule until 2026-12-06): steps done out of all, then what is next, or what is late.
-  const schedule = job.taskCount > 0 && el(
-    'div',
-    { class: 'jc-prog' },
-    (() => { const bar = el('span', { class: 'jc-bar', 'aria-hidden': 'true' }, el('i', {})); bar.firstChild.style.width = `${Math.round((job.doneCount / job.taskCount) * 100)}%`; return bar; })(),
-    el(
-      'div',
-      { class: 'jc-meta' },
-      el('span', {}, `To Do · ${job.doneCount} of ${job.taskCount} steps`),
-      late ? el('span', { class: 'jc-flag late', title: `Late: ${job.nextTitle}` }, `${Math.max(job.lateCount ?? 1, 1)} late`) : job.nextTitle && el('span', { class: 'jc-nextup' }, `Next: ${job.nextTitle}${job.nextDue ? `, ${day(job.nextDue)}` : ''}`),
-    ),
-  );
   // Money (only for people who see it): the bar, then paid out of the contract and what is billed and waiting.
   // The bar is measured against the contract and shows what is received; what is billed is said in words beside it.
   const share = (cents) => `${Math.min(100, Math.max(0, contract > 0 ? (cents / contract) * 100 : 0))}%`;
@@ -1796,63 +1759,47 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
     bar.children[0].style.width = share(money.receivedCents);
     return bar;
   })();
-  const paid = track && el(
-    'div',
-    { class: 'jc-prog' },
-    paidBar || track,
-    el(
-      'div',
-      { class: 'jc-meta' },
-      el('span', {}, contract !== null ? `Paid · ${round(money.receivedCents)} of ${round(contract)}` : `Paid · ${round(money.receivedCents)}`),
-      // Billed = everything invoiced so far, paid or not. Nothing waiting means every bill is paid.
-      money.waitingCents > 0 ? el('span', {}, `${round(money.receivedCents + money.waitingCents)} billed`) : el('span', {}, money.receivedCents > 0 ? 'All billed is paid' : 'Not billed'),
-    ),
-  );
-  // In the opened part: the contract's signature, the payment status and the board status, each named.
-  const named = (name, kind, currentId, save) => {
-    const face = stat(el('span', { class: labelById(labels, currentId) ? 'jc-chip small' : 'jc-chip small none' }, el('span', {}, `${name}: ${labelById(labels, currentId)?.label ?? 'not set'}`)), name, kind, currentId, save);
-    return face;
-  };
+  // Phones (owner, 2026-12-24: the Home layout for Jobs). Each job is one row in its status's card: the phase-coloured
+  // dot, the name with client and city, and
+  // the phase on the right; then the contract and the start date; then one slim bar, paid out of the contract (or the
+  // steps, for people who do not see money). Nothing opens inside the list (owner, 2026-12-14: a row opens its own
+  // page): the full detail, e-mail and the contract signature are on the job's page; a long hold still moves its status.
+  const stepsBar = job.taskCount > 0 && (() => { const b = el('span', { class: 'jc-bar', 'aria-hidden': 'true' }, el('i', {})); b.firstChild.style.width = `${Math.round((job.doneCount / job.taskCount) * 100)}%`; return b; })();
+  const steps = job.taskCount > 0 ? `${job.doneCount} of ${job.taskCount} steps` : '';
+  // Billed = everything invoiced so far, paid or not.
+  const paidWords = track && [contract !== null ? `Paid ${round(money.receivedCents)} of ${round(contract)}` : `Paid ${round(money.receivedCents)}`, money.waitingCents > 0 && `${round(money.receivedCents + money.waitingCents)} billed`].filter(Boolean).join(' · ');
+  const lateFlag = late && el('span', { class: 'jc-flag late', title: `Late: ${job.nextTitle}` }, `${Math.max(job.lateCount ?? 1, 1)} late`);
+  const bar = (track && (paidBar || track)) || stepsBar;
   const node = el(
     'div',
-    { class: opened ? 'card job jc open' : 'card job jc', 'aria-label': job.name, tabindex: '0' },
+    { class: 'card job jc jr', 'aria-label': job.name, tabindex: '0' },
     el(
       'div',
       { class: 'jc-head' },
-      // The handle for moving the card up or down the queue (see cardDrag): on a phone it shows once the card is open.
+      // The move handle (cardDrag) stays hidden on phones, as before; the dot shows there.
       move && el('button', { type: 'button', class: 'jb-grip jc-grip', 'aria-label': `Move ${job.name}. Drag, or press the up or down arrow key.`, title: 'Drag to move' }, icon('grip')),
+      el('span', { class: 'hm-dot jr-dot', 'aria-hidden': 'true' }),
       el('div', { class: 'jc-title' }, may.edit ? nameEdit(job, redraw) : el('a', { class: 'name', href: `#/jobs/${job.id}` }, job.name), (who.length > 0 || place) && el('span', { class: 'jc-who' }, who, who.length > 0 && place && ' · ', place)),
       phaseChip,
     ),
     el(
       'div',
-      { class: 'jc-kv' },
-      el('div', {}, el('small', {}, started ? 'Started' : 'Starts'), dateEdit(job, may.edit, redraw)),
-      amount && el('div', {}, el('small', {}, amount[0]), el('b', {}, round(amount[1]))),
+      { class: 'jr-meta' },
+      amount && el('span', {}, `${amount[0]} `, el('b', {}, round(amount[1]))),
+      el('span', { class: 'jr-when' }, `${started ? 'Started' : 'Starts'} `, dateEdit(job, may.edit, redraw)),
     ),
-    schedule,
-    paid,
-    el(
+    bar && el(
       'div',
-      { class: 'jc-foot' },
-      el('span', { class: 'spacer' }),
-      iconButton('mail', `E-mail about ${job.name}`, { href: mailAbout(job) }),
-      iconButton(opened ? 'chevUp' : 'chevDown', opened ? `Close ${job.name}` : `Open ${job.name}`, { 'aria-expanded': String(opened), onclick: toggle }),
+      { class: 'jc-prog' },
+      bar,
+      el('div', { class: 'jc-meta' }, el('span', {}, paidWords || (steps ? `To Do · ${steps}` : '')), lateFlag || (paidWords && steps && el('span', {}, steps))),
     ),
-    opened && el(
-      'div',
-      { class: 'jc-picks' },
-      named('Contract', 'signature', job.signatureStatusId, may.edit && saveJob('signatureStatusId')),
-      // Payment is worked out from billing (payState), so it shows as words, not a picker.
-      may.money && payState(money) && el('span', { class: 'jc-chip small' }, el('span', {}, `Payment: ${payState(money).word}`)),
-      statusFace,
-    ),
-    opened && jobBody(job, money, labels, may, redraw, estimate),
+    !bar && lateFlag,
   );
   // The coloured edge is the phase's own colour.
   if (phase && PHASE_COLOR.test(phase.color ?? '')) node.style.setProperty('--rail', phase.color);
   node.dataset.id = job.id;
-  // A tap on the card's face (not on one of its controls, nor inside the opened part) goes straight to the job's own screen.
+  // A tap on the row's face (not on one of its controls) goes straight to the job's own screen.
   // The card answers the finger at once: it presses in while held ('pressing'), and once tapped it stays marked with
   // a moving bar ('opening') until the job's screen has loaded, so a slow load never looks like a missed tap.
   const onFace = (e) => node.contains(e.target) && !e.target.closest('a, button, select, input, .pick-over, .jc-body');
@@ -3232,10 +3179,11 @@ async function jobsScreen(me, message, { calendar = false } = {}) {
     // "Active" shows every status at once, so each gets a small heading with its count; one status alone needs none.
     if (!q && !old && jobsView.filter === 'active') {
       const sections = activeSections.map(([id, label]) => [id, label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j)))]).filter(([, , list]) => list.length > 0);
-      board.replaceChildren(...sections.flatMap(([, label, list]) => [el('h2', { class: 'jc-sec' }, el('span', {}, label), el('span', {}, String(list.length))), ...list.map(card)]));
+      // As on Home: a small heading with the count, then one card holding that status's rows.
+      board.replaceChildren(...sections.map(([, label, list]) => el('section', { class: 'hm-sec', 'aria-label': label }, el('h2', { class: 'hm-head' }, `${label} · ${list.length}`), el('div', { class: 'card hm-card jr-list' }, list.map(card)))));
       return;
     }
-    board.replaceChildren(...shown.map(card));
+    board.replaceChildren(el('div', { class: 'card hm-card jr-list' }, shown.map(card)));
   };
 
   // Board: one column per status, the jobs in queue order. Dragging a card to another column, or choosing from the

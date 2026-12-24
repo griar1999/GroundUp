@@ -4026,10 +4026,8 @@ function jobSummary(job, labels, canEdit, reload, glance) {
       tasks.length > 0 && bar('', [['', (done / tasks.length) * 100]]),
       next && el('small', {}, `Next: ${next.title}${next.dueDate ? `, ${day(next.dueDate)}` : ''}`),
     ]),
-    money && jump('money', 'Money', contract === null ? 'No amount yet' : `${dollars(Math.round(money.receivedCents / 100) * 100).replace(/\.00$/, '')} of ${dollars(Math.round(contract / 100) * 100).replace(/\.00$/, '')}`, [
-      contract > 0 && bar('two', [['on', (money.receivedCents / contract) * 100]]),
-    ]),
   );
+  const moneyCard = money && jobMoneyCard(job, money, glance, bar);
 
   // What is changed less often sits in its own card: phase, board status, the awarded date and the job's labels.
   const more = el(
@@ -4078,7 +4076,71 @@ function jobSummary(job, labels, canEdit, reload, glance) {
     if (lines.length > 0) updates = el('section', { class: 'card job-sum', 'aria-label': 'Updates' }, el('small', { class: 'jc-lab' }, 'Updates'), ...listing);
   }
   const addUpdate = canEdit && iconButton('plus', 'Add update', { class: 'primary fab', onclick: () => updateSheet(job, patch) });
-  return [details, glanceCard, updates, more, addUpdate].filter(Boolean);
+  return [moneyCard, details, glanceCard, updates, more, addUpdate].filter(Boolean);
+}
+
+/**
+ * The Job tab's office summary (owner, 2026-12-24, from the review mock-up): what the job is worth and where the money
+ * stands, at the top of the Job tab, so the office need not open the Money tab to answer "has this been billed and
+ * paid?". Reads what jobScreen already loaded: the board's totals (GET /api/project-money: received counts QuickBooks
+ * too, the same figures as the job's card on the board), the payment lines and invoices (/api/projects/:id/payments,
+ * /invoices) and the costs to date (Money > Job costs). Writes nothing itself: Record payment opens paymentSheet.
+ * - Billed is the sum of the lines marked billed, as everywhere else (accounting.js, clients.js, job-costs.js).
+ * - Outstanding is what is billed and not yet paid (waitingCents), so a job not yet invoiced shows nothing owed.
+ * - "Days since invoiced" counts from the oldest unpaid billed line, not the due date: it is how long the client has
+ *   had the bill, which is how the owner follows up.
+ * - The figures open the Money tab; the invoice row opens the invoice itself (#/invoices/<id>) with its payments.
+ */
+function jobMoneyCard(job, money, glance, bar) {
+  const whole = (cents) => `${cents < 0 ? '-' : ''}${dollars(Math.round(Math.abs(cents) / 100) * 100).replace(/\.00$/, '')}`;
+  const contract = money.contractAmountCents ?? null;
+  const lines = glance.payments ?? [];
+  const changes = lines.filter((p) => p.isChangeOrder).reduce((sum, p) => sum + p.amountCents, 0);
+  const billed = lines.filter((p) => p.billedOn).reduce((sum, p) => sum + p.amountCents, 0);
+  const received = money.receivedCents ?? 0;
+  const waiting = money.waitingCents ?? 0;
+  // Pacific-time "today" (today()) against a plain date: whole days, never negative.
+  const since = money.waitingSince ? Math.max(0, Math.round((Date.parse(today()) - Date.parse(money.waitingSince)) / 86400000)) : null;
+  // The invoice to show: the whole-job one if any was sent, else the latest sent; drafts are not the client's bill.
+  const sent = (glance.invoices ?? []).filter((i) => i.status === 'sent');
+  const invoice = sent.find((i) => !i.paymentId) ?? sent.sort((a, b) => (b.issuedOn ?? '').localeCompare(a.issuedOn ?? ''))[0] ?? null;
+  const fig = (label, value, sub, cls) => el('span', { class: 'jm-fig' }, el('small', {}, label), el('b', { class: cls ?? '' }, value), sub && el('small', {}, sub));
+  const figures = el(
+    'button',
+    { type: 'button', class: 'jm-figs', 'aria-label': 'Money: open', onclick: () => glance.openTab('money') },
+    fig('Contract', contract === null ? 'Not set' : whole(contract), changes > 0 ? `incl. ${whole(changes)} changes` : null),
+    fig('Billed', whole(billed), invoice ? `Invoice ${invoice.number}` : billed === 0 ? 'Not invoiced yet' : null),
+    fig('Collected', whole(received), received === 0 ? 'No payments yet' : null),
+    fig('Outstanding', whole(waiting), waiting > 0 && since !== null ? (since === 0 ? 'Invoiced today' : `${since === 1 ? '1 day' : `${since} days`} since invoiced`) : null, waiting > 0 ? 'warn' : ''),
+  );
+  const paidShare = contract > 0 ? Math.min(100, (received / contract) * 100) : 0;
+  const paid = contract > 0 && el('div', { class: 'jm-paid' },
+    el('span', { class: 'row' }, el('small', {}, 'Paid'), el('small', {}, `${Math.round(paidShare)}%`)),
+    bar('', [['', paidShare]]));
+  // An invoice row carries no totals: a whole-job invoice is for the contract and is paid once nothing billed is
+  // waiting; a one-line invoice is for its payment line and is paid once that line is.
+  const line = invoice?.paymentId ? lines.find((p) => p.id === invoice.paymentId) : null;
+  const amount = !invoice ? 0 : line ? line.amountCents : contract ?? 0;
+  const isPaid = !invoice ? false : line ? line.paidCents >= line.amountCents : waiting <= 0 && received >= billed;
+  const state = !invoice ? null : isPaid ? ['Paid', 'ok'] : invoice.dueOn && invoice.dueOn < today() ? ['Overdue', 'warn'] : ['Waiting', 'warn'];
+  const invoiceRow = invoice && el(
+    'a',
+    { class: 'jm-invoice js-row', href: `#/invoices/${invoice.id}` },
+    el('span', { class: 'jm-inv-words' }, el('b', {}, `Invoice ${invoice.number}${invoice.paymentId ? '' : ' · Whole job'}`),
+      el('small', {}, [`Sent ${day(invoice.issuedOn)}`, invoice.dueOn && invoice.dueOn !== invoice.issuedOn && `due ${day(invoice.dueOn)}`, amount > 0 && whole(amount)].filter(Boolean).join(' · '))),
+    el('span', { class: `jc-chip small jm-state ${state[1]}` }, el('span', {}, state[0])),
+  );
+  // Record payment shows only while something billed is still unpaid, as on the Money tab (owner, 2026-12-17).
+  const canPay = glance.canEditMoney && contract !== null && waiting > 0 && received < contract;
+  const actions = canPay && el('div', { class: 'actions' },
+    el('button', { type: 'button', class: 'primary', onclick: () => paymentSheet(job, lines, glance.baseCents, glance.reload) }, 'Record payment'));
+  // Profit as "contract less costs to date" (review, 2026-12-24): it is not profit until the job is paid and closed.
+  const spent = glance.spentCents;
+  const profit = contract > 0 && spent !== null && spent !== undefined && el('div', { class: 'jm-profit' },
+    fig('Contract less costs to date', whole(contract - spent), null, contract - spent < 0 ? 'bad' : 'good'),
+    fig('Costs to date', whole(spent)),
+    fig('Margin', `${Math.round(((contract - spent) / contract) * 100)}%`));
+  return el('section', { class: 'card job-money', 'aria-label': 'Money summary' }, figures, paid, invoiceRow, actions, profit);
 }
 
 /**
@@ -6007,6 +6069,13 @@ async function jobScreen(me, id, message, only = null) {
         fileCount: files.length + folderFiles.length,
         photo: !job.archived,
         openTab: async (key) => { pageTab[tabKey] = key; await jobScreen(me, id); window.scrollTo(0, 0); },
+        // For the money summary at the top (jobMoneyCard).
+        payments: payments ?? [],
+        invoices: invoices ?? [],
+        spentCents: money ? spentCents : null,
+        baseCents: money?.contractAmountCents == null ? null : Math.max(money.contractAmountCents - (payments ?? []).filter((p) => p.isChangeOrder).reduce((sum, p) => sum + p.amountCents, 0), 0),
+        canEditMoney,
+        reload,
       }),
       crewCard(job, crew, canEdit, reload),
       canEdit && crewAnswersCard(job.id),

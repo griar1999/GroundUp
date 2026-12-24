@@ -140,8 +140,9 @@ const haptic = (() => {
   if (navigator.vibrate) return () => navigator.vibrate(8);
   const box = el('input', { type: 'checkbox', switch: '', tabindex: '-1', 'aria-hidden': 'true' });
   const tap = el('label', { class: 'haptic', 'aria-hidden': 'true' }, box);
-  // The flip's own clicks stop here, so they never reach the page (menus that close on an outside click).
-  tap.addEventListener('click', (e) => e.stopPropagation());
+  // The flip's own clicks stop at the window, in the capture phase, before any page listener sees them: menus that close
+  // on an outside click listen in the capture phase too (the More menu closed on every tap before this, 2026-12-24).
+  window.addEventListener('click', (e) => { if (e.target instanceof Element && e.target.closest('.haptic')) e.stopPropagation(); }, true);
   document.addEventListener('DOMContentLoaded', () => document.body.append(tap));
   if (document.body) document.body.append(tap);
   return () => { if (!tap.isConnected) document.body.append(tap); tap.click(); };
@@ -1786,7 +1787,7 @@ function jobCard(job, money, labels, may, redraw, estimate, move = null) {
   // --- The card's face (the refreshed layout): every figure carries its label. -----------------
   // Phase: a chip in words at the top right; people who may edit tap it to choose another.
   const phaseChip = (phase || status || may.edit) && stat(el('span', { class: phase || status ? 'jc-chip' : 'jc-chip none' }, el('span', {}, phase?.label ?? status?.label ?? 'Set phase')), 'Phase', 'phase', job.phaseId, may.edit && saveJob('phaseId'));
-  if (phaseChip && phase && PHASE_COLOR.test(phase.color ?? '')) phaseChip.style.background = `${phase.color}33`;
+  if (phaseChip && phase && PHASE_COLOR.test(phase.color ?? '')) { phaseChip.style.setProperty('--chip', phase.color); phaseChip.classList.add('tinted'); }
   const started = Boolean(job.startDate) && job.startDate <= today();
   // On the card's face whole dollars are written without ".00"; the job's own screens keep the cents.
   const round = (cents) => dollars(Math.round(cents / 100) * 100).replace(/\.00$/, '');

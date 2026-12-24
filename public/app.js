@@ -984,13 +984,13 @@ function moneyTabs(active) {
 /**
  * The overview at the top of Money > Needs you (owner, 2026-12-12, after Tobi's Accounting Overview; data from
  * GET /api/money/overview, src/services/accounting.js): four tiles that open the list behind them (outstanding checks,
- * checks not in QuickBooks, bank withdrawals to explain, unidentified deposits), Write check (the + at the lower right),
+ * checks not in QuickBooks, bank withdrawals to explain, unidentified deposits) (Write check is on the Checks tab, owner 2026-12-24),
  * when QuickBooks and the bank feed last synced, and the exceptions to act on, five lines each with the rest a tap away.
  */
 const glanceOpen = new Set();
 // The server sends days as YYYY-MM-DD; they are shown the usual way ("Nov 5, 2026").
 const asDay = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? day(v) : v);
-function moneyOverview(g, canEdit) {
+function moneyOverview(g) {
   const whole = (cents) => USD.format(Math.round(cents / 100)).replace(/\.00$/, '');
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   // Home layout (owner, 2026-12-24): each part is an uppercase heading with its count and one card of rows.
@@ -1017,9 +1017,6 @@ function moneyOverview(g, canEdit) {
   ];
   const toFix = [t.notInQuickBooks, t.bankToExplain, t.unidentifiedDeposits].filter((x) => x.count > 0).length;
   return {
-    // Write check is the glassy + at the lower right (owner, 2026-12-24); Upload statement left this page and stays on
-    // the Statement tab.
-    actions: canEdit && has('checks') && iconButton('plus', 'Write check', { class: 'primary fab glass', href: '#/checks', onclick: () => { checksView.adding = true; checksView.status = ''; } }),
     synced: synced && el('p', { class: 'hm-note' }, synced),
     reconcile: el('section', { class: 'hm-sec', 'aria-label': 'Books' }, el('h2', { class: 'hm-head' }, `Books · ${toFix} to fix`), el('div', { class: 'card hm-card' }, reconcile)),
     exceptions: g.exceptions.map(exception),
@@ -1079,7 +1076,7 @@ async function moneyScreen(me) {
           el('small', { class: days > WAITING_DAYS ? 'flag' : '' }, [jobs.get(w.projectId)?.name, w.billedOn && `billed ${day(w.billedOn)}`, days > WAITING_DAYS && `${days} days`].filter(Boolean).join(' · '))),
         el('b', { class: 'hm-amt' }, whole(w.cents)));
     };
-    const parts = glance && moneyOverview(glance, canMark);
+    const parts = glance && moneyOverview(glance);
 
     show(
       header('Money', me),
@@ -1092,7 +1089,6 @@ async function moneyScreen(me) {
           el('a', { class: 'hm-tile hm-hi', href: '#/reports/revenue-list' }, el('small', {}, 'Waiting'), el('b', {}, whole(sum(waiting)))),
           el('a', { class: `hm-tile${old.length ? ' warn' : ''}`, href: '#/reports/waiting' }, el('small', {}, `Over ${WAITING_DAYS} days`), el('b', {}, whole(sum(old)))),
           el('a', { class: 'hm-tile', href: '#/reports/revenue-list' }, el('small', {}, 'In this month'), el('b', {}, whole(inThisMonth)))),
-        parts?.actions,
         parts?.synced,
         el('section', { class: 'hm-sec', 'aria-label': 'Receipts to check' },
           el('h2', { class: 'hm-head' }, `Receipts to check · ${toReview.length}`),

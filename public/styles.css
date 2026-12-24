@@ -44,7 +44,6 @@
   --hero: #344b3a;
   --hero-text: #f1ebdd;
   --hero-sub: #d6c99a;
-  --glass-fill: rgba(52, 75, 58, .9);
   --hero-dot: #a6a078;
   --focus: #f47722;
 }
@@ -71,7 +70,6 @@
   --hero: #a6a078;
   --hero-text: #17251f;
   --hero-sub: #2a3a22;
-  --glass-fill: rgba(244, 119, 34, .62);
   --hero-dot: #a6a078;
   --focus: #f9a868;
 }
@@ -99,7 +97,6 @@
   --hero: #a6a078;
   --hero-text: #17251f;
   --hero-sub: #2a3a22;
-  --glass-fill: rgba(244, 119, 34, .62);
   --hero-dot: #a6a078;
   --focus: #f9a868;
   }
@@ -129,7 +126,6 @@
   --hero: #344b3a;
   --hero-text: #f1ebdd;
   --hero-sub: #d6c99a;
-  --glass-fill: rgba(52, 75, 58, .9);
   --hero-dot: #a6a078;
   --focus: #f47722;
 }
@@ -158,7 +154,6 @@
   --hero: #344b3a;
   --hero-text: #f1ebdd;
   --hero-sub: #d6c99a;
-  --glass-fill: rgba(52, 75, 58, .9);
   --hero-dot: #a6a078;
   --focus: #f47722;
   }
@@ -3293,7 +3288,3 @@ p.hm-note:hover { text-decoration: none; }
 .hm-card > .js-row.hm-row:last-child { border-bottom: 0; }
 small.flag { color: var(--wash-text); }
 p.meta.hm-words { font-size: 15px; }
-/* The glassy + (owner, 2026-12-24; Money > Write check): see-through green in light (orange in dark) over a blur of the page, with a light
-   rim and a soft shine on top, so the rows behind it still show through. */
-.icon-btn.fab.glass { background: linear-gradient(180deg, rgba(255, 255, 255, .38), rgba(255, 255, 255, 0) 55%), var(--glass-fill); border: 1px solid rgba(255, 255, 255, .55); color: #fff; backdrop-filter: blur(14px) saturate(160%); -webkit-backdrop-filter: blur(14px) saturate(160%); box-shadow: 0 8px 24px rgba(0, 0, 0, .22), inset 0 1px 0 rgba(255, 255, 255, .6); }
-.icon-btn.fab.glass svg { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .25)); }

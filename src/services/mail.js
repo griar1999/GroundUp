@@ -155,7 +155,7 @@ export function cleanHtml(html, fileUrl = () => null) {
 // spacing are made Tectura's everywhere, since mail programs set their own (Calibri, Aptos, Times) on every line.
 const READING_STYLE = [
   'html{-webkit-text-size-adjust:100%}',
-  'body{margin:0;color:#263020;background:#fff;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;overflow-wrap:anywhere}',
+  'body{margin:0;padding:12px 16px;color:#263020;background:#fff;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;overflow-wrap:anywhere}',
   '.tectura-mail{max-width:720px}',
   '.tectura-mail :is(p,div,span,font,td,th,li,a,b,strong,i,em,u,h1,h2,h3,h4,h5,h6,blockquote){font-family:inherit!important}',
   '.tectura-mail :is(p,li,td,th,div){line-height:1.55!important}',

@@ -10744,6 +10744,10 @@ function jobPnl(me, data, id) {
           window.print();
         } }),
         iconButton('down', `Download ${job.name} P&L for Excel`, { class: 'no-print', onclick: () => downloadCsv(`${job.name} P&L`, csv) })),
+      // The headline first (owner, 2026-12-24, the approved mockup): gross profit in the highlighted box, margin in a pill.
+      el('section', { class: 'pl-hero', 'aria-label': 'Gross profit' },
+        el('span', { class: 'pl-hero-words' }, el('small', {}, 'Gross profit'), el('b', { class: profit < 0 ? 'bad' : '' }, cash(profit))),
+        contract > 0 && el('span', { class: 'pl-pill' }, `${pct(profit)} margin`)),
       el('section', { class: 'card job-sum', 'aria-label': 'Income' },
         el('h2', { class: 'jc-lab pl-head' }, 'Income'),
         line('Signed contract', signed, { sub: true }),
@@ -10755,8 +10759,7 @@ function jobPnl(me, data, id) {
         Math.abs(gap) >= 100 && line('Counted once across sources', gap, { sub: true, note: 'so the total matches the job’s Money tab' }),
         rows.length === 0 && !gap && el('p', { class: 'meta' }, 'No costs yet.'),
         line('Total costs', total, { total: true, note: pct(total) })),
-      el('section', { class: 'card job-sum', 'aria-label': 'Profit' },
-        line('Gross profit', profit, { total: true, bad: profit < 0, note: contract ? `${pct(profit)} margin` : '' }),
+      el('section', { class: 'card job-sum', 'aria-label': 'Collected' },
         line('Received to date', received, { sub: true }),
         line('Left to collect', Math.max(contract - received, 0), { sub: true })),
       rows.length > 0 && el('h2', { class: 'jc-sec' }, el('span', {}, 'Every cost'), el('span', {}, String(rows.length))),
@@ -10838,10 +10841,8 @@ async function reportsScreen(me, key, jobId = null) {
 
 // The Dashboard's money period: one month ('2026-12'), the year so far or last year.
 // Kept while the app is open so coming back to the Dashboard shows the same period.
-// tile: which of Home's three tiles is open (todo, money or receipts); its list shows under the tiles.
-// tile: the Home tile whose list is open, or null with all three closed (they open and close with a tap).
 // period: the shared period bar's { unit, offset, from, to }; see periodSpan.
-const dashView = { period: { unit: 'month', offset: 0, from: '', to: '' }, tile: null };
+const dashView = { period: { unit: 'month', offset: 0, from: '', to: '' } };
 
 /**
  * What a person has acknowledged on Home: payments waiting and receipts they have seen, which then leave Home
@@ -10935,47 +10936,36 @@ async function dashboardScreen(me, message, loaded) {
   const first = (me.user?.fullName || me.signedInAs?.name || '').trim().split(/\s+/)[0];
   const hour = new Date().getHours();
   const greeting = `${hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'}${first ? `, ${first}` : ''}`;
-  // A tile: its name, and a pill saying how things stand (peach when something needs a person).
-  // Tapping a tile opens its list; tapping it again closes it.
-  const hmTile = (key, name, pill, needs) => el('button', { type: 'button', class: 'hm-tile', 'aria-expanded': String(dashView.tile === key), 'aria-pressed': String(dashView.tile === key), onclick: () => { dashView.tile = dashView.tile === key ? null : key; dashboardScreen(me, null, data); } }, el('b', {}, name), el('span', { class: needs ? 'hm-pill warn' : 'hm-pill' }, pill));
-  const todoCount = dueToday.length;
-  const tiles = [
-    hmTile('todo', 'To do', todoCount > 0 ? `${todoCount} today` : 'Caught up', todoCount > 0),
-    money && hmTile('money', 'Money', unpaid.length > 0 ? `${unpaid.length} unpaid` : 'All paid', unpaid.length > 0),
-    money && hmTile('receipts', 'Receipts', toReview.length > 0 ? `${toReview.length} to check` : 'All checked', toReview.length > 0),
-  ].filter(Boolean);
-  if (dashView.tile && !tiles.some((t) => t.getAttribute('aria-pressed') === 'true')) dashView.tile = null;
   // A payment or receipt: what it is (a link to its job) and its amount, with the acknowledge check at the right.
   const line = (href, words, under, amount, check) => el('div', { class: 'js-row hm-row' }, el('a', { class: 'js-words', href }, words, el('small', {}, under)), el('b', { class: 'hm-amt' }, amount), check);
-  const lists = {
-    todo: () => [
-      ...dueToday.map((t) => step(t)),
-      tomorrow.length > 0 && el('div', { class: 'hm-sub' }, `Tomorrow · ${tomorrow.length}`),
-      ...tomorrow.map((t) => step(t)),
-      dueToday.length + tomorrow.length === 0 && el('p', { class: 'hm-empty' }, 'Nothing late or due today or tomorrow.'),
-    ],
-    money: () => [
-      ...unpaid.slice(0, 6).map((l) => line(`#/jobs/${l.projectId}`, l.title, `${jobs.get(l.projectId)?.name ?? ''} · billed ${day(l.billedOn)}`, whole(l.amountCents - l.paidCents), ack(`pay:${l.id}`, l.title))),
-      unpaid.length > 6 && el('a', { class: 'link', href: '#/money' }, `See all ${unpaid.length} ›`),
-      unpaid.length === 0 && el('p', { class: 'hm-empty' }, 'Nothing waiting.'),
-    ],
-    receipts: () => [
-      ...toReview.slice(0, 6).map((r) => line(r.projectId ? `#/jobs/${r.projectId}` : '#/money', r.supplier, [r.jobName, r.sentBy, r.reimbursement && 'Reimburse'].filter(Boolean).join(' · '), whole(r.totalCents),
-        ack(`rx:${r.id}`, r.supplier, canMark ? async () => { await api('POST', `/api/supplier-receipts/${r.id}/reviewed`); data.toReview = data.toReview.filter((x) => x.id !== r.id); } : null))),
-      toReview.length > 6 && el('a', { class: 'link', href: '#/money' }, `See all ${toReview.length} ›`),
-      toReview.length === 0 && el('p', { class: 'hm-empty' }, 'No receipts waiting.'),
-    ],
-  };
+  // Costs dated in the chosen period, every source counted once as Money counts them (cents).
+  const spent = money ? money.costs.filter((r) => inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0) : 0;
+  // Jobs under way: not archived and not finished (isOver), newest construction date first; each opens its job.
+  const active = live.filter((j) => !isOver(j)).sort((a, b) => (b.startDate ?? '').localeCompare(a.startDate ?? ''));
+  const status = (j) => labelById(data.labels, j.groupId)?.label;
+  // A section: an uppercase heading with its count, then its rows in one card.
+  const section = (label, count, rows, more) => el('section', { class: 'hm-sec', 'aria-label': label },
+    el('h2', { class: 'hm-head' }, `${label} · ${count}`),
+    el('div', { class: 'card hm-card' }, rows, more));
+  const todayWords = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+  // Home (owner, 2026-12-24, from the approved olive mockup): the date and a greeting, the money for the period in three
+  // tiles (Received highlighted, Costs, Owed), then Today, what is waiting on payment, receipts to check and the
+  // active jobs, each a card under its own heading. Every list is open; nothing hides behind a tap.
   show(
     header('Home', me),
     nav('dashboard'),
     el(
       'main',
-      { class: 'main' },
+      { class: 'main hm' },
       message,
-      el('h1', { class: 'hm-hello' }, greeting),
-      data.reminders.length > 0 && el('section', { class: 'card hm-card', 'aria-label': 'Reminders' },
-        el('div', { class: 'hm-sub' }, `Reminders · ${data.reminders.length}`),
+      el('div', { class: 'hm-top' }, el('small', {}, todayWords), el('h1', { class: 'hm-hello' }, greeting)),
+      money && period,
+      money && el('div', { class: 'hm-money', 'aria-label': 'Money for the period' },
+        el('a', { class: 'hm-tile hm-hi', href: '#/reports/revenue-list' }, el('small', {}, 'Received'), el('b', {}, whole(received))),
+        el('a', { class: 'hm-tile', href: '#/reports/costs-job' }, el('small', {}, 'Costs'), el('b', {}, whole(spent))),
+        el('a', { class: 'hm-tile', href: '#/reports/waiting' }, el('small', {}, 'Owed'), el('b', { class: owed > 0 ? 'warn' : '' }, whole(owed)))),
+      money && revenue > 0 && el('a', { class: 'hm-note', href: '#/reports/contracts' }, `${whole(revenue)} in new contracts · ${pct(billed, revenue)} billed`),
+      data.reminders.length > 0 && section('Reminders', data.reminders.length,
         data.reminders.map((r) => el('div', { class: 'js-row hm-row' },
           el('span', { class: 'hm-bell', 'aria-hidden': 'true' }, icon('bell')),
           el('a', { class: 'js-words', href: r.item.href ?? '#/jobs' }, r.item.title,
@@ -10984,19 +10974,24 @@ async function dashboardScreen(me, message, loaded) {
             try { await api('POST', `/api/reminders/${r.id}/dismiss`); data.reminders = data.reminders.filter((x) => x.id !== r.id); } catch (err) { return toast(err.message); }
             dashboardScreen(me, null, data);
           } }, icon('check'))))),
-      el('section', { class: 'card hm-card', 'aria-label': 'My work' },
-        // One row of tiles. The column count is a class: the live site's content rules do not allow inline styles.
-        el('div', { class: `hm-tiles n${tiles.length}` }, tiles),
-        dashView.tile && el('div', { class: 'hm-list' }, lists[dashView.tile]()),
-      ),
-      money && el('section', { class: 'card hm-card', 'aria-label': 'Received and revenue' },
-        period,
-        el('div', { class: 'hm-hero' }, el('small', {}, 'Received'), el('b', {}, whole(received))),
-        el('div', { class: 'hm-grid' },
-          el('a', { href: '#/reports/contracts' }, el('small', {}, 'Revenue'), el('b', {}, whole(revenue)), el('span', {}, `${pct(billed, revenue)} billed`)),
-          el('a', { href: '#/reports/revenue-list' }, el('small', {}, 'Outstanding'), el('b', { class: owed > 0 ? 'warn' : '' }, whole(owed)), el('span', {}, `${unpaid.length} ${unpaid.length === 1 ? 'payment' : 'payments'}`)),
-        ),
-      ),
+      section('Today', dueToday.length, [
+        ...dueToday.map((t) => step(t)),
+        dueToday.length === 0 && el('p', { class: 'hm-empty' }, 'Nothing late or due today.'),
+        tomorrow.length > 0 && el('div', { class: 'hm-sub' }, `Tomorrow · ${tomorrow.length}`),
+        ...tomorrow.map((t) => step(t)),
+      ]),
+      money && unpaid.length > 0 && section('Waiting on payment', unpaid.length,
+        unpaid.slice(0, 6).map((l) => line(`#/jobs/${l.projectId}`, l.title, `${jobs.get(l.projectId)?.name ?? ''} · billed ${day(l.billedOn)}`, whole(l.amountCents - l.paidCents), ack(`pay:${l.id}`, l.title))),
+        unpaid.length > 6 && el('a', { class: 'link hm-more', href: '#/money' }, `See all ${unpaid.length} ›`)),
+      money && toReview.length > 0 && section('Receipts to check', toReview.length,
+        toReview.slice(0, 6).map((r) => line(r.projectId ? `#/jobs/${r.projectId}` : '#/money', r.supplier, [r.jobName, r.sentBy, r.reimbursement && 'Reimburse'].filter(Boolean).join(' · '), whole(r.totalCents),
+          ack(`rx:${r.id}`, r.supplier, canMark ? async () => { await api('POST', `/api/supplier-receipts/${r.id}/reviewed`); data.toReview = data.toReview.filter((x) => x.id !== r.id); } : null))),
+        toReview.length > 6 && el('a', { class: 'link hm-more', href: '#/money' }, `See all ${toReview.length} ›`)),
+      active.length > 0 && section('Active jobs', active.length,
+        active.slice(0, 8).map((j) => el('a', { class: 'js-row hm-row hm-job', href: `#/jobs/${j.id}` },
+          el('span', { class: 'hm-dot', 'aria-hidden': 'true' }),
+          el('span', { class: 'js-words' }, j.name, el('small', {}, [status(j), place(j)].filter(Boolean).join(' · '))))),
+        active.length > 8 && el('a', { class: 'link hm-more', href: '#/jobs' }, `See all ${active.length} ›`)),
     ),
   );
 }
@@ -12000,7 +11995,9 @@ async function settingsScreen(me, message, jumpTo) {
     return;
   }
   show(header('Settings', me), nav('settings'), el('main', { class: 'main' }, message, areas.map(([key, title, words, , href]) =>
-    el('a', { class: 'card set-card', href: href ?? `#/settings/${key}` }, el('h2', {}, title), el('p', {}, words), el('span', { class: 'set-go', 'aria-hidden': 'true' }, icon('chevRight'))))));
+    el('a', { class: 'card set-card', href: href ?? `#/settings/${key}` }, el('h2', {}, title), el('p', {}, words), el('span', { class: 'set-go', 'aria-hidden': 'true' }, icon('chevRight')))),
+  // Appearance is chosen right here, one tap, with no page of its own.
+  appearanceCard()));
 }
 
 // --- Internal documents (Settings > Internal documents) -------------------------
@@ -14718,6 +14715,31 @@ function captureInvite() {
   const token = url.searchParams.get('token');
   if (url.pathname === '/invite' && token) sessionStorage.setItem(INVITE_KEY, token);
   if (url.pathname !== '/' || url.search) history.replaceState(null, '', '/');
+}
+
+/**
+ * Light or dark (owner, 2026-12-24). Dark follows the phone or computer setting unless the person picked Light or Dark
+ * in Settings > Appearance; the choice is kept on this device only ('tectura.theme': 'light', 'dark' or none) and set
+ * as <html data-theme>, which the colour blocks at the top of styles.css read. Paper (invoices, signing sheets, prints)
+ * stays light either way.
+ */
+const THEME_KEY = 'tectura.theme';
+function applyTheme(choice = localStorage.getItem(THEME_KEY) || '') {
+  if (choice === 'light' || choice === 'dark') document.documentElement.dataset.theme = choice;
+  else delete document.documentElement.dataset.theme;
+}
+applyTheme();
+
+/** Settings > Appearance: Match device, Light or Dark, one tap, applied at once. */
+function appearanceCard() {
+  const now = localStorage.getItem(THEME_KEY) || '';
+  const pick = (value, words) => el('button', { type: 'button', class: 'pb-kind', 'aria-pressed': String(now === value), onclick: (e) => {
+    if (value) localStorage.setItem(THEME_KEY, value); else localStorage.removeItem(THEME_KEY);
+    applyTheme(value);
+    e.currentTarget.parentElement.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+  } }, words);
+  return el('section', { class: 'card set-look', 'aria-label': 'Appearance' }, el('h2', {}, 'Appearance'),
+    el('div', { class: 'pb-kinds', role: 'group', 'aria-label': 'Appearance' }, pick('', 'Match device'), pick('light', 'Light'), pick('dark', 'Dark')));
 }
 
 async function start() {

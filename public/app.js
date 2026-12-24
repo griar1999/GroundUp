@@ -984,7 +984,7 @@ function moneyTabs(active) {
 /**
  * The overview at the top of Money > Needs you (owner, 2026-12-12, after Tobi's Accounting Overview; data from
  * GET /api/money/overview, src/services/accounting.js): four tiles that open the list behind them (outstanding checks,
- * checks not in QuickBooks, bank withdrawals to explain, unidentified deposits), Write check and Upload statement,
+ * checks not in QuickBooks, bank withdrawals to explain, unidentified deposits), Write check (the + at the lower right),
  * when QuickBooks and the bank feed last synced, and the exceptions to act on, five lines each with the rest a tap away.
  */
 const glanceOpen = new Set();
@@ -1017,9 +1017,9 @@ function moneyOverview(g, canEdit) {
   ];
   const toFix = [t.notInQuickBooks, t.bankToExplain, t.unidentifiedDeposits].filter((x) => x.count > 0).length;
   return {
-    actions: el('div', { class: 'row wrap hm-acts' },
-      canEdit && has('checks') && el('a', { class: 'button primary', href: '#/checks', onclick: () => { checksView.adding = true; checksView.status = ''; } }, 'Write check'),
-      canEdit && el('a', { class: 'button', href: '#/reconcile', onclick: () => { reconView.view = 'statements'; reconView.adding = true; } }, 'Upload statement')),
+    // Write check is the glassy + at the lower right (owner, 2026-12-24); Upload statement left this page and stays on
+    // the Statement tab.
+    actions: canEdit && has('checks') && iconButton('plus', 'Write check', { class: 'primary fab glass', href: '#/checks', onclick: () => { checksView.adding = true; checksView.status = ''; } }),
     synced: synced && el('p', { class: 'hm-note' }, synced),
     reconcile: el('section', { class: 'hm-sec', 'aria-label': 'Books' }, el('h2', { class: 'hm-head' }, `Books · ${toFix} to fix`), el('div', { class: 'card hm-card' }, reconcile)),
     exceptions: g.exceptions.map(exception),
@@ -1085,8 +1085,7 @@ async function moneyScreen(me) {
       header('Money', me),
       nav('money'),
       moneyTabs('money'),
-      // Home layout (owner, 2026-12-24): what came in and what is waiting in three tiles (Waiting highlighted), the two
-      // main actions, then each list under its own heading: receipts to check, waiting on payment, the books (the four
+      // Home layout (owner, 2026-12-24): what came in and what is waiting in three tiles (Waiting highlighted), then each list under its own heading: receipts to check, waiting on payment, the books (the four
       // reconciling counts) and the exceptions from the overview.
       el('main', { class: 'main hm' },
         el('div', { class: 'hm-money', role: 'group', 'aria-label': 'Money in' },
@@ -3004,7 +3003,7 @@ function jobGrid(job, money, may, redraw, estimate) {
   return box;
 }
 
-/** Jobs by construction date (startDate), latest first; undated jobs last, keeping their order (the sort is stable). Used by Sort by construction date. */
+/** Jobs by construction date (startDate), latest first; undated jobs last, keeping their order (the sort is stable). The Jobs list, table and board use it. */
 function byConstructionDate(jobs) {
   return [...jobs].sort((a, b) => (b.startDate ?? '').localeCompare(a.startDate ?? ''));
 }
@@ -3061,38 +3060,6 @@ async function jobsScreen(me, message, { calendar = false } = {}) {
       return false;
     }
   };
-  /** Puts one job just before (or, with place 'after', just after) another in the queue and saves the whole board's order. `focus`: the job whose handle keeps the keyboard. */
-  const move = async (id, beforeId, focus, place) => {
-    const from = jobs.findIndex((j) => j.id === id);
-    if (from < 0 || id === beforeId) return;
-    // A card says exactly where it was dropped (`place`). A grid row dragged downwards lands just after the one it was dropped on; upwards, just before it.
-    const after = place ? place === 'after' : !focus && from < jobs.findIndex((j) => j.id === beforeId);
-    const [job] = jobs.splice(from, 1);
-    jobs.splice(jobs.findIndex((j) => j.id === beforeId) + (after ? 1 : 0), 0, job);
-    draw();
-    if (focus) board.querySelector(`[aria-label^="Move ${CSS.escape(jobs.find((j) => j.id === focus).name)}."]`)?.focus();
-    try {
-      await api('PUT', '/api/projects/order', { ids: jobs.map((j) => j.id) });
-    } catch (err) {
-      toast(err.message);
-    }
-  };
-  /**
-   * Sort by construction date (the Status menu; owner, 2026-12-21): puts the whole queue in construction-date order,
-   * latest first, undated last, and saves it. The list keeps the saved order, so drag and drop still moves a job
-   * anywhere afterwards; the date sort is a one-tap reset, not a rule.
-   */
-  const sortByDate = canEdit && !jobsView.archived ? async () => {
-    const sorted = byConstructionDate(jobs);
-    jobs.splice(0, jobs.length, ...sorted);
-    draw();
-    try {
-      await api('PUT', '/api/projects/order', { ids: jobs.map((j) => j.id) });
-      toast('Sorted by construction date');
-    } catch (err) {
-      toast(err.message);
-    }
-  } : null;
   // The statuses behind a filter icon in the search box (a row of chips slid sideways on a phone). The box's
   // placeholder says which one is showing and how many. Archived jobs are a separate list from the server, so
   // choosing it loads the screen again; a status only redraws.
@@ -3128,8 +3095,9 @@ async function jobsScreen(me, message, { calendar = false } = {}) {
   // List, board and calendar all draw from the jobs chosen here.
   const draw = () => {
     const q = jobsView.query.trim().toLowerCase();
-    // The saved queue order (drag and drop, or Sort by construction date in the Status menu).
-    const found = jobs.filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm, j.coordinatorName ?? ''].some((v) => (v ?? '').toLowerCase().includes(q)));
+    // Always by start date, latest on top, undated last (owner, 2026-12-24: replaces the hand-sorted queue and its
+    // drag handles and the one-off Sort by construction date).
+    const found = byConstructionDate(jobs).filter((j) => !q || [j.name, j.jobNumber, j.clientName, j.address, j.city, j.clientPm, j.coordinatorName ?? ''].some((v) => (v ?? '').toLowerCase().includes(q)));
     const loose = found.filter((j) => !inGroup(j));
     // "Mine": the active jobs this person is on the crew of, offered once they are on any.
     const anyMine = found.some((j) => j.mine);
@@ -3155,7 +3123,7 @@ async function jobsScreen(me, message, { calendar = false } = {}) {
       top: [['active', words('active', 'Active')], ...(anyMine ? [['mine', words('mine', 'Mine')]] : [])],
       statuses: [...boardGroups.map((g) => [g.id, words(g.id, g.label), g.label]), ...(loose.length ? [['', words('none', 'No status'), 'No status']] : [])],
       bottom: [['attention', words('attention', 'Needs attention')], ['archived', old ? `Archived (${found.length})` : 'Archived']],
-    }, old ? 'archived' : jobsView.filter, pickFilter, draw, sortByDate);
+    }, old ? 'archived' : jobsView.filter, pickFilter, draw);
     pickIcon.classList.toggle('flagged', !old && count('attention') > 0);
     filterSlot.replaceChildren(pickIcon);
     search.placeholder = old ? `Search archived jobs · ${found.length}` : jobsView.filter === 'active' ? `Search jobs, clients, cities · ${count('active')}` : `Search ${current?.[1] ?? ''} · ${count(jobsView.filter)}`;
@@ -3178,12 +3146,12 @@ async function jobsScreen(me, message, { calendar = false } = {}) {
       return;
     }
     // Archived jobs have no queue, so their cards cannot be moved.
-    const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id), canEdit && !old ? move : null);
+    const card = (job) => jobCard(job, moneyByJob.get(job.id), labels, may, draw, estimateByJob.get(job.id));
     // On a computer the board is a grid, one status per panel; a phone keeps the cards.
     if (wide.matches) {
       // Each status section takes jobs dropped from another one (its status changes); `groupId` undefined: a list
       // that is not one status (search results, archived), which takes no drops.
-      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move: canEdit && !old ? move : null, jobs, setStatus: canEdit && !old ? setStatus : null };
+      const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move: null, jobs, setStatus: canEdit && !old ? setStatus : null };
       const panels = !q && !old && jobsView.filter === 'active'
         ? activeSections.map(([id, label]) => [label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j))), id]).filter(([, list]) => list.length > 0)
         : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', shown, undefined]];

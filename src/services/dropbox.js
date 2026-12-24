@@ -91,7 +91,11 @@ export async function copyPending({ db, connectors, files }, companyId, limit = 
 export async function copyAll(deps, limit = 40) {
   const { rows } = await withSystem(deps.db, (tx) => tx.query(`SELECT company_id FROM connections WHERE provider = 'dropbox' AND token_cipher IS NOT NULL AND settings->>'copyJobFiles' = 'true'`));
   let copied = 0;
-  for (const r of rows) copied += await copyPending(deps, r.company_id, limit).catch(() => 0);
+  for (const r of rows) {
+    // Out of time in the daily run (see pullAll): the files keep waiting and go tomorrow.
+    if (deps.deadline && Date.now() > deps.deadline) break;
+    copied += await copyPending(deps, r.company_id, limit).catch(() => 0);
+  }
   return copied;
 }
 
@@ -256,7 +260,7 @@ export async function linkFolder({ db, connectors }, ctx, projectId, path) {
  * cursor is kept only once a whole read is done, so a run cut short starts again where it was and skips what came in.
  * @returns { added, skipped }
  */
-export async function pullFolder({ db, connectors, files: store }, companyId, projectId, limit = 25) {
+export async function pullFolder({ db, connectors, files: store, deadline }, companyId, projectId, limit = 25) {
   const linked = (await withSystem(db, (tx) => tx.query('SELECT dropbox_folder AS folder FROM projects WHERE id = $1 AND company_id = $2', [projectId, companyId]))).rows[0];
   if (!linked?.folder) return { added: 0, skipped: 0, more: false };
   const { app, tokens, row } = await openDropbox(db, connectors, companyId);
@@ -273,7 +277,8 @@ export async function pullFolder({ db, connectors, files: store }, companyId, pr
   for (;;) {
     for (const entry of page.entries) {
       if (entry.tag !== 'file') continue;
-      if (added >= limit) { whole = false; break; }
+      // Out of files for this run, or out of time in the daily run (pullAll's deadline): the rest waits for the next.
+      if (added >= limit || (deadline && Date.now() > deadline)) { whole = false; break; }
       if (!KINDS.test(entry.name) || entry.size > MAX_FILE_BYTES) { skipped += 1; continue; }
       if (await alreadyIn(db, companyId, entry)) continue;
       const inside = entry.pathLower.startsWith(`${base}/`) ? entry.path.slice(job.folder.length + 1) : entry.name;
@@ -294,14 +299,24 @@ export async function pullFolder({ db, connectors, files: store }, companyId, pr
   return { added, skipped, more: !whole };
 }
 
-/** Every linked job folder of every company with Dropbox; one failing does not stop the rest. @returns files added */
+/**
+ * Every linked job folder of every company with Dropbox; one failing does not stop the rest. @returns files added
+ * deps.deadline (a Date.now() time): stop starting folders and files after it. The daily run is cut off by Cloudflare
+ * after 15 minutes, and reading dozens of newly linked folders full of plan PDFs took longer than that (Dec 23 and 24,
+ * 2026: every step after Dropbox, QuickBooks and the bank feed included, never ran). A run that stops at the deadline
+ * keeps no cursor for the unfinished folder, so the next day carries on and skips what already came in. The folders are
+ * taken in random order so the same ones are not always the ones left for tomorrow.
+ */
 export async function pullAll(deps) {
   const { rows } = await withSystem(deps.db, (tx) => tx.query(
     `SELECT p.company_id, p.id FROM projects p JOIN connections c ON c.company_id = p.company_id AND c.provider = 'dropbox' AND c.user_id IS NULL AND c.token_cipher IS NOT NULL
-      WHERE p.dropbox_folder IS NOT NULL`,
+      WHERE p.dropbox_folder IS NOT NULL ORDER BY random()`,
   ));
   let added = 0;
-  for (const r of rows) added += (await pullFolder(deps, r.company_id, r.id).catch(() => ({ added: 0 }))).added;
+  for (const r of rows) {
+    if (deps.deadline && Date.now() > deps.deadline) break;
+    added += (await pullFolder(deps, r.company_id, r.id).catch(() => ({ added: 0 }))).added;
+  }
   return added;
 }
 

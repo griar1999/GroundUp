@@ -200,13 +200,19 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
     const labor = await ledgerTab(/labor|labour/i, readLabor);
 
     const done = await sys(async (tx) => {
-      const jobs = (await tx.query('SELECT id, name, job_number FROM projects WHERE company_id = $1', [companyId])).rows;
+      const jobs = (await tx.query(`SELECT id, name, job_number, to_char(start_date, 'YYYY-MM-DD') AS start FROM projects WHERE company_id = $1`, [companyId])).rows;
       // "UPS8166" -> the one job carrying 8166 in its name or job number.
-      const jobFor = (text) => {
+      // A store can have more than one job (owner, 2026-12-24: UPS 1450 finished in August 2026 and starts again in
+      // January 2027). Then the row goes to the job whose start date is nearest its own date; with no date to go by,
+      // or no start dates on those jobs, it stays unassigned rather than guessed.
+      const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+      const jobFor = (text, date = null) => {
         const numbers = text.match(/\d{3,}/g) ?? [];
         if (numbers.length === 0) return null;
         const hits = jobs.filter((j) => { const own = `${j.name} ${j.job_number}`.match(/\d{3,}/g) ?? []; return numbers.every((n) => own.includes(n)); });
-        return hits.length === 1 ? hits[0].id : null;
+        if (hits.length === 1) return hits[0].id;
+        const dated = date ? hits.filter((j) => j.start).sort((a, b) => days(a.start, date) - days(b.start, date)) : [];
+        return dated.length > 0 && dated.length === hits.length && (dated.length === 1 || days(dated[0].start, date) < days(dated[1].start, date)) ? dated[0].id : null;
       };
       // The checks Metivo already holds, by what makes them the same check; the
       // sheet may add only what is beyond those. Each one answers for one sheet row.
@@ -230,7 +236,7 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
         duplicates += 1;
         // A check that came in before its job existed gets the job now. One a
         // person already assigned is never moved.
-        const job = existing.projectId ? null : jobFor(c.project);
+        const job = existing.projectId ? null : jobFor(c.project, c.date);
         if (job) {
           await tx.query('UPDATE checks SET project_id = $1 WHERE id = $2 AND company_id = $3 AND project_id IS NULL', [job, existing.id, companyId]);
           linked += 1;
@@ -248,18 +254,18 @@ export async function importChecks({ db, connectors }, companyId, actorUserId = 
         }
         await tx.query(
           `INSERT INTO checks (company_id, project_id, check_date, check_number, payee, amount_cents, category, description, invoice, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-          [companyId, jobFor(c.project), c.date, c.number, c.payee, c.cents, c.category, c.description, c.invoice, actorUserId],
+          [companyId, jobFor(c.project, c.date), c.date, c.number, c.payee, c.cents, c.category, c.description, c.invoice, actorUserId],
         );
         added += 1;
       }
       // The ledger tabs are copies of the sheet: what is there now replaces what was read before.
       if (cards) {
         await tx.query('DELETE FROM card_charges WHERE company_id = $1', [companyId]);
-        for (const c of cards.charges) await tx.query(`INSERT INTO card_charges (company_id, project_id, charge_date, description, category, project_text, has_receipt, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [companyId, jobFor(c.project), c.date, c.description, c.category, c.project, c.hasReceipt, c.cents]);
+        for (const c of cards.charges) await tx.query(`INSERT INTO card_charges (company_id, project_id, charge_date, description, category, project_text, has_receipt, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [companyId, jobFor(c.project, c.date), c.date, c.description, c.category, c.project, c.hasReceipt, c.cents]);
       }
       if (labor) {
         await tx.query('DELETE FROM labor_lines WHERE company_id = $1', [companyId]);
-        for (const l of labor.lines) await tx.query(`INSERT INTO labor_lines (company_id, project_id, work_date, pay_date, person, rate_cents, days, hours, paid_cents, location, category) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, [companyId, jobFor(l.location), l.date, l.payDate, l.person, l.rateCents, l.days, l.hours, l.cents, l.location, l.category]);
+        for (const l of labor.lines) await tx.query(`INSERT INTO labor_lines (company_id, project_id, work_date, pay_date, person, rate_cents, days, hours, paid_cents, location, category) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, [companyId, jobFor(l.location, l.date), l.date, l.payDate, l.person, l.rateCents, l.days, l.hours, l.cents, l.location, l.category]);
       }
       await tx.query('UPDATE connections SET synced_at = now(), sync_error = NULL WHERE id = $1', [row.id]);
       if (added > 0) await recordAudit(tx, { companyId, actorUserId, action: 'checks.imported', target: `${added} from Google Sheets` });

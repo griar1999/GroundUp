@@ -3300,12 +3300,10 @@ p.meta.hm-words { font-size: 15px; }
 .tabs-sheet .row { position: sticky; bottom: calc(-1 * var(--sp-3)); margin: var(--sp-1) 0 calc(-1 * var(--sp-3)); padding: var(--sp-2) 0 var(--sp-3); background: var(--surface); }
 .tabs-sheet .who-row b { font-size: 15px; }
 /* The pressed look on every tap (the 'is-pressed' listener near the top of app.js). Small controls dip a little
-   more than big rows and cards so both read as pressed; the colour change shows even where nothing moves. */
-.is-pressed { scale: 0.95; filter: brightness(0.88); transition: scale 70ms ease, filter 70ms ease; }
-:is(a.card, a.line, .card.job, .js-row, .hm-row, a.js-words, a.hm-tile, a.set-card, .member-row, a.mail-row, label.who-row).is-pressed,
-.js-row:has(.is-pressed), .hm-row:has(.is-pressed) { scale: 0.985; }
-:root[data-theme="dark"] .is-pressed { filter: brightness(1.35); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .is-pressed { filter: brightness(1.35); } }
+   more than big rows and cards so both read as pressed; the fade shows even where nothing moves. Scale and opacity
+   only: the GPU does both without repainting (a brightness filter repainted the whole row on every press). */
+.is-pressed { scale: 0.95; opacity: 0.75; transition: scale 70ms ease, opacity 70ms ease; }
+:is(a.card, a.line, .card.job, .js-row, .hm-row, a.js-words, a.hm-tile, a.set-card, .member-row, a.mail-row, label.who-row).is-pressed { scale: 0.985; }
 @media (prefers-reduced-motion: reduce) { .is-pressed { scale: none; } }
 .haptic { position: fixed; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; left: -10px; top: 0; }
 

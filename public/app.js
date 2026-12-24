@@ -128,6 +128,38 @@ function el(tag, attrs = {}, ...children) {
 // while held) only on pages that listen for touches; this empty listener is that switch.
 document.addEventListener('touchstart', () => {}, { passive: true });
 
+/**
+ * Every tap gives feedback (owner, 2026-12-24: "anything clickable should give feedback"). A finger tap is too quick
+ * for :active to show, so whatever was pressed (a link, button, tab, tile, row, tick box or picker) gets the class
+ * 'is-pressed' for at least 160 ms (styles.css: it dips and darkens). Phones also get a short buzz: Android through
+ * navigator.vibrate; iPhone (Safari 18 and later) through its built-in switch control, the only tap haptic Safari
+ * allows, so a hidden switch is flipped on each tap. Typing boxes and drags are left alone.
+ */
+const PRESSABLE = 'a[href], button:not(:disabled), [role="button"], [role="tab"], label, select, summary, .pick-over, [tabindex="0"]';
+const haptic = (() => {
+  if (navigator.vibrate) return () => navigator.vibrate(8);
+  const box = el('input', { type: 'checkbox', switch: '', tabindex: '-1', 'aria-hidden': 'true' });
+  const tap = el('label', { class: 'haptic', 'aria-hidden': 'true' }, box);
+  // The flip's own clicks stop here, so they never reach the page (menus that close on an outside click).
+  tap.addEventListener('click', (e) => e.stopPropagation());
+  document.addEventListener('DOMContentLoaded', () => document.body.append(tap));
+  if (document.body) document.body.append(tap);
+  return () => { if (!tap.isConnected) document.body.append(tap); tap.click(); };
+})();
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="date"]), textarea, [contenteditable="true"], .haptic')) return;
+  const hit = e.target.closest(PRESSABLE);
+  if (!hit) return;
+  const since = performance.now();
+  hit.classList.add('is-pressed');
+  if (e.pointerType === 'touch') haptic();
+  const release = () => {
+    setTimeout(() => hit.classList.remove('is-pressed'), Math.max(0, 160 - (performance.now() - since)));
+    for (const type of ['pointerup', 'pointercancel']) document.removeEventListener(type, release, true);
+  };
+  for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, release, true);
+}, { passive: true });
+
 class ApiError extends Error {
   constructor(status, code, message) {
     super(ERROR_TEXT[code] ?? message ?? 'Something went wrong. Please try again.');
@@ -805,7 +837,7 @@ function jobTabsSheet(job, tabs, reload) {
       await reload();
     });
   } }, el('b', {}, 'Tabs on this job'), el('span', { class: 'meta' }, 'Untick what this job does not need. Job always shows.'), boxes, el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Save'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
-  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Tabs on this job' }, form);
+  const sheet = el('dialog', { class: 'who-sheet tabs-sheet', 'aria-label': 'Tabs on this job' }, form);
   sheet.addEventListener('close', () => sheet.remove());
   document.body.append(sheet);
   sheet.showModal();
@@ -3749,8 +3781,9 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
       el('div', { class: 'grid-2' }, el('label', {}, 'State', input('state', { maxlength: 40, autocapitalize: 'characters' })), el('label', {}, 'ZIP', input('zip', { maxlength: 12, inputmode: 'numeric' }))),
     ] },
     { title: 'Dates', fields: [
-      el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'End date', input('endDate', { type: 'date' }))),
-      el('div', { class: 'grid-2' }, el('label', {}, 'Awarded', input('awardedOn', { type: 'date' })), el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set'))),
+      // No end date here (owner, 2026-12-24): it is set by the status, the day the job moves to Complete (updateProject).
+      el('div', { class: 'grid-2' }, el('label', {}, 'Start date', input('startDate', { type: 'date' })), el('label', {}, 'Awarded', input('awardedOn', { type: 'date' }))),
+      el('label', {}, 'Signature', pick('signatureStatusId', 'signature', 'Not set')),
       el('label', {}, 'Notes', notes),
     ] },
   ];
@@ -3758,7 +3791,7 @@ function jobForm(job, labels, onSave, extra, { steps = false, bid = false } = {}
     e.preventDefault();
     const data = Object.fromEntries(new FormData(form));
     // An empty date box or "none" choice means "not set", which the API takes as null.
-    for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'endDate', 'awardedOn']) data[key] = data[key] || null;
+    for (const key of ['groupId', 'phaseId', 'typeId', 'signatureStatusId', 'startDate', 'awardedOn']) data[key] = data[key] || null;
     for (const key of ['mailAddress', 'mailCity', 'mailState', 'mailZip']) delete data[key];
     if (mailTyped) data.mailingAddress = Object.fromEntries(Object.entries(mail).map(([key, box]) => [key, box.value]));
     submitting(form, () => onSave(data));
@@ -3939,7 +3972,7 @@ function jobSummary(job, labels, canEdit, reload, glance) {
   const street = cityAt > 0 ? job.address.slice(0, cityAt).replace(/[\s,]+$/, '') : job.address;
   const town = cityAt > 0 ? job.address.slice(cityAt) : cityLine;
   const place = [street, town].filter(Boolean).join(', ');
-  const tags = [['Job number', job.jobNumber], ['Type', labelById(labels, job.typeId)?.label], ['Signature', labelById(labels, job.signatureStatusId)?.label], ['Ends', job.endDate && day(job.endDate)]].filter((t) => t[1]);
+  const tags = [['Job number', job.jobNumber], ['Type', labelById(labels, job.typeId)?.label], ['Signature', labelById(labels, job.signatureStatusId)?.label], ['Completed', job.endDate && day(job.endDate)]].filter((t) => t[1]);
   // Job details as compact rows (owner's Option B, 2026-12-13): the label on the left, the value in
   // the middle, and one-tap actions on the right (directions beside the address, call and e-mail
   // beside each person), so nobody has to scroll back up to the quick actions. A missing phone or
@@ -4033,29 +4066,36 @@ function jobSummary(job, labels, canEdit, reload, glance) {
       if (canEdit) for (const part of [top, log]) editOnHold(part, () => { editing.add(noteKey); reload(); }, { words: null });
       listing = [top, log];
     }
-    // The add box wraps and grows with the words instead of scrolling them sideways. Enter adds; the update is
-    // kept on one stored line, so any line breaks pasted in become spaces.
-    const fresh = canEdit && el('textarea', { class: 'js-fresh', 'aria-label': 'New update', placeholder: 'Add an update', maxlength: '1000', rows: '1', enterkeyhint: 'done' });
-    const grow = () => { fresh.style.height = 'auto'; fresh.style.height = `${fresh.scrollHeight}px`; };
-    const add = () => {
-      const text = fresh.value.replace(/\s+/g, ' ').trim();
-      if (!text) return fresh.focus();
-      // The day goes in front so the stored notes read as a dated log.
-      patch({ notes: [...(job.notes ? [job.notes.trimEnd()] : []), `${day(today())}: ${text}`].join('\n') });
-    };
-    fresh?.addEventListener('input', grow);
-    fresh?.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); add(); } });
-    const addRow = fresh && el('div', { class: 'js-row add' }, fresh, iconButton('plus', 'Add update', { onclick: add }));
-    updates = el(
-      'section',
-      { class: 'card job-sum', 'aria-label': 'Updates' },
-      el('small', { class: 'jc-lab' }, 'Updates'),
-      listing[0],
-      addRow,
-      listing[1],
-    );
+    // The updates show only once there are some; adding one is the + at the lower right (owner, 2026-12-24), which
+    // opens a small pop-up instead of a box on the page.
+    if (lines.length > 0) updates = el('section', { class: 'card job-sum', 'aria-label': 'Updates' }, el('small', { class: 'jc-lab' }, 'Updates'), ...listing);
   }
-  return [details, glanceCard, updates, more].filter(Boolean);
+  const addUpdate = canEdit && iconButton('plus', 'Add update', { class: 'primary fab', onclick: () => updateSheet(job, patch) });
+  return [details, glanceCard, updates, more, addUpdate].filter(Boolean);
+}
+
+/**
+ * The Add update pop-up (the + on the Job tab). The words are kept on one stored line of the job's notes with the
+ * day in front, so the notes read as a dated log (PATCH /api/projects/:id notes, through the Job tab's `patch`).
+ * Enter adds; line breaks pasted in become spaces.
+ */
+function updateSheet(job, patch) {
+  const box = el('textarea', { 'aria-label': 'New update', placeholder: 'What happened on the job?', maxlength: '1000', rows: '3', enterkeyhint: 'done', required: true });
+  const add = () => {
+    const text = box.value.replace(/\s+/g, ' ').trim();
+    if (!text) return box.focus();
+    sheet.close();
+    patch({ notes: [...(job.notes ? [job.notes.trimEnd()] : []), `${day(today())}: ${text}`].join('\n') });
+  };
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); add(); } });
+  const form = el('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); add(); } },
+    el('b', {}, 'Add update'), box,
+    el('div', { class: 'row' }, el('button', { type: 'submit', class: 'primary' }, 'Add'), el('button', { type: 'button', onclick: () => sheet.close() }, 'Cancel')));
+  const sheet = el('dialog', { class: 'who-sheet', 'aria-label': 'Add update' }, form);
+  sheet.addEventListener('close', () => sheet.remove());
+  document.body.append(sheet);
+  sheet.showModal();
+  box.focus();
 }
 
 /**

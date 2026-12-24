@@ -332,3 +332,13 @@ test('a member set to disabled loses their Gmail connection and mail index; othe
   // Saving the same status again finds nothing more to drop.
   assert.equal((await call('alice', 'PATCH', `/api/members/${pam.id}`, { status: 'disabled' })).status, 200);
 });
+
+test("a job's E-mail tab keeps its own mail and the client's general mail, not the client's other jobs'", async () => {
+  const { call, connect, job } = await setup();
+  await connect('alice');
+  const other = (await call('alice', 'POST', '/api/projects', { name: 'UPS 7001', clientName: 'Sample Client' })).body;
+  assert.equal(other.clientId, job.clientId, 'same client');
+  const ids = async (id) => (await call('alice', 'GET', `/api/projects/${id}/mail`)).body.threads.map((t) => t.id);
+  assert.deepEqual(await ids(job.id), ['t1'], 'the 6626 mail on the 6626 job');
+  assert.deepEqual(await ids(other.id), [], 'not on the client\'s other job');
+});

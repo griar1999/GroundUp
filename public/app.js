@@ -10966,8 +10966,27 @@ async function dashboardScreen(me, message, loaded) {
   if (data.reminders === undefined) data.reminders = await api('GET', '/api/reminders').catch(() => []);
   const seen = homeSeen.all();
   const toReview = (data.toReview ?? []).filter((r) => !seen.has(`rx:${r.id}`));
-  // Payments billed and not yet in, oldest first: what the office chases. One acknowledged here leaves Home.
-  const unpaid = money ? money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn && !seen.has(`pay:${l.id}`)).sort((a, b) => a.billedOn.localeCompare(b.billedOn)) : [];
+  // Collections (owner, 2026-12-24, from the approved mock-up; replaces the Owed tile and the per-invoice "Waiting on
+  // payment" list): what is billed and unpaid, grouped by job, oldest bill first, since the office follows up by job,
+  // not by invoice. The same bills as the old Owed figure: the job's payment lines, and open QuickBooks invoices for jobs
+  // without lines (reports.js sends those only for such jobs, so nothing counts twice). "30+ days" counts from the day
+  // billed, not the due date: it is how long the client has had the bill. Amounts are cents.
+  const bills = money ? [
+    ...money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn && l.amountCents > l.paidCents).map((l) => ({ projectId: l.projectId, billedOn: l.billedOn, cents: l.amountCents - l.paidCents })),
+    ...money.openInvoices.filter((l) => liveIds.has(l.projectId)).map((l) => ({ projectId: l.projectId, billedOn: l.billedOn ?? now, cents: l.amountCents })),
+  ] : [];
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const daysSince = (d) => Math.max(0, Math.round((Date.parse(now) - Date.parse(d)) / 86400000));
+  const byJob = new Map();
+  for (const b of bills) {
+    const g = byJob.get(b.projectId) ?? { projectId: b.projectId, count: 0, cents: 0, oldest: b.billedOn };
+    g.count += 1;
+    g.cents += b.cents;
+    if (b.billedOn < g.oldest) g.oldest = b.billedOn;
+    byJob.set(b.projectId, g);
+  }
+  const owedJobs = [...byJob.values()].sort((a, b) => a.oldest.localeCompare(b.oldest));
+  const lateOwed = bills.filter((b) => daysSince(b.billedOn) >= 30).reduce((sum, b) => sum + b.cents, 0);
   const canMark = me.current.permissions.includes('financials.edit');
   // The check on a payment or receipt: the person has seen it. A receipt is marked reviewed for everyone when they
   // may change money (POST /api/supplier-receipts/:id/reviewed); otherwise, and for payments, it leaves this person's Home.
@@ -10991,7 +11010,7 @@ async function dashboardScreen(me, message, loaded) {
     el('div', { class: 'card hm-card' }, rows, more));
   const todayWords = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
   // Home (owner, 2026-12-24, from the approved olive mockup): the date and a greeting, the money for the period in three
-  // tiles (Received highlighted, Costs, Owed), then Today, what is waiting on payment, receipts to check and the
+  // tiles (Received highlighted, Costs), then Today, Collections (what is owed, by job), receipts to check and the
   // active jobs, each a card under its own heading. Every list is open; nothing hides behind a tap.
   show(
     header('Home', me),
@@ -11004,8 +11023,7 @@ async function dashboardScreen(me, message, loaded) {
       money && period,
       money && el('div', { class: 'hm-money', 'aria-label': 'Money for the period' },
         el('a', { class: 'hm-tile hm-hi', href: '#/reports/revenue-list' }, el('small', {}, 'Received'), el('b', {}, whole(received))),
-        el('a', { class: 'hm-tile', href: '#/reports/costs-job' }, el('small', {}, 'Costs'), el('b', {}, whole(spent))),
-        el('a', { class: 'hm-tile', href: '#/reports/waiting' }, el('small', {}, 'Owed'), el('b', { class: owed > 0 ? 'warn' : '' }, whole(owed)))),
+        el('a', { class: 'hm-tile', href: '#/reports/costs-job' }, el('small', {}, 'Costs'), el('b', {}, whole(spent)))),
       money && revenue > 0 && el('a', { class: 'hm-note', href: '#/reports/contracts' }, `${whole(revenue)} in new contracts · ${pct(billed, revenue)} billed`),
       data.reminders.length > 0 && section('Reminders', data.reminders.length,
         data.reminders.map((r) => el('div', { class: 'js-row hm-row' },
@@ -11022,9 +11040,18 @@ async function dashboardScreen(me, message, loaded) {
         tomorrow.length > 0 && el('div', { class: 'hm-sub' }, `Tomorrow · ${tomorrow.length}`),
         ...tomorrow.map((t) => step(t)),
       ]),
-      money && unpaid.length > 0 && section('Waiting on payment', unpaid.length,
-        unpaid.slice(0, 6).map((l) => line(`#/jobs/${l.projectId}`, l.title, `${jobs.get(l.projectId)?.name ?? ''} · billed ${day(l.billedOn)}`, whole(l.amountCents - l.paidCents), ack(`pay:${l.id}`, l.title))),
-        unpaid.length > 6 && el('a', { class: 'link hm-more', href: '#/money' }, `See all ${unpaid.length} ›`)),
+      money && owedJobs.length > 0 && section('Collections', plural(owedJobs.length, 'job', 'jobs'), [
+        el('div', { class: 'hm-coll' },
+          el('a', { class: 'hm-cfig', href: '#/reports/waiting' }, el('small', {}, 'Outstanding'), el('b', {}, whole(owed)), el('small', {}, plural(bills.length, 'invoice', 'invoices'))),
+          el('a', { class: 'hm-cfig late', href: '#/reports/waiting' }, el('small', {}, '30+ days since invoiced'), el('b', {}, whole(lateOwed)), el('small', {}, `${pct(lateOwed, owed)} of outstanding`))),
+        ...owedJobs.slice(0, 5).map((g) => {
+          const d = daysSince(g.oldest);
+          const when = g.count === 1 ? `billed ${d === 0 ? 'today' : `${d} ${d === 1 ? 'day' : 'days'} ago`}` : `oldest ${d} ${d === 1 ? 'day' : 'days'}`;
+          return el('a', { class: 'js-row hm-row hm-job', href: `#/jobs/${g.projectId}` },
+            el('span', { class: 'js-words' }, jobs.get(g.projectId)?.name ?? 'Job', el('small', {}, `${plural(g.count, 'invoice', 'invoices')} · ${when}`)),
+            el('b', { class: 'hm-amt' }, whole(g.cents)));
+        }),
+      ], owedJobs.length > 5 && el('a', { class: 'link hm-more', href: '#/reports/waiting' }, `See all ${owedJobs.length} jobs ›`)),
       money && toReview.length > 0 && section('Receipts to check', toReview.length,
         toReview.slice(0, 6).map((r) => line(r.projectId ? `#/jobs/${r.projectId}` : '#/money', r.supplier, [r.jobName, r.sentBy, r.reimbursement && 'Reimburse'].filter(Boolean).join(' · '), whole(r.totalCents),
           ack(`rx:${r.id}`, r.supplier, canMark ? async () => { await api('POST', `/api/supplier-receipts/${r.id}/reviewed`); data.toReview = data.toReview.filter((x) => x.id !== r.id); } : null))),

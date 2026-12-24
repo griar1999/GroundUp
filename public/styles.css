@@ -3353,3 +3353,22 @@ p.meta.hm-words { font-size: 15px; }
   .jm-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .jm-profit { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Home > Collections (dashboardScreen): two tiles on Home now that Owed became the Collections card; the card opens on
+   Outstanding and "30+ days since invoiced" side by side, then one row per job. */
+.hm-money { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.hm-coll { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.hm-cfig { display: grid; gap: 2px; min-width: 0; min-height: 44px; color: var(--text); text-decoration: none; }
+.hm-cfig + .hm-cfig { padding-left: var(--sp-3); border-left: 1px solid var(--border); }
+.hm-cfig small { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.hm-cfig small:first-child { font-size: 13px; font-weight: 600; }
+.hm-cfig b { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.hm-cfig.late small:first-child, .hm-cfig.late b { color: var(--warn-text); }
+@media (min-width: 700px) { .hm-cfig b { font-size: 32px; } }
+/* The card already pads its rows, so the figures add only room below; job names in Collections read as headings. */
+.hm-coll { padding: var(--sp-1) 0 var(--sp-3); }
+.hm-card > a.hm-job .js-words { font-weight: 700; }
+.hm-card > a.hm-job .js-words small { font-weight: 400; }
+/* Big figures shrink with the screen so a six-digit amount stays on one line at 320px. */
+.hm-cfig b { font-size: clamp(20px, 6.4vw, 32px); overflow-wrap: normal; white-space: nowrap; }
+.hm-cfig { align-content: start; }

@@ -3043,6 +3043,16 @@ function byConstructionDate(jobs) {
   return [...jobs].sort((a, b) => (b.startDate ?? '').localeCompare(a.startDate ?? ''));
 }
 
+/**
+ * One status's jobs in the order that status reads best (owner, 2026-12-24): a queue ("Queued Up!") lists the next job
+ * first, soonest start date on top, undated last; every other status (Construction, Active, Completed…) keeps latest on
+ * top. A status counts as a queue by its name, since statuses are the company's own words in Settings.
+ */
+function inStatusOrder(label, jobs) {
+  if (!/queue/i.test(label ?? '')) return jobs;
+  return [...jobs].sort((a, b) => (!a.startDate) - (!b.startDate) || (a.startDate ?? '').localeCompare(b.startDate ?? ''));
+}
+
 // calendar: opened from the menu's Calendar (#/calendar). The Calendar view is shown whatever view was last used on
 // Jobs, the header and menu say Calendar, and choosing List or Board goes back to Jobs on that view.
 async function jobsScreen(me, message, { calendar = false } = {}) {
@@ -3188,26 +3198,26 @@ async function jobsScreen(me, message, { calendar = false } = {}) {
       // that is not one status (search results, archived), which takes no drops.
       const tableCtx = { moneyByJob, estimateByJob, labels, may, redraw: draw, move: null, jobs, setStatus: canEdit && !old ? setStatus : null };
       const panels = !q && !old && jobsView.filter === 'active'
-        ? activeSections.map(([id, label]) => [label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j))), id]).filter(([, list]) => list.length > 0)
-        : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', shown, undefined]];
+        ? activeSections.map(([id, label]) => [label, inStatusOrder(label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j)))), id]).filter(([, list]) => list.length > 0)
+        : [[q ? 'Search results' : old ? 'Archived' : current?.[1] ?? 'Jobs', q || old ? shown : inStatusOrder(current?.[1], shown), undefined]];
       board.replaceChildren(...panels.map(([label, list, groupId]) => jobsTable(label, list, { ...tableCtx, groupId })));
       return;
     }
     // "Active" shows every status at once, so each gets a small heading with its count; one status alone needs none.
     if (!q && !old && jobsView.filter === 'active') {
-      const sections = activeSections.map(([id, label]) => [id, label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j)))]).filter(([, , list]) => list.length > 0);
+      const sections = activeSections.map(([id, label]) => [id, label, inStatusOrder(label, shown.filter((j) => (id ? j.groupId === id : !inGroup(j))))]).filter(([, , list]) => list.length > 0);
       // As on Home: a small heading with the count, then one card holding that status's rows.
       board.replaceChildren(...sections.map(([, label, list]) => el('section', { class: 'hm-sec', 'aria-label': label }, el('h2', { class: 'hm-head' }, `${label} · ${list.length}`), el('div', { class: 'card hm-card jr-list' }, list.map(card)))));
       return;
     }
-    board.replaceChildren(el('div', { class: 'card hm-card jr-list' }, shown.map(card)));
+    board.replaceChildren(el('div', { class: 'card hm-card jr-list' }, (q || old ? shown : inStatusOrder(current?.[1], shown)).map(card)));
   };
 
   // Board: one column per status, the jobs in queue order. Dragging a card to another column, or choosing from the
   // status on the card (phones, keyboards), changes the job's status (PATCH /api/projects/:id groupId).
   // `columns`: every column to show, empty ones included so a job can be dropped there; null shows only those in use.
   const drawBoard = (shown, columns) => {
-    const lists = (columns ?? boardGroups.filter((g) => shown.some((j) => j.groupId === g.id))).map((g) => [g.id, g.label, shown.filter((j) => j.groupId === g.id)]);
+    const lists = (columns ?? boardGroups.filter((g) => shown.some((j) => j.groupId === g.id))).map((g) => [g.id, g.label, inStatusOrder(g.label, shown.filter((j) => j.groupId === g.id))]);
     const loose = shown.filter((j) => !inGroup(j));
     if (loose.length > 0) lists.push(['', 'No status', loose]);
     const card = (job) => {

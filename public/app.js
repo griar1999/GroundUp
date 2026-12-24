@@ -147,16 +147,22 @@ const haptic = (() => {
   if (document.body) document.body.append(tap);
   return () => { if (!tap.isConnected) document.body.append(tap); tap.click(); };
 })();
+// Kept light (owner, 2026-12-24: "the app feels a little laggy"): the pressed class goes on the control, or on its whole
+// row, set from here rather than with a :has() rule (which made the browser recheck the whole page on every press); the
+// haptic waits for a release without a scroll and runs after the frame, so it never delays the press or a scroll.
+const PRESS_ROW = '.js-row, .hm-row';
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="date"]), textarea, [contenteditable="true"], .haptic')) return;
-  const hit = e.target.closest(PRESSABLE);
-  if (!hit) return;
+  const control = e.target.closest(PRESSABLE);
+  if (!control) return;
+  const hit = control.closest(PRESS_ROW) ?? control;
   const since = performance.now();
   hit.classList.add('is-pressed');
-  if (e.pointerType === 'touch') haptic();
-  const release = () => {
+  const touch = e.pointerType === 'touch';
+  const release = (up) => {
     setTimeout(() => hit.classList.remove('is-pressed'), Math.max(0, 160 - (performance.now() - since)));
     for (const type of ['pointerup', 'pointercancel']) document.removeEventListener(type, release, true);
+    if (touch && up.type === 'pointerup') setTimeout(haptic, 0);
   };
   for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, release, true);
 }, { passive: true });

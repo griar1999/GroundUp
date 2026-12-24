@@ -11,6 +11,7 @@ import { freshDb, testApp, person } from './helpers.mjs';
 import { memoryStorage } from '../src/services/storage.js';
 import { createConnectors } from '../src/services/connections.js';
 import { fakeDropbox } from './fake-dropbox.mjs';
+import { pullAll } from '../src/services/dropbox.js';
 
 const KEY = Buffer.from(new Uint8Array(32).fill(7)).toString('base64');
 const PDF = new TextEncoder().encode('%PDF-1.4 plans');
@@ -34,7 +35,7 @@ async function setup() {
   await app.request(`/api/connections/callback?state=${state}&code=good`, { headers: { 'x-test-user': 'alice' } });
   const labels = (await call('alice', 'GET', '/api/file-labels')).body;
   const jobFiles = async () => (await call('alice', 'GET', `/api/projects/${job.id}/files`)).body;
-  return { box, call, app, job, labels, jobFiles };
+  return { box, call, app, job, labels, jobFiles, db, files, connectors };
 }
 
 test('browse a Dropbox folder and bring chosen files into a job, once each; crew cannot browse', async () => {
@@ -129,4 +130,16 @@ test('find every job folder under the jobs folder, link them at once, and follow
   assert.equal(up.status, 200);
   assert.ok(box.sent.includes('/Ventures/Tectura/UPS Stores/Completed/UPS 8157 - Tucson/Punch list.pdf'));
   assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/dropbox/sync`)).body.added, 0, 'the copy never comes back');
+});
+
+test('the daily Dropbox read stops at its deadline and the next run brings in what was left', async () => {
+  const { box, call, job, jobFiles, db, files, connectors } = await setup();
+  await call('alice', 'PUT', `/api/projects/${job.id}/dropbox-folder`, { path: '/Jobs/UPS 8157' });
+  box.add('/Jobs/UPS 8157/Plans/A3 Lighting.pdf', PDF);
+  // Out of time already: nothing is read, and nothing is lost.
+  assert.equal(await pullAll({ db, connectors, files, deadline: Date.now() - 1 }), 0);
+  assert.ok(!(await jobFiles()).some((f) => f.fileName === 'A3 Lighting.pdf'));
+  // The next day's run, with time to spare, brings it in.
+  assert.equal(await pullAll({ db, connectors, files, deadline: Date.now() + 60000 }), 1);
+  assert.ok((await jobFiles()).some((f) => f.fileName === 'A3 Lighting.pdf'));
 });

@@ -40,8 +40,11 @@
 //                              while they are development keys
 //
 // Besides requests, the Worker runs once a day (triggers.crons in
-// wrangler.jsonc, 16:00 UTC = morning in California) to send the milestone
-// reminders of src/services/invoices.js.
+// wrangler.jsonc, 16:00 UTC = morning in California): reminders and alerts,
+// then the syncs (Google Sheets, QuickBooks, the Plaid bank and card feed,
+// Google Calendar) and Dropbox last, under a deadline, because Cloudflare
+// stops a scheduled run after 15 minutes. A second cron every 15 minutes sends
+// the crew checks and calendar reminders.
 //
 // A database pool is opened per request and closed after the response,
 // because a Worker cannot keep a connection alive between requests.
@@ -111,6 +114,8 @@ export default {
       }
       return;
     }
+    // When the daily run began, for the Dropbox deadline below.
+    const started = Date.now();
     try {
       // From each company's own mailbox when it has chosen one, else by the fallback mailer.
       const reminded = await runReminders({ db, mailer: companyMailer({ db, connectors: createConnectors(env), mailer: createMailer({ apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM }) }) });
@@ -123,18 +128,27 @@ export default {
       console.log(`Text alerts sent: ${await runDailyTexts({ db, texter: createTexter(env) })}`);
       // The construction-schedule e-mail, drafted (never sent) for jobs six weeks from their construction date. A count only.
       console.log(`Schedule e-mails drafted: ${await runScheduleDrafts({ db, connectors: createConnectors(env) })}`);
-      // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.
-      // Job files still waiting for their Dropbox copy (turned on later, or Dropbox was unreachable).
-      // Jobs tied to a Dropbox folder: what was added there comes in first, so it is not copied back.
-      console.log(`Files brought in from Dropbox: ${await pullDropboxFolders({ db, connectors: createConnectors(env), files: r2Storage(env.FILES) })}`);
-      console.log(`Files copied to Dropbox: ${await copyAll({ db, connectors: createConnectors(env), files: r2Storage(env.FILES) })}`);
+      // Each step below runs on its own: one that fails is logged and the next still runs (step() below).
+      // Order matters: Cloudflare stops a daily run after 15 minutes, so the money syncs go first and Dropbox, which can
+      // take long when many folders are newly linked, goes last with its own deadline (Dec 23 and 24, 2026: the
+      // Dropbox read ran out the clock and QuickBooks, the check sheets and the AMEX and bank feed never synced).
+      const step = async (words, work) => {
+        try { console.log(`${words}: ${await work()}`); } catch (err) { console.error(`${words}: failed (${err?.message ?? err})`); }
+      };
       // Check registers kept in Google Sheets are read in daily too.
-      console.log(`Checks read from Google Sheets: ${await importAll({ db, connectors: createConnectors(env) })}`);
-      console.log(`QuickBooks companies synced: ${await syncAll({ db, connectors: createConnectors(env) })}`);
-      // Google Calendar (src/services/gcal.js): everyone's dated steps written to their Tectura calendar. A count only.
-      console.log(`Google Calendars synced: ${await syncConnected({ db, connectors: createConnectors(env) }, null, env.APP_ORIGIN ?? '')}`);
+      await step('Checks read from Google Sheets', () => importAll({ db, connectors: createConnectors(env) }));
+      // QuickBooks is read once a day as well, so the numbers are fresh without anyone pressing sync.
+      await step('QuickBooks companies synced', () => syncAll({ db, connectors: createConnectors(env) }));
       // The bank feed (src/services/plaid.js): new bank and card transactions into Reconcile, matched like statements.
-      console.log(`Bank feed lines added: ${await syncBankFeeds({ db, plaid: createPlaid(env), connectors: createConnectors(env), withSystem })}`);
+      await step('Bank feed lines added', () => syncBankFeeds({ db, plaid: createPlaid(env), connectors: createConnectors(env), withSystem }));
+      // Google Calendar (src/services/gcal.js): everyone's dated steps written to their Tectura calendar. A count only.
+      await step('Google Calendars synced', () => syncConnected({ db, connectors: createConnectors(env) }, null, env.APP_ORIGIN ?? ''));
+      // Dropbox last, stopping 12 minutes after the run began so the run ends cleanly; what is left goes tomorrow.
+      // Jobs tied to a Dropbox folder: what was added there comes in first, so it is not copied back. Then job files
+      // still waiting for their Dropbox copy (turned on later, or Dropbox was unreachable).
+      const deadline = started + 12 * 60 * 1000;
+      await step('Files brought in from Dropbox', () => pullDropboxFolders({ db, connectors: createConnectors(env), files: r2Storage(env.FILES), deadline }));
+      await step('Files copied to Dropbox', () => copyAll({ db, connectors: createConnectors(env), files: r2Storage(env.FILES), deadline }));
     } finally {
       ctx.waitUntil(db.end());
     }

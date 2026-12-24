@@ -331,3 +331,17 @@ test('an invoice link keeps the same address, works 60 days from the last send, 
   assert.equal((await call('bob', 'GET', `/api/invoices/${again.invoice.id}`)).status, 404, 'another company cannot read it');
   assert.equal(JSON.stringify(own.body).includes('token'), false, 'no link secret in the answer');
 });
+
+test('a whole-job invoice on a job whose lines are only change orders bills the base contract too', async () => {
+  const { call } = await setup({ mode: 'approval' });
+  // Little Caesars 0003 (owner, 2026-12-24): a contract with no payment lines but its change order.
+  const job = (await call('alice', 'POST', '/api/projects', { name: 'Little Caesars - 0003', clientName: 'Pat Client', clientEmail: 'pat@client.example' })).body;
+  await call('alice', 'PUT', `/api/projects/${job.id}/money`, { contractAmountCents: 1463700, paymentStatusId: null });
+  await call('alice', 'POST', `/api/projects/${job.id}/payments`, { title: 'CO1 items', amountCents: 170772, changeOrder: true });
+  assert.equal((await call('alice', 'POST', `/api/projects/${job.id}/invoice`)).status, 200);
+  const lines = (await call('alice', 'GET', `/api/projects/${job.id}/payments`)).body;
+  assert.deepEqual(lines.map((l) => [l.title, l.amountCents, Boolean(l.billedOn)]), [['Contract', 1463700, true], ['CO1 items', 170772, true]], 'the base contract is a billed line, first');
+  // Sending again adds nothing more.
+  await call('alice', 'POST', `/api/projects/${job.id}/invoice`);
+  assert.equal((await call('alice', 'GET', `/api/projects/${job.id}/payments`)).body.length, 2);
+});

@@ -265,6 +265,30 @@ async function figures(sys, companyId, { projectId, paymentId, jobName }) {
   };
 }
 
+/**
+ * A whole-job invoice bills the full contract, but "billed" everywhere (Outstanding, client balances, the Jobs list,
+ * job costs) is the sum of the job's billed payment lines. A job whose lines are only its change orders has no line
+ * for the base contract, so that part never counted as billed (owner, 2026-12-24: Little Caesars 0003's invoice went
+ * out for $16,344.72 while the job showed $1,708 billed). Whatever part of the contract no line holds becomes a
+ * "Contract" line, first in the list, billed on the given day. Nothing is added when the lines already cover it.
+ * @returns the cents added, 0 when none
+ */
+export async function billRemainder(sys, companyId, projectId, day) {
+  const { rows: [m] } = await sys.query(
+    `SELECT (SELECT contract_amount_cents FROM project_money WHERE company_id = $1 AND project_id = $2)::float8 AS contract,
+            COALESCE((SELECT sum(amount_cents) FROM project_payments WHERE company_id = $1 AND project_id = $2), 0)::float8 AS lines,
+            COALESCE((SELECT min(sort_order) FROM project_payments WHERE company_id = $1 AND project_id = $2), 0) AS first`,
+    [companyId, projectId],
+  );
+  const rest = Math.round((m?.contract ?? 0) - (m?.lines ?? 0));
+  if (!(rest > 0)) return 0;
+  await sys.query(
+    `INSERT INTO project_payments (company_id, project_id, title, amount_cents, billed_on, sort_order) VALUES ($1, $2, 'Contract', $3, $4::date, $5)`,
+    [companyId, projectId, rest, day, m.first - 1],
+  );
+  return rest;
+}
+
 /** The whole-job invoice, raised now if the job has none (sent from the Amount card). */
 export async function raiseForJob(sys, ctx, projectId) {
   const job = (await sys.query('SELECT id, name FROM projects WHERE company_id = $1 AND id = $2', [ctx.companyId, projectId])).rows[0];
@@ -327,7 +351,10 @@ export async function send(sys, ctx, invoiceId, { emailing, chosen, dueOn, linkK
   );
   // The line is billed the day its invoice first goes out; a whole-job invoice bills every line of the job not billed yet.
   if (found.paymentId) await sys.query('UPDATE project_payments SET billed_on = COALESCE(billed_on, $3::date) WHERE company_id = $1 AND id = $2', [ctx.companyId, found.paymentId, today]);
-  else await sys.query('UPDATE project_payments SET billed_on = $3::date WHERE company_id = $1 AND project_id = $2 AND billed_on IS NULL', [ctx.companyId, found.projectId, today]);
+  else {
+    await billRemainder(sys, ctx.companyId, found.projectId, today);
+    await sys.query('UPDATE project_payments SET billed_on = $3::date WHERE company_id = $1 AND project_id = $2 AND billed_on IS NULL', [ctx.companyId, found.projectId, today]);
+  }
   const wording = (await sys.query("SELECT subject, body FROM templates WHERE company_id = $1 AND slot = 'invoice'", [ctx.companyId])).rows[0];
   await recordAudit(sys, { companyId: ctx.companyId, actorUserId: ctx.userId, action: 'invoice.sent', target: `${found.number} ${found.title}`.slice(0, 200) });
   return {

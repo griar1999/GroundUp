@@ -98,3 +98,19 @@ test('checks come in once, tied to the job by number, and duplicates are caught'
   assert.equal((theirs.checks ?? theirs).length, 0);
   assert.equal((await call('bob', 'POST', '/api/sheets/sync')).status, 409);
 });
+
+test('two jobs at the same store: a row goes to the one whose start date is nearest its own date', async () => {
+  const { call, connect, book } = await setup();
+  await connect('alice');
+  await call('alice', 'PUT', '/api/connections/gdrive', { checkSheet: LINK, copyJobFiles: false });
+  const first = (await call('alice', 'POST', '/api/projects', { name: 'UPS 7777' })).body;
+  const again = (await call('alice', 'POST', '/api/projects', { name: 'UPS 7777' })).body;
+  await call('alice', 'PATCH', `/api/projects/${first.id}`, { startDate: '2026-07-20' });
+  await call('alice', 'PATCH', `/api/projects/${again.id}`, { startDate: '2027-01-07' });
+  book.rows.push(['2/19/2026', '4001', '$10.00', 'Material', 'Home Depot', '', '', 'UPS7777'], ['12/30/2026', '4002', '$20.00', 'Material', 'Lowes', '', '', 'UPS7777']);
+  await call('alice', 'POST', '/api/sheets/sync');
+  const got = (await call('alice', 'GET', '/api/checks')).body;
+  const list = got.checks ?? got;
+  assert.equal(list.find((c) => c.checkNumber === '4001').projectId, first.id, 'February: the July job');
+  assert.equal(list.find((c) => c.checkNumber === '4002').projectId, again.id, 'late December: the January job');
+});

@@ -3318,3 +3318,12 @@ p.meta.hm-words { font-size: 15px; }
   :root:not([data-theme="light"]) .jc-chip:not(.none) { background: var(--soft); color: var(--text); }
   :root:not([data-theme="light"]) .jc-chip.tinted { background: color-mix(in srgb, var(--chip) 30%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chip) 70%, transparent); }
 }
+
+/* An open conversation is the page itself, as in Gmail (owner, 2026-12-24): no box around it, and a formatted message
+   runs the full width of the page instead of sitting indented beside the sender's initial. The message keeps its own
+   white page, because mail is designed for white. */
+.card.mail-conv { background: transparent; border: 0; box-shadow: none; border-radius: 0; padding: 0; }
+.mail-conv .mail-msg.mm > .mail-frame { margin-left: 0; width: 100%; border-radius: 0; }
+@media (max-width: 760px) {
+  .mail-conv .mail-msg.mm > .mail-frame { margin-inline: calc(-1 * var(--sp-3)); width: calc(100% + 2 * var(--sp-3)); }
+}

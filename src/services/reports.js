@@ -110,5 +110,14 @@ export async function moneyData(tx) {
          FROM estimates e`,
     ),
   ]);
+  // coveredCents on each line: what QuickBooks shows paid beyond the lines (the 'books' income above), laid against the
+  // job's unpaid lines in the Money tab's order (payments first, then change orders; public/app.js paymentsCard), so
+  // Home's Collections drops a bill the Money tab and the invoice page already call paid (owner, 2026-12-25, UPS 1450).
+  const surplus = new Map(income.filter((r) => r.method === 'books').map((r) => [r.projectId, r.amountCents]));
+  for (const l of [...lines.filter((x) => !x.isChangeOrder), ...lines.filter((x) => x.isChangeOrder)]) {
+    const left = surplus.get(l.projectId) ?? 0;
+    l.coveredCents = Math.min(Math.max(l.amountCents - l.paidCents, 0), left);
+    if (left > 0) surplus.set(l.projectId, left - l.coveredCents);
+  }
   return { contracts, lines, income, openInvoices, costs, estimates };
 }

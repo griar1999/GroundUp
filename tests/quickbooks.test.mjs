@@ -96,6 +96,11 @@ test('sync copies invoices and tagged costs in; the board follows; money stays p
   assert.equal((await call('alice', 'GET', `/api/projects/${b.id}/quickbooks`)).body, null);
   const board = (await call('alice', 'GET', '/api/project-money')).body.find((m) => m.projectId === a.id);
   assert.deepEqual([board.receivedCents, board.waitingCents, board.waitingSince], [5500000, 2750050, '2026-12-02']);
+  // A billed line that QuickBooks money already covers is not waited on, as the Money tab and invoice page count it.
+  const line = (await call('alice', 'POST', `/api/projects/${a.id}/payments`, { title: 'Contract', amountCents: 300000 })).body;
+  await call('alice', 'PATCH', `/api/payments/${line.id}`, { billedOn: '2026-12-17' });
+  const covered = (await call('alice', 'GET', '/api/project-money')).body.find((m) => m.projectId === a.id);
+  assert.deepEqual([covered.receivedCents, covered.waitingCents, covered.waitingSince], [5500000, 0, null]);
 
   // A project manager sees the job but none of this; another company sees nothing.
   assert.equal((await call('pam', 'GET', `/api/projects/${a.id}/quickbooks`)).status, 403);

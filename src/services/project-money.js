@@ -61,9 +61,14 @@ export async function listMoney(tx) {
             -- once both are kept (owner, 2026-12-12: Jobs showed $115,984 of $64,559), so the larger of the two counts,
             -- never their sum. What is still waited on comes from the lines when the job has any, else from QuickBooks.
             GREATEST(COALESCE(pay.received, 0), COALESCE(qb.received, 0))::float8 AS "receivedCents",
-            (CASE WHEN EXISTS (SELECT 1 FROM project_payments y WHERE y.project_id = p.id) THEN COALESCE(pay.waiting, 0) ELSE COALESCE(qb.waiting, 0) END)::float8 AS "waitingCents",
+            -- Money QuickBooks shows paid beyond what the lines record settles billed lines too, as the Money tab's
+            -- payment list and the invoice page already count it (owner, 2026-12-25: UPS 1450's invoice read Paid in
+            -- Full and its Money tab Paid, while the Job tab and Home still showed it outstanding).
+            (CASE WHEN EXISTS (SELECT 1 FROM project_payments y WHERE y.project_id = p.id) THEN GREATEST(COALESCE(pay.waiting, 0) - GREATEST(COALESCE(qb.received, 0) - COALESCE(pay.received, 0), 0), 0) ELSE COALESCE(qb.waiting, 0) END)::float8 AS "waitingCents",
             -- Since when, from the same place as what is waited on (8166 showed a date with nothing owed).
-            to_char(CASE WHEN EXISTS (SELECT 1 FROM project_payments y WHERE y.project_id = p.id) THEN pay.waiting_since ELSE qb.waiting_since END, 'YYYY-MM-DD') AS "waitingSince",
+            to_char(CASE WHEN EXISTS (SELECT 1 FROM project_payments y WHERE y.project_id = p.id)
+                           THEN CASE WHEN COALESCE(pay.waiting, 0) > GREATEST(COALESCE(qb.received, 0) - COALESCE(pay.received, 0), 0) THEN pay.waiting_since END
+                         ELSE qb.waiting_since END, 'YYYY-MM-DD') AS "waitingSince",
             -- Each payment line in order, for the card's payment bar: one segment per line.
             (SELECT json_agg(json_build_object('amountCents', y.amount_cents::float8, 'billed', y.billed_on IS NOT NULL, 'received', y.received_on IS NOT NULL) ORDER BY y.sort_order, y.created_at)
                FROM project_payments y WHERE y.project_id = p.id) AS payments

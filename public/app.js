@@ -10982,7 +10982,7 @@ async function dashboardScreen(me, message, loaded) {
   // without lines (reports.js sends those only for such jobs, so nothing counts twice). "30+ days" counts from the day
   // billed, not the due date: it is how long the client has had the bill. Amounts are cents.
   const bills = money ? [
-    ...money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn && l.amountCents > l.paidCents).map((l) => ({ projectId: l.projectId, billedOn: l.billedOn, cents: l.amountCents - l.paidCents })),
+    ...money.lines.filter((l) => liveIds.has(l.projectId) && l.billedOn && !l.receivedOn && l.amountCents > l.paidCents + (l.coveredCents ?? 0)).map((l) => ({ projectId: l.projectId, billedOn: l.billedOn, cents: l.amountCents - l.paidCents - (l.coveredCents ?? 0) })),
     ...money.openInvoices.filter((l) => liveIds.has(l.projectId)).map((l) => ({ projectId: l.projectId, billedOn: l.billedOn ?? now, cents: l.amountCents })),
   ] : [];
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;

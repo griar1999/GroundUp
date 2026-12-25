@@ -7263,7 +7263,8 @@ async function subPayScreen(me, jobId, id) {
       fig('Subcontract', c.amountCents), fig('Change orders', c.changeCents), fig('Total', c.totalCents),
       fig('Paid', c.paidCents, 'good'), fig('Retainage held', c.heldCents), fig('Left to pay', c.leftCents, c.leftCents > 0 ? 'warn' : '')),
     mayEdit && el('div', { class: 'row' },
-      el('button', { type: 'button', class: 'primary', onclick: () => subPaymentForm(c) }, 'Record payment'),
+      // Nothing left to pay and no retainage still held: no Record payment (owner, 2026-12-25).
+      (c.leftCents > 0 || c.heldCents > 0) && el('button', { type: 'button', class: 'primary', onclick: () => subPaymentForm(c) }, 'Record payment'),
       el('span', { class: 'spacer' }),
       iconButton('plus', 'Add a change order', { onclick: () => subChangeSheet(c, () => subPayScreen(me, jobId, id)) }),
       iconButton('pencil', 'Edit terms and retainage', { onclick: () => subTermsForm(c) }),
@@ -10614,10 +10615,22 @@ function buildReports(data, view) {
 
     // The highlight tiles show whole dollars so a large figure fits on one line on a phone; the reports keep cents.
     const big = (cents) => `${cents < 0 ? '−' : ''}${USD.format(Math.round(Math.abs(cents) / 100)).replace(/\.00$/, '')}`;
+    // The first three tiles lead with the jobs completed in the period (owner, 2026-12-25): their contracts, all their
+    // costs to date and the difference, the same jobs and figures as Profit by job. Underneath each, the period's cash:
+    // deposits (money received on jobs not complete by the period's end, the 15% deposits), everything received, what
+    // left the bank (every bank withdrawal: the AMEX payment, payroll and overhead too) and received less costs.
+    const doneHere = (id) => { const j = jobs.get(id); if (!j || !jobOk(id) || !isOver(j)) return false; const d = doneOn(data, id).date; return Boolean(d) && inPeriod(d); };
+    const openAtEnd = (id) => { const j = jobs.get(id); if (!j || !isOver(j)) return true; const d = doneOn(data, id).date; return !d || (to !== null && d > to); };
+    const completed = money.contracts.filter((c) => doneHere(c.projectId));
+    const doneRevenue = completed.reduce((s, c) => s + c.contractCents, 0);
+    const doneCost = completed.reduce((s, c) => s + jobCost(data, c.projectId), 0);
+    const deposits = income.filter((r) => openAtEnd(r.projectId)).reduce((s, r) => s + r.amountCents, 0);
+    const bankOut = (money.bankOut ?? []).filter((r) => !view.status && inPeriod(r.date)).reduce((s, r) => s + r.amountCents, 0);
+    const pctOf = (part, whole) => (whole ? ` · ${Math.round((part / whole) * 100)}%` : '');
     out.highlights = [
-      ['Revenue', big(revenue), 'revenue-job', 'ok'],
-      ['Costs', big(spent), 'costs-job', ''],
-      ['Profit', revenue ? `${big(revenue - spent)} · ${Math.round(((revenue - spent) / revenue) * 100)}%` : big(revenue - spent), 'profit-month', revenue - spent < 0 ? 'bad' : 'ok'],
+      ['Revenue · completed jobs', big(doneRevenue), 'profit-job', 'ok', [['Deposits received', big(deposits)], ['Total received', big(revenue)]]],
+      ['Costs · completed jobs', big(doneCost), 'profit-job', '', [view.status ? ['Total costs', big(spent)] : ['Money out of the bank', big(bankOut)]]],
+      ['Profit · completed jobs', `${big(doneRevenue - doneCost)}${pctOf(doneRevenue - doneCost, doneRevenue)}`, 'profit-job', doneRevenue - doneCost < 0 ? 'bad' : 'ok', [['All received less all costs', `${big(revenue - spent)}${pctOf(revenue - spent, revenue)}`]]],
       ['Billed, waiting', big(waitingTotal), 'waiting', ''],
       ['Open contracts', big(activeContracts.reduce((s, c) => s + c.contractCents, 0)), 'contracts', ''],
       ['Change orders', big(changes.reduce((s, c) => s + c.amountCents, 0)), 'change-orders', ''],
@@ -10871,7 +10884,8 @@ async function reportsScreen(me, key, jobId = null) {
         'main',
         { class: 'main' },
         reportFilters(data.labels, draw),
-        all.highlights && el('div', { class: 'db-tiles', 'aria-label': 'Highlights' }, all.highlights.map(([label, value, to, tone]) => el('a', { class: `db-tile ${tone}`.trim(), href: `#/reports/${to}` }, el('b', {}, value), el('small', {}, label)))),
+        all.highlights && el('div', { class: 'db-tiles', 'aria-label': 'Highlights' }, all.highlights.map(([label, value, to, tone, subs]) => el('a', { class: `db-tile ${tone}`.trim(), href: `#/reports/${to}` }, el('b', {}, value), el('small', {}, label),
+          subs && el('span', { class: 'db-sub' }, subs.map(([words, amount]) => el('span', {}, el('small', {}, words), el('strong', {}, amount))))))),
         groups.flatMap((g) => [
           el('h2', { class: 'jc-sec' }, el('span', {}, g), el('span', {}, String(all.filter((r) => r.group === g).length))),
           el('section', { class: 'card job-sum', 'aria-label': g }, all.filter((r) => r.group === g).map((r) => el('a', { class: 'js-row rp-row', href: `#/reports/${r.key}` }, el('span', { class: 'js-words' }, r.title), el('b', { class: 'rp-amt' }, r.value), icon('chevDown')))),

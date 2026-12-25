@@ -56,7 +56,7 @@ export async function workData(tx) {
 /** Every money row of the jobs the caller may see (see the rules at the top). */
 export async function moneyData(tx) {
   const rows = async (sql) => (await tx.query(sql)).rows;
-  const [contracts, lines, income, openInvoices, costs, estimates] = await Promise.all([
+  const [contracts, lines, income, openInvoices, costs, estimates, bankOut] = await Promise.all([
     rows(
       `SELECT p.id AS "projectId", COALESCE(m.contract_amount_cents, q.total)::float8 AS "contractCents",
               m.contract_amount_cents IS NULL AS "fromBooks", q.first AS "booksDate"
@@ -109,6 +109,14 @@ export async function moneyData(tx) {
               (SELECT COALESCE(sum(l.bid_cents), 0)::float8 FROM estimate_lines l WHERE l.estimate_id = e.id) AS "totalCents"
          FROM estimates e`,
     ),
+    rows(
+      // Every withdrawal from a bank account (not a card) on the Reconcile statements and the bank feed, for Reports'
+      // "Money out of the bank" (owner, 2026-12-25). It counts the AMEX payment, payroll and transfers too: it is what
+      // left the bank, not job costs. Positive cents; reading it follows the Reconcile tables' own row-level security.
+      `SELECT ${DAY('l.txn_date')} AS "date", (-l.amount_cents)::float8 AS "amountCents"
+         FROM recon_lines l JOIN recon_statements s ON s.id = l.statement_id JOIN recon_accounts a ON a.id = s.account_id AND a.kind = 'bank'
+        WHERE l.amount_cents < 0`,
+    ),
   ]);
   // coveredCents on each line: what QuickBooks shows paid beyond the lines (the 'books' income above), laid against the
   // job's unpaid lines in the Money tab's order (payments first, then change orders; public/app.js paymentsCard), so
@@ -119,5 +127,5 @@ export async function moneyData(tx) {
     l.coveredCents = Math.min(Math.max(l.amountCents - l.paidCents, 0), left);
     if (left > 0) surplus.set(l.projectId, left - l.coveredCents);
   }
-  return { contracts, lines, income, openInvoices, costs, estimates };
+  return { contracts, lines, income, openInvoices, costs, estimates, bankOut };
 }
